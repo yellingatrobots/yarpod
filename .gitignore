@@ -1,0 +1,4 @@
+# Media prepared for a prototype; rebuilt from the library.
+/prototypes/*/media/
+# A report still being written by a background agent.
+*.partial
