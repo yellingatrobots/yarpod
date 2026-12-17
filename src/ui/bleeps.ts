@@ -31,10 +31,17 @@ export function tones(state: State): Tone[] {
     .sort((a, b) => a.source.start - b.source.start);
 }
 
-export function bleepMarker(tone: Tone, index: number, frames?: number) {
+export function bleepMarker(tone: Tone, index: number, frames?: number, left = 0) {
   const { out, host, term, source } = tone;
-  if (frames && !out) return "";
   const title = `${hostName[host]} · ${term} · ${timecode(source.start)} source · ${out ? "Play bleep" : "Not in show"}`;
-  const position = frames && out ? `style="left:${(out.start * 100) / frames}%"` : "";
+  let position = "";
+  if (frames) {
+    if (!out) return "";
+    const start = Math.max(left, out.start);
+    const end = Math.min(left + frames, out.end);
+    if (start >= end) return "";
+    const center = (start + end) / 2 - left;
+    position = `style="left:${(center * 100) / frames}%;--length:${((end - start) * 100) / frames}cqw"`;
+  }
   return `<button class="bleep ${host}" data-act="bleep" data-id="${index}" title="${esc(title)}" aria-label="${esc(title)}" ${position} ${out ? "" : "disabled"}>${frames ? "" : "♪"}</button>`;
 }

@@ -72,6 +72,13 @@ owner then watches the show down and changes what he disagrees with.
 13. **Lineage.** An episode can be traced to what made it: every prompt,
     re-prompt, proposal, change and filed file is in its event log (ADR
     0004).
+14. **Tuning a cut by ear.** The proposer's cuts are good in principle and a
+    little off in the sound. A cut plays three ways in the main monitor:
+    uncut, the cut portion alone, and around the join, from some seconds
+    before to some seconds after. Its active edge moves from the keyboard
+    while it plays around, and every accepted move plays the same view
+    again. No dragging: steppers and keys. The timeline zooms. Keys follow
+    Premiere where it has one.
 
 ## Assumed during the build, reviewed with the owner on 2026-12-17
 
@@ -215,7 +222,7 @@ bumpers inserted, closing.
 
 ## Known faults
 
-Found by the reviews in `docs/research/` (26 to 31) and not fixed:
+Found by the reviews in `docs/research/` (26 to 33) and not fixed:
 
 - A key escaped twice survives redaction, and the event log's redaction is
   off when the key file cannot be read.
@@ -226,6 +233,9 @@ Found by the reviews in `docs/research/` (26 to 31) and not fixed:
 - Enhance in one tab can overwrite a prompt saved in another.
 - A cover leg with a picture override can show one host on both sides of a
   cut.
+- Cut tuning: the six findings of `docs/research/33-review-trim.md`, among
+  them that a loop stops at any change to the decisions, and that Alt with
+  an arrow goes back a page when a number field has the focus.
 - The check that refuses a recording whose picture changes size reads
   keyframes only. A file cut with a stream copy can hide such a change from
   it, and a clip whose visible part holds no keyframe is refused although it

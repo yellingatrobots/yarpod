@@ -5,7 +5,7 @@ import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
-import type { Frame } from "../../src/core/time.ts";
+import type { Frame, Range } from "../../src/core/time.ts";
 import type {
   ChunkRequest,
   Decision,
@@ -150,6 +150,8 @@ export interface Calls {
   stills: { out: Frame; width: number }[];
   finals: { outPath: string; timeline: Timeline }[];
   peaks: number[];
+  /** The windows fine peaks were asked for. */
+  finePeaks: Range[];
   log: string[];
   proposes: { note?: string; runner?: string }[];
   setups: { segmentId: string; decisions: readonly Decision[] }[];
@@ -241,6 +243,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
     stills: [],
     finals: [],
     peaks: [],
+    finePeaks: [],
     log: [],
     proposes: [],
     setups: [],
@@ -328,6 +331,15 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
     peaksOf: async (_episode, framesPerPeak): Promise<Peaks> => {
       calls.peaks.push(framesPerPeak);
       return { framesPerPeak, hosts: { josh: [0, 0.5], ian: [1, 0.25] } };
+    },
+    // One value per frame, the frame's own number in hundredths, for both hosts.
+    finePeaksOf: async (_episode, window) => {
+      calls.finePeaks.push(window);
+      const values = Array.from(
+        { length: window.end - window.start },
+        (_, at) => (window.start + at) / 100,
+      );
+      return { peaksPerFrame: 1, range: window, hosts: { josh: values, ian: values } };
     },
     renderChunk: async (_episode, timeline, request, dir) => {
       calls.chunks.push({ request, timeline, cacheDir: dir });

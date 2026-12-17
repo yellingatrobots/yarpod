@@ -4,6 +4,8 @@
  * program, how it ended, and the end of what it wrote to stderr.
  */
 import { spawn } from "node:child_process";
+import { assert } from "../core/assert.ts";
+import { FRAME_RATE, type Frame } from "../core/time.ts";
 
 export interface StreamOptions {
   readonly deadlineMs: number;
@@ -155,19 +157,67 @@ export async function run(
   return { stdout: Buffer.concat(stdout).toString("utf8"), stderr: stderr.join("\n") };
 }
 
+/** A stretch of a file, in frames from its start. */
+export interface Stretch {
+  readonly start: Frame;
+  readonly frames: Frame;
+}
+
+/**
+ * How far before a stretch ffmpeg is asked to seek. Its seek is not exact for
+ * sound in packets: it can start at the packet after the time asked for, up
+ * to 1024 samples late for AAC, and says nothing. Two frames is nearly four
+ * such packets; the stretch itself is then cut by sample, which is exact.
+ */
+const SEEK_BACK_FRAMES: Frame = 2;
+
+/** A number of frames as ffmpeg takes a time: seconds, to the microsecond. */
+function secondsOf(frames: Frame): string {
+  return (frames / FRAME_RATE).toFixed(6);
+}
+
 /**
  * Decode a file's first sound stream to mono 16-bit samples at `sampleRate`
  * and hand them on in order. Chunks are whole samples.
+ *
+ * The samples are on the clock the renderer plays the file by: the first is
+ * at the earliest time any stream of the file starts, which is frame 0 of
+ * its picture, and where the sound starts later than that there is silence
+ * before it. `first_pts=0` is what the renderer's own graph asks for.
+ *
+ * With `stretch`, only that much of the file is read and decoded; where the
+ * sound ends inside it, there are fewer samples. The first sample is the one
+ * a decode of the whole file has at that frame. The few samples at each end
+ * differ in value from that decode's, because the resampler has nothing
+ * before or after them, and lossy sound (AAC) differs slightly throughout:
+ * its decoder does not come out of a seek in the state it reaches by
+ * decoding.
  */
 export async function decodeSound(
   path: string,
   sampleRate: number,
   deadlineMs: number,
   onSamples: (samples: Int16Array) => void,
+  stretch?: Stretch,
 ): Promise<void> {
+  const samplesPerFrame = sampleRate / FRAME_RATE;
+  assert(Number.isInteger(samplesPerFrame), `${sampleRate} Hz is not whole samples a frame`);
   let odd: Buffer | null = null;
-  const args = ["-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-vn"];
-  args.push("-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "-");
+  const args = ["-v", "error", "-nostdin"];
+  const filters = [`aresample=${sampleRate}:async=1:first_pts=0`];
+  if (stretch !== undefined) {
+    // From the start there is nothing to seek past, and asked to seek to 0
+    // ffmpeg leaves out the first packet of AAC sound.
+    const seek = Math.max(0, stretch.start - SEEK_BACK_FRAMES);
+    if (seek > 0) args.push("-ss", secondsOf(seek));
+    // After a seek, time 0 is the place sought, and the silence put before a
+    // packet that starts late lies before the stretch.
+    const start = (stretch.start - seek) * samplesPerFrame;
+    const end = start + stretch.frames * samplesPerFrame;
+    filters.push(`atrim=start_sample=${start}:end_sample=${end}`);
+  }
+  args.push("-i", path, "-map", "0:a:0", "-vn", "-af", filters.join(","));
+  args.push("-ac", "1", "-f", "s16le", "-");
   await runStreaming("ffmpeg", args, {
     deadlineMs,
     onStdout: (chunk) => {

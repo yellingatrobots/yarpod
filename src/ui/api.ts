@@ -95,6 +95,12 @@ export async function post<T>(url: string, body: object): Promise<T> {
   ).json();
 }
 export const getState = () => get<State>("/api/state");
+export const withoutPath = (id: string) => `/api/without/${encodeURIComponent(id)}`;
+export async function withoutCut(state: State, id: string): Promise<State> {
+  const { revision, timeline } = await get<Pick<State, "revision" | "timeline">>(withoutPath(id));
+  if (revision !== state.revision) throw Error("The show changed. Play this cut again.");
+  return { ...state, timeline, decisions: state.decisions.filter((d) => d.id !== id) };
+}
 export const getTurns = () => get<Turn[]>("/api/turns");
 export const getPeaks = () => get<Peaks>("/api/peaks");
 export const save = (revision: number, ops: Op[]) =>

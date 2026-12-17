@@ -1,7 +1,9 @@
 import { CHUNK_FRAMES } from "../core/rules.ts";
 import { FRAME_RATE, frameToSeconds, type Frame, type Range } from "../core/time.ts";
-import { request } from "./api.ts";
+import { request, withoutPath } from "./api.ts";
 import { chunkKey, reposition, type State, type Track } from "./timeline.ts";
+
+type Screen = State & { without?: string };
 
 const codecs = { video: 'video/mp4; codecs="avc1.64001f"', audio: 'audio/mp4; codecs="flac"' };
 const tracks: Track[] = ["video", "audio"];
@@ -22,10 +24,11 @@ function update(buffer: SourceBuffer, action: () => void) {
 }
 
 export function player(video: HTMLVideoElement, initial: State, report: (message: string) => void) {
-  let state = initial;
+  let state: Screen = initial;
   let target: Frame | null = 0;
   let rate = 0;
-  let loop: Range | null = null;
+  let pass: Range | null = null;
+  let looping = false;
   let reverseStamp = 0;
   let media: MediaSource | undefined;
   let buffers: Record<Track, SourceBuffer> | undefined;
@@ -62,8 +65,9 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
     if (speed < 0) {
       video.pause();
       reverseStamp = performance.now();
-      loop = null;
-    } else if (frame() === state.timeline.frames - 1) position(0);
+      setLoop(null);
+    } else if (pass && (frame() < pass.start || frame() >= pass.end - 1)) position(pass.start);
+    else if (frame() === state.timeline.frames - 1) position(0);
     rate = speed;
     if (speed > 0 && target === null) resume();
     pump();
@@ -72,14 +76,19 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
     target = clamp(out);
     video.pause();
     if (failed) {
-      video.poster = `/api/frame?out=${target}&width=960`;
+      video.poster = state.without ? "" : `/api/frame?out=${target}&width=960`;
       return;
     }
     pump();
   }
-  function seek(out: Frame) {
+  function setLoop(span: Range | null) {
+    pass = span;
+    looping = span !== null;
+  }
+  function seek(out: Frame, span: Range | null = null) {
     pause();
-    loop = null;
+    looping = false;
+    pass = span;
     position(out);
   }
 
@@ -96,10 +105,11 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
       loaded[track].delete(n);
     }
   }
-  async function append(track: Track, n: number, snapshot: State) {
+  async function append(track: Track, n: number, snapshot: Screen) {
     if (loaded[track].has(n)) return;
     const { signal } = controller;
-    const url = `/api/chunk/${track}/${n}?rev=${snapshot.revision}`;
+    const base = snapshot.without ? withoutPath(snapshot.without) : "/api";
+    const url = `${base}/chunk/${track}/${n}?rev=${snapshot.revision}`;
     let bytes: ArrayBuffer;
     try {
       bytes = await (await request(url, { signal })).arrayBuffer();
@@ -160,7 +170,7 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
         if (dirty) pump();
       });
   }
-  function replace(next: State) {
+  function replace(next: State, without?: string) {
     const out = frame();
     const moved = reposition(state, next, out);
     const n = Math.floor(out / CHUNK_FRAMES);
@@ -169,7 +179,7 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
       tracks.some(
         (track) => chunkKey(state.timeline, track, n) !== chunkKey(next.timeline, track, n),
       );
-    state = next;
+    state = { ...next, without };
     controller.abort();
     controller = new AbortController();
     if (changed) position(moved);
@@ -184,9 +194,13 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
       position(previous + Math.round((rate * (stamp - reverseStamp) * FRAME_RATE) / 1000));
       reverseStamp = stamp;
       if (frame() === 0) pause();
-    } else if (loop && (video.ended || video.currentTime * FRAME_RATE >= loop.end))
-      position(loop.start);
-    else if (video.ended) pause();
+    } else if (pass && (video.ended || video.currentTime * FRAME_RATE >= pass.end)) {
+      if (looping) position(pass.start);
+      else {
+        pause();
+        position(pass.end - 1);
+      }
+    } else if (video.ended) pause();
   }
   function open() {
     if (typeof MediaSource === "undefined" || !MediaSource.isTypeSupported(codecs.audio)) {
@@ -235,19 +249,24 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
     get rate() {
       return rate;
     },
-    get looping() {
-      return loop !== null;
+    get state() {
+      return state;
     },
-    setLoop(span: Range | null) {
-      loop = span;
+    get looping() {
+      return looping;
+    },
+    setLoop,
+    stopRepeating() {
+      looping = false;
     },
     toggle() {
       if (rate) pause();
       else play();
     },
-    audition(span: Range, repeat: boolean) {
+    audition(span: Range, repeat: boolean, stop = false) {
       seek(span.start);
-      if (repeat) loop = span;
+      if (repeat || stop) pass = span;
+      looping = repeat;
       play();
     },
   };

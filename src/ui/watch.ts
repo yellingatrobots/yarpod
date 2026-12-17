@@ -1,8 +1,10 @@
-import { frameToSeconds } from "../core/time.ts";
+import { FRAME_RATE, frameToSeconds, timecode, type Range } from "../core/time.ts";
 import type { Decision, Peaks } from "../core/types.ts";
 import { bleepMarker, type Tone } from "./bleeps.ts";
 import { inspector } from "./inspector.ts";
-import { shotAt, shotStart, type State } from "./timeline.ts";
+import { outAtOrAfter, shotAt, type State } from "./timeline.ts";
+import { waves } from "./waves.ts";
+import { fit, focusPass, frameAt, position, reveal, ticks, zoom, type Viewport } from "./zoom.ts";
 import { clock, description, el, esc, icon, layoutName, marker, nameOf, ordered } from "./view.ts";
 
 export function watch(state: State, current: Decision) {
@@ -18,48 +20,22 @@ export function watch(state: State, current: Decision) {
     .join("");
 }
 
-function waves(state: State, peaks: Peaks) {
-  const canvas = el<HTMLCanvasElement>("canvas");
-  const context = canvas.getContext("2d");
-  if (!context) throw Error("No canvas context for waveforms");
-  const { width, height } = canvas;
-  const scale = width / state.timeline.frames;
-  const parts = state.timeline.shots.map((shot) => ({
-    out: shot.out,
-    start: shotStart(state, shot),
-  }));
-  context.clearRect(0, 0, width, height);
-  for (const host of ["josh", "ian"] as const) {
-    const samples = peaks.hosts[host];
-    const levels = new Float32Array(width);
-    for (const { out, start } of parts) {
-      if (start === null) continue;
-      for (let frame = out.start; frame < out.end; frame++) {
-        const x = Math.floor(frame * scale);
-        const sample = Math.floor((start + frame - out.start) / peaks.framesPerPeak);
-        levels[x] = Math.max(levels[x]!, samples[sample] ?? 0);
-      }
-    }
-    context.fillStyle = getComputedStyle(document.body).getPropertyValue(`--${host}`);
-    const middle = host === "josh" ? height / 4 : (height * 3) / 4;
-    levels.forEach((v, x) => {
-      const half = Math.max(1, Math.round((v * height) / 4));
-      context.fillRect(x, middle - half, 1, half * 2);
-    });
-  }
-}
-export function ruler(state: State, peaks: Peaks, tones: Tone[]) {
-  waves(state, peaks);
-  const { frames } = state.timeline;
-  const count = el("#scrub").clientWidth > 800 ? 12 : 6;
-  el("#ticks").innerHTML = Array.from(
-    { length: count + 1 },
-    (_, i) =>
-      `<span style="left:${(i * 100) / count}%">${clock(Math.floor((i * frames) / count))}</span>`,
-  ).join("");
+function scale(state: State, view: Viewport, tones: Tone[]) {
+  const label = view.span < 20 * FRAME_RATE ? timecode : clock;
+  const width = el("#scrub").clientWidth;
+  el("#ticks").innerHTML = ticks(view, width)
+    .map(({ frame, x, major }) => {
+      const left = `left:${x * 100}%`;
+      const mark = `<i style="${left}"></i>`;
+      if (!major) return mark;
+      const shift = x * width < 32 ? 0 : (1 - x) * width < 32 ? -100 : -50;
+      return `${mark}<span style="${left};transform:translateX(${shift}%)">${label(frame)}</span>`;
+    })
+    .join("");
   const flags = ordered(state).flatMap((d) => {
     const out = marker(state, d);
-    return out === undefined ? [] : [{ d, out, position: (out * 100) / frames }];
+    if (out === undefined || out < view.left || out >= view.left + view.span) return [];
+    return [{ d, out, position: position(view, out) * 100 }];
   });
   // Alternate lanes: a cut and its following segment often share a frame.
   el("#flags").innerHTML =
@@ -72,15 +48,101 @@ export function ruler(state: State, peaks: Peaks, tones: Tone[]) {
         const width = !flip && next > 90 && flags[i + 2] ? space / 2 : space;
         return `<button data-act="select" data-id="${esc(d.id)}" class="flag ${d.kind} ${flip ? "flip" : ""}" style="left:${position}%;--lane:${i % 2};--space:${width}cqw" title="${esc(nameOf(d))} · ${clock(out)}"><span>${icon(d.kind)}<em>${esc(nameOf(d))}</em></span></button>`;
       })
-      .join("") + tones.map((tone, index) => bleepMarker(tone, index, frames)).join("");
+      .join("") +
+    tones.map((tone, index) => bleepMarker(tone, index, view.span, view.left)).join("");
 }
 
-export function scrub(seek: (frame: number) => void, frames: () => number) {
+interface CutWindow {
+  edges: Range;
+  span: Range;
+}
+function showEdges(view: Viewport, pass?: CutWindow) {
+  const band = el("#edges");
+  if (!pass) return band.replaceChildren();
+  const start = position(view, pass.edges.start);
+  const end = position(view, pass.edges.end);
+  const line = (x: number, label: string) =>
+    x < 0 || x > 1
+      ? ""
+      : `<b style="left:${x * 100}%" class="${x > 0.9 ? "flip" : ""}"><span>${label}</span></b>`;
+  const left = Math.max(0, start);
+  const width = Math.max(0, Math.min(1, end) - left);
+  const shade = width ? `<i style="left:${left * 100}%;width:${width * 100}%"></i>` : "";
+  const join = start === end;
+  band.innerHTML = shade + (join ? line(start, "In · Out") : line(start, "In") + line(end, "Out"));
+}
+
+export function ruler(
+  initial: State,
+  peaks: Peaks,
+  seek: (frame: number) => void,
+  notify: (text: string) => void,
+) {
   const bar = el("#scrub");
-  function jump(event: PointerEvent) {
-    const rect = bar.getBoundingClientRect();
-    seek(Math.floor(((event.clientX - rect.left) * frames()) / rect.width));
+  const sound = waves(peaks, notify);
+  let state = initial;
+  let tones: Tone[] = [];
+  let view = fit(state.timeline.frames);
+  let out = 0;
+  let marks: Range | null = null;
+  let pass: CutWindow | undefined;
+  let automatic = true;
+
+  function selection(span: Range | null) {
+    marks = span;
+    const band = el("#range");
+    const start = span && position(view, outAtOrAfter(state, span.start));
+    const end = span && position(view, outAtOrAfter(state, span.end));
+    band.hidden = start === null || end === null || start >= 1 || end < 0;
+    if (start === null || end === null) return;
+    band.style.left = `${100 * Math.max(0, start)}%`;
+    band.style.width = `${100 * Math.max(0, Math.min(1, end) - Math.max(0, start))}%`;
   }
+  function needle() {
+    const x = position(view, out);
+    el("#needle").hidden = x < 0 || x >= 1;
+    el("#needle").style.left = `${x * 100}%`;
+  }
+  function draw() {
+    scale(state, view, tones);
+    showEdges(view, pass);
+    sound(state, view);
+    selection(marks);
+    needle();
+    el('[data-act="fit"]').textContent =
+      view.span === state.timeline.frames
+        ? "Fit"
+        : `${(state.timeline.frames / view.span).toFixed(1)}×`;
+  }
+  function move(frame: number) {
+    out = frame;
+    const next = reveal(view, { frame, frames: state.timeline.frames });
+    if (view === next) return needle();
+    view = next;
+    draw();
+  }
+  function fraction(event: MouseEvent) {
+    const rect = bar.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  }
+  function jump(event: PointerEvent) {
+    seek(frameAt(view, fraction(event)));
+  }
+  bar.addEventListener(
+    "wheel",
+    (event) => {
+      if (!event.ctrlKey || !event.deltaY) return;
+      event.preventDefault();
+      automatic = false;
+      view = zoom(view, {
+        frames: state.timeline.frames,
+        anchor: fraction(event),
+        factor: event.deltaY < 0 ? 1.5 : 1 / 1.5,
+      });
+      draw();
+    },
+    { passive: false },
+  );
   bar.onpointerdown = (event) => {
     if (event.button !== 0 || (event.target instanceof Element && event.target.closest("button")))
       return;
@@ -89,6 +151,36 @@ export function scrub(seek: (frame: number) => void, frames: () => number) {
   };
   bar.onpointermove = (event) => {
     if (bar.hasPointerCapture(event.pointerId)) jump(event);
+  };
+  new ResizeObserver(draw).observe(bar);
+  return {
+    move,
+    selection,
+    update(next: State, markers: Tone[], frame: number, window?: CutWindow) {
+      const frames = next.timeline.frames;
+      pass = window;
+      if (automatic && pass) view = focusPass(pass.span, frames);
+      else if (automatic || view.span === state.timeline.frames) view = fit(frames);
+      else view = reveal(view, { frame, frames });
+      state = next;
+      out = frame;
+      tones = markers;
+      draw();
+    },
+    zoom(action: string) {
+      automatic = false;
+      const frames = state.timeline.frames;
+      view = reveal(view, { frame: out, frames });
+      view =
+        action === "fit"
+          ? fit(frames)
+          : zoom(view, {
+              frames,
+              anchor: position(view, out),
+              factor: action === "zoom-in" ? 2 : 0.5,
+            });
+      draw();
+    },
   };
 }
 export function upcoming(state: State, out: number) {

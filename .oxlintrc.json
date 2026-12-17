@@ -7,7 +7,7 @@
   },
   "overrides": [
     { "files": ["src/ui/app.ts"], "rules": { "complexity": ["error", { "max": 59 }] } },
-    { "files": ["src/server/app.ts"], "rules": { "complexity": ["error", { "max": 49 }] } },
+    { "files": ["src/server/app.ts"], "rules": { "complexity": ["error", { "max": 47 }] } },
     { "files": ["src/assist/main.ts"], "rules": { "complexity": ["error", { "max": 38 }] } },
     { "files": ["src/ui/slots.ts"], "rules": { "complexity": ["error", { "max": 31 }] } },
     { "files": ["src/ui/inspector.ts"], "rules": { "complexity": ["error", { "max": 30 }] } },

@@ -1,6 +1,6 @@
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode } from "../core/time.ts";
-import type { Decision, Layout } from "../core/types.ts";
-import type { State } from "./timeline.ts";
+import type { CutDecision, Decision, Layout } from "../core/types.ts";
+import { outAtOrAfter, type State } from "./timeline.ts";
 
 export function el<T extends HTMLElement = HTMLElement>(selector: string) {
   const node = document.querySelector<T>(selector);
@@ -120,12 +120,35 @@ export function ordered(state: State) {
     (a, b) => (marker(state, a) ?? Infinity) - (marker(state, b) ?? Infinity),
   );
 }
-export function audition(state: State, d: Decision) {
+export const modeNames = { uncut: "Uncut", only: "Cut only", around: "Around join" };
+export type Mode = keyof typeof modeNames;
+export const defaultRoll = { before: 2 * FRAME_RATE, after: 2 * FRAME_RATE };
+
+export function cutEdges(state: State, cut: CutDecision, mode: Mode) {
+  if (mode === "around") {
+    const join = marker(state, cut);
+    if (join === undefined) throw Error(`Missing join for ${cut.id}`);
+    return { start: join, end: join };
+  }
+  // No insert can start inside a cut. One can start exactly at Out.
+  const start = outAtOrAfter(state, cut.range.start);
+  return { start, end: start + lengthOf(cut.range) };
+}
+
+export function audition(state: State, d: Decision, mode: Mode = "around", roll = defaultRoll) {
+  if (d.kind === "cut") {
+    const edges = cutEdges(state, d, mode);
+    if (mode === "only") return edges;
+    return {
+      start: Math.max(0, edges.start - roll.before),
+      end: Math.min(state.timeline.frames, edges.end + roll.after),
+    };
+  }
   const out = marker(state, d);
   if (out === undefined) return null;
-  const cover = d.kind === "cut" ? d.cover : null;
-  const lead = cover ? cover.before.frames + 12 : 2 * FRAME_RATE;
   const length = "slot" in d ? (d.slot.video?.frames ?? 0) : 0;
-  const tail = cover ? cover.after.frames + 12 : length + 3 * FRAME_RATE;
-  return { start: Math.max(0, out - lead), end: Math.min(out + tail, state.timeline.frames) };
+  return {
+    start: Math.max(0, out - 2 * FRAME_RATE),
+    end: Math.min(out + length + 3 * FRAME_RATE, state.timeline.frames),
+  };
 }

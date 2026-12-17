@@ -143,7 +143,8 @@
         <div class="stage">
           <div id="monitor">
             <video playsinline aria-label="Finished show" data-act="play"></video>
-            <span id="bug">Loading…</span><span id="problem" role="alert"></span>
+            <span id="bug">Loading…</span><span id="pass"></span
+            ><span id="problem" role="alert"></span>
           </div>
         </div>
         <button id="captions" data-act="script" title="Open the script"></button>
@@ -179,15 +180,17 @@
             aria-label="Full screen"
           ></button>
         </div>
+        <div id="listening"></div>
         <div id="timeline">
           <div class="tracks">
             <b>Output</b><span class="josh">Josh</span><span class="ian">Ian</span>
           </div>
-          <div id="scrub" title="Scrub the finished show">
+          <div id="scrub" title="Scrub · Ctrl+wheel to zoom here">
             <div id="ticks"></div>
             <canvas width="1800" height="120"></canvas>
             <div id="range" hidden></div>
             <div id="flags"></div>
+            <div id="edges"></div>
             <div id="needle"></div>
           </div>
         </div>
@@ -196,7 +199,15 @@
           ><button data-act="out" data-icon="markOut">Out <kbd>O</kbd></button>
           <button data-act="cut" data-icon="cut" class="soft">Cut <kbd>X</kbd></button
           ><button data-act="picture" data-icon="picture">Picture <kbd>P</kbd></button>
-          <span class="grow"></span><button data-act="segment" data-icon="segment">Segment</button>
+          <button data-act="segment" data-icon="segment">Segment</button>
+          <span class="grow"></span>
+          <div class="zoom" role="group" aria-label="Timeline zoom">
+            <button data-act="zoom-out" title="Zoom out (-)" aria-label="Zoom out">−</button>
+            <button data-act="fit" title="Fit whole show (\)" aria-label="Fit whole show">
+              Fit
+            </button>
+            <button data-act="zoom-in" title="Zoom in (=)" aria-label="Zoom in">+</button>
+          </div>
         </footer>
       </section>
       <aside id="rail">
@@ -237,7 +248,7 @@
         ><button data-act="close" data-icon="close" aria-label="Close"></button>
       </div>
       <p>
-        The clock and waveforms follow the finished show. Inspector timings and marks refer to the
+        The clock and waveforms follow the monitor. Inspector timings and marks refer to the
         recording, at 24 frames per second.
       </p>
       <dl>
@@ -247,6 +258,8 @@
         <dd>Reverse scrub / pause / shuttle forward</dd>
         <dt>← → , .</dt>
         <dd>Step back / forward one frame; hold to keep stepping</dd>
+        <dt>= - \</dt>
+        <dd>Zoom in / out / fit show. Ctrl+wheel zooms at the pointer.</dd>
         <dt>I O</dt>
         <dd>Mark in / out</dd>
         <dt>X</dt>
@@ -257,8 +270,18 @@
         <dd>Inspect up next without seeking</dd>
         <dt>↑ ↓ [ ]</dt>
         <dd>Previous / next decision</dd>
+        <dt>U C A Shift+K</dt>
+        <dd>Uncut / cut only / around the join (A or Shift+K)</dd>
+        <dt>T</dt>
+        <dd>Switch the active cut edge (In or Out)</dd>
+        <dt>Alt+← Alt+→</dt>
+        <dd>Trim one frame earlier / later; release to save and replay</dd>
+        <dt>Alt+Shift+← Alt+Shift+→</dt>
+        <dd>Trim five frames earlier / later</dd>
+        <dt>E</dt>
+        <dd>Set the active cut edge to the playhead</dd>
         <dt>R</dt>
-        <dd>Loop the selected edit</dd>
+        <dd>Loop the current pass or selected edit</dd>
         <dt>M</dt>
         <dd>Mute / unmute</dd>
         <dt>V</dt>
@@ -266,7 +289,7 @@
         <dt>S</dt>
         <dd>Toggle script</dd>
         <dt>Esc</dt>
-        <dd>Close panel or clear marks</dd>
+        <dd>Close panel, return to finished show or clear marks</dd>
         <dt>?</dt>
         <dd>Shortcuts</dd>
       </dl>

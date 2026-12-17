@@ -58,7 +58,6 @@ body:not(.script) #script,
     #captions,
     .transport .upcoming,
     .tracks,
-    #ticks,
     .flag span,
     #total
   ) {
@@ -281,7 +280,7 @@ main {
 }
 #program {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) 44px 62px 149px 53px;
+  grid-template-rows: minmax(0, 1fr) 44px 62px auto 149px 53px;
   min-width: 0;
   min-height: 0;
 }
@@ -328,6 +327,19 @@ main {
   height: 6px;
   background: var(--accent);
   border-radius: 50%;
+}
+#pass:not(:empty) {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 10px;
+  border-radius: 5px;
+  background: #100e11de;
+  font: 550 clamp(9px, 2cqw, 13px) var(--mono);
+  white-space: nowrap;
+  color: var(--coral);
+  pointer-events: none;
 }
 #problem {
   position: absolute;
@@ -426,14 +438,101 @@ main {
   color: var(--ink);
 }
 footer {
+  container-type: inline-size;
   gap: 4px;
   padding-top: 8px;
 }
 footer button {
   font-size: 13px;
 }
+.zoom {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: 12px var(--mono);
+}
+.zoom button {
+  padding: 6px 8px;
+  font-size: 15px;
+}
+.zoom [data-act="fit"] {
+  min-width: 62px;
+  font-size: 12px;
+  color: var(--muted);
+}
+@container (width < 700px) {
+  footer button {
+    padding-inline: 5px;
+  }
+  footer kbd {
+    display: none;
+  }
+}
+@container (width < 515px) {
+  footer > button svg {
+    display: none;
+  }
+}
 footer .soft svg {
   color: var(--coral);
+}
+#listening:not(:empty) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-radius: 6px;
+  padding-left: 10px;
+  margin-bottom: 5px;
+  background: color-mix(in srgb, var(--coral) 10%, var(--base));
+  color: var(--coral);
+  font-size: 13px;
+}
+#listening span {
+  font: 12px var(--mono);
+  color: var(--ink);
+}
+#listening button {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink);
+  padding-block: 5px;
+}
+#edges {
+  position: absolute;
+  inset: auto 0 0;
+  height: 60px;
+  pointer-events: none;
+  z-index: 3;
+  color: var(--coral);
+}
+.board #edges {
+  height: calc(100% - 24px);
+}
+#edges i,
+#edges b {
+  position: absolute;
+  height: 100%;
+  background: currentColor;
+  margin: 0;
+}
+#edges i {
+  opacity: 0.13;
+}
+#edges b {
+  width: 2px;
+}
+#edges span {
+  position: absolute;
+  top: 0;
+  padding: 1px 5px;
+  white-space: nowrap;
+  color: #28120d;
+  background: var(--coral);
+  font: 650 11px var(--mono);
+}
+#edges .flip span {
+  right: 0;
 }
 /* Output clock: inserted material takes space on the ruler but has no microphone peaks. */
 #timeline {
@@ -481,20 +580,18 @@ canvas {
   inset: auto 0 62px;
   height: 23px;
   border-bottom: 1px solid var(--line);
-  background: repeating-linear-gradient(90deg, #89919d70 0 1px, transparent 1px calc(100% / 72))
-    bottom/100% 4px no-repeat;
+}
+#ticks i {
+  position: absolute;
+  margin: 0;
+  bottom: 0;
+  height: 4px;
+  background: #89919d70;
 }
 #ticks span {
   position: absolute;
   font-size: 11px;
   color: var(--muted);
-  transform: translateX(-50%);
-}
-#ticks span:first-child {
-  transform: none;
-}
-#ticks span:last-child {
-  transform: translateX(-100%);
 }
 #range {
   min-width: 2px;
@@ -655,6 +752,36 @@ aside {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.listen > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.listen button {
+  background: var(--base);
+  border: 1px solid transparent;
+  font-size: 13px;
+  flex: 1;
+  padding: 8px 5px;
+  gap: 5px;
+}
+.listen button:hover,
+.listen [aria-pressed="true"] {
+  border-color: var(--coral);
+  color: var(--coral);
+}
+.listen .roll {
+  margin: 8px 0 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.roll input {
+  padding: 4px;
+  width: 65px;
+  color: var(--ink);
+  font: 12px var(--mono);
+}
 .timing {
   display: flex;
   align-items: center;
@@ -676,6 +803,48 @@ aside {
 .timing .tc {
   font-size: 14px;
   color: var(--accent);
+}
+.trim-controls > small {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.trim-controls kbd:not(:first-child) {
+  margin-left: 6px;
+}
+.edge-words {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 4px 0 11px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.edge-words > * {
+  padding-inline: 8px;
+}
+.edge-words > :first-child {
+  text-align: right;
+  border-right: 1px solid var(--muted);
+}
+.edge-words del {
+  color: var(--coral);
+}
+.timing .pick-edge {
+  min-width: 35px;
+  color: var(--muted);
+}
+.timing .pick-edge[aria-pressed="true"] {
+  color: var(--on);
+  background: var(--accent);
+  border-color: transparent;
+}
+.timing:has([aria-pressed="true"]) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.timing.pending .tc {
+  color: var(--coral);
 }
 .timing svg {
   width: 14px;
@@ -880,7 +1049,7 @@ aside {
   padding: 6px;
 }
 .board #program {
-  grid-template-rows: minmax(0, 1fr) 60px 48px 52px;
+  grid-template-rows: minmax(0, 1fr) 60px auto 72px 52px;
 }
 .board #play {
   background: var(--raised);
@@ -895,7 +1064,11 @@ aside {
 }
 .board canvas,
 .board #range {
-  height: 100%;
+  height: calc(100% - 24px);
+}
+.board #ticks {
+  bottom: auto;
+  top: 0;
 }
 .board .flag {
   top: 0;
@@ -1065,10 +1238,10 @@ dd {
     padding-block: 10px;
   }
   #program {
-    grid-template-rows: minmax(0, 1fr) 38px 51px 145px 45px;
+    grid-template-rows: minmax(0, 1fr) 38px 51px auto 145px 45px;
   }
   .board #program {
-    grid-template-rows: minmax(0, 1fr) 48px 40px 45px;
+    grid-template-rows: minmax(0, 1fr) 48px auto 64px 45px;
   }
   #shelf {
     height: 49px;

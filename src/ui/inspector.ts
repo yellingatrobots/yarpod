@@ -1,7 +1,9 @@
 import { COVER_LEG_FRAMES_DEFAULT, MUSIC_HEAD_FRAMES_MIN } from "../core/rules.ts";
 import { FRAME_RATE, timecode } from "../core/time.ts";
 import type { Decision, Layout, Slot } from "../core/types.ts";
+import { listenControls } from "./listening.ts";
 import type { State } from "./timeline.ts";
+import type { Edge } from "./trim.ts";
 import { esc, icon } from "./view.ts";
 
 type Endpoint = "start" | "end" | "at";
@@ -11,18 +13,31 @@ interface Actions {
   put: (decision: Decision) => Promise<Decision | undefined>;
   jump: (source: number) => void;
   source: () => number | null;
+  trim: (edge: Edge, button: HTMLButtonElement) => void;
   notify: (text: string) => void;
   slot: (button: HTMLButtonElement, decision: Extract<Decision, { slot: Slot }>) => void;
 }
 
-function timing(label: string, field: Endpoint, value: number) {
+function timing(label: string, field: Endpoint, value: number, cut = false) {
   const nudge = (delta: number, text: string, title: string) =>
     `<button data-delta="${delta}" title="${title}" aria-label="${label} ${title}">${text}</button>`;
-  return `<div class="timing" data-field="${field}"><span>${label}</span>
+  const tag = cut
+    ? `<button class="pick-edge" title="Trim ${label} (T switches edges)">${label}</button>`
+    : `<span>${label}</span>`;
+  return `<div class="timing" data-field="${field}">${tag}
     ${nudge(-FRAME_RATE, "−1s", "One second earlier")}${nudge(-1, icon("left"), "One frame earlier")}
     <button class="tc" title="Seek to this source time">${timecode(value)}</button>
     ${nudge(1, icon("right"), "One frame later")}${nudge(FRAME_RATE, "+1s", "One second later")}
     <button class="here" title="Set to playhead" aria-label="Set ${label} to playhead">${icon("pin")}</button></div>`;
+}
+function cutTimings(cut: Extract<Decision, { kind: "cut" }>) {
+  return `<div class="trim-controls">
+    ${timing("In", "start", cut.range.start, true)}
+    <div class="edge-words"><span data-words="before" title="Kept before"></span><del data-words="first" title="First removed"></del></div>
+    ${timing("Out", "end", cut.range.end, true)}
+    <div class="edge-words"><del data-words="last" title="Last removed"></del><span data-words="after" title="Kept after"></span></div>
+    <small><kbd>T</kbd> Switch edge <kbd>Alt + ← →</kbd> Trim <kbd>E</kbd> Set here</small>
+  </div>`;
 }
 function numberField(name: string, label: string, value: number, min = 0) {
   return `<label>${label}<input type="number" name="${name}" value="${value}" min="${min}" step="1" required></label>`;
@@ -123,11 +138,15 @@ export function inspector(state: State, d: Decision, extras = "") {
   const positions =
     d.kind === "segment"
       ? timing("At", "at", d.at)
-      : "range" in d
-        ? timing("In", "start", d.range.start) + timing("Out", "end", d.range.end)
-        : "";
-  return `<div class="editor">${d.reason ? `<p>${esc(d.reason)}</p>` : ""}${title}${positions}${extras}${controls(state, d)}
-    <div class="actions"><button data-act="preview">${icon("play")}Preview</button><button data-act="loop" title="Loop (R)"></button>
+      : d.kind === "cut"
+        ? cutTimings(d)
+        : "range" in d
+          ? timing("In", "start", d.range.start) + timing("Out", "end", d.range.end)
+          : "";
+  const preview =
+    d.kind === "cut" ? "" : `<button data-act="preview">${icon("play")}Preview</button>`;
+  return `<div class="editor">${d.reason ? `<p>${esc(d.reason)}</p>` : ""}${title}${d.kind === "cut" ? listenControls() : ""}${positions}${extras}${controls(state, d)}
+    <div class="actions">${preview}<button data-act="loop" title="Loop (R)"></button>
     ${d.kind === "show" ? "" : `<button data-act="remove" title="Remove decision">${icon("trash")}${d.kind === "cut" ? "Restore" : "Remove"}</button>`}</div></div>`;
 }
 
@@ -221,6 +240,10 @@ export function bindInspector(
     }
     const field = button.closest<HTMLElement>(".timing")?.dataset.field;
     if (field !== "at" && field !== "start" && field !== "end") return;
+    if (d.kind === "cut" && field !== "at") return actions.trim(field, button);
+    return move(d, field, button);
+  };
+  async function move(d: Decision, field: Endpoint, button: HTMLButtonElement) {
     const current =
       d.kind === "segment" ? d.at : "range" in d && field !== "at" ? d.range[field] : null;
     if (current === null) throw Error("Missing decision endpoint");
@@ -230,5 +253,5 @@ export function bindInspector(
     if (value < 0 || value > state.episode.frames) return actions.notify("Outside the recording");
     if (d.kind === "segment") await actions.put({ ...d, at: value });
     else if ("range" in d) await actions.put({ ...d, range: { ...d.range, [field]: value } });
-  };
+  }
 }

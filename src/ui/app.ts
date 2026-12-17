@@ -6,17 +6,19 @@ import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
 import { bindInspector, type History } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
-import { keyAction, repeatsWhileHeld } from "./keys.ts";
+import { keyAction, repeatsWhileHeld, trimSteps } from "./keys.ts";
 import { learn } from "./learn.ts";
+import { listening } from "./listening.ts";
 import { startingPoint } from "./proposals.ts";
 import { slots } from "./slots.ts";
 import { player } from "./player.ts";
 import { review } from "./review.ts";
 import { script } from "./script.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
+import { trimming } from "./trim.ts";
 import { audition, clock, el, errorText, icon, marker, ordered, panel } from "./view.ts";
 import { voiceOver } from "./voice.ts";
-import { ruler, scrub, shotLabel, showUpcoming, upcoming, watch } from "./watch.ts";
+import { ruler, shotLabel, showUpcoming, upcoming, watch } from "./watch.ts";
 
 const message = el("#message");
 let timer: number;
@@ -26,14 +28,14 @@ function notify(text: string) {
   timer = window.setTimeout(() => (message.textContent = ""), 5500);
 }
 
-function shortcuts(act: (action: string, id?: string) => void) {
+function shortcuts(act: (action: string, id?: string, key?: string) => void) {
   document.addEventListener("click", (event) => {
     const target =
       event.target instanceof Element ? event.target.closest<HTMLElement>("[data-act]") : null;
     if (target?.dataset.act) act(target.dataset.act, target.dataset.id);
   });
   document.addEventListener("keydown", (event) => {
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.ctrlKey || event.metaKey) return;
     const key = event.key.toLowerCase();
     const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
     if (dialog) {
@@ -50,10 +52,10 @@ function shortcuts(act: (action: string, id?: string) => void) {
     }
     if (key === "escape") return act("escape");
     if (key === " " && event.target instanceof Element && event.target.matches("summary")) return;
-    const action = keyAction(key);
+    const action = keyAction(key, event);
     if (action === null) return;
     event.preventDefault();
-    if (!event.repeat || repeatsWhileHeld(action)) act(action);
+    if (!event.repeat || repeatsWhileHeld(action)) act(action, undefined, key);
   });
 }
 
@@ -72,7 +74,17 @@ async function start() {
   const history: History = new Map();
   const video = el<HTMLVideoElement>("#monitor video");
   const preview = player(video, state, (why) => (el("#problem").textContent = why));
-  const jump = (source: number) => preview.seek(outAtOrAfter(state, source));
+  const track = ruler(state, peaks, seek, notify);
+  const hearing = listening(preview, {
+    show: () => state,
+    selected: () => current,
+    changed: timeline,
+    notify,
+  });
+  function seek(out: number) {
+    preview.seek(out, hearing.pass?.span);
+  }
+  const jump = (source: number) => seek(outAtOrAfter(preview.state, source));
   const transcript = script(turns, {
     pause: preview.pause,
     jump,
@@ -88,7 +100,7 @@ async function start() {
   message.textContent = "";
 
   function atPlayhead() {
-    const source = sourceAt(state, preview.frame());
+    const source = sourceAt(preview.state, preview.frame());
     if (source === null) notify("This frame is not part of the recording. Move to a host shot.");
     return source;
   }
@@ -98,15 +110,12 @@ async function start() {
       : null;
   }
   function drawSelection() {
-    const selection = el("#selection"),
-      band = el("#range");
+    const selection = el("#selection");
     const span = marked();
     transcript.highlight(span);
-    selection.hidden = band.hidden = markIn === null;
+    selection.hidden = markIn === null;
+    track.selection(markIn === null ? null : (span ?? { start: markIn, end: markIn }));
     if (markIn === null) return;
-    const percent = (source: number) => (outAtOrAfter(state, source) * 100) / state.timeline.frames;
-    band.style.left = `${percent(markIn)}%`;
-    band.style.width = `${span ? Math.max(0, percent(span.end) - percent(span.start)) : 0}%`;
     const info = span
       ? `– ${timecode(span.end)} · ${frameToSeconds(lengthOf(span)).toFixed(2)}s`
       : "· Mark out with O";
@@ -132,10 +141,10 @@ async function start() {
     if (out !== lastFrame) {
       lastFrame = out;
       el("#clock").textContent = timecode(out);
-      el("#needle").style.left = `${(out * 100) / state.timeline.frames}%`;
-      el("#bug").textContent = shotLabel(state, out);
-      transcript.update(sourceAt(state, out));
-      const { next, seconds } = upcoming(state, out);
+      track.move(out);
+      el("#bug").textContent = shotLabel(preview.state, out);
+      transcript.update(sourceAt(preview.state, out));
+      const { next, seconds } = upcoming(preview.state, out);
       const key = `${next?.id}:${seconds}`;
       if (lastNext !== key) {
         showUpcoming(next, seconds);
@@ -168,11 +177,34 @@ async function start() {
   learn(work, notify, () => voice.busy);
   const artwork = art(work, { notify, decisions: () => state.decisions, put });
   const slot = slots(work, { state: () => state, selected: () => current, put, history, notify });
+  const trim = trimming({
+    selected: () => current,
+    decisions: () => state.decisions,
+    turns,
+    source: atPlayhead,
+    jump,
+    notify,
+    async save(base, range) {
+      if (!state.decisions.includes(base)) {
+        notify("The cut changed while trimming. Check its edges and try again.");
+        return;
+      }
+      const mode = hearing.mode ?? "around";
+      const repeat = preview.looping;
+      const accepted = await put({ ...base, range });
+      if (accepted?.kind !== "cut") return;
+      if (current === accepted && trim.replay) void hearing.play(mode, repeat);
+      return accepted;
+    },
+  });
   function bindEditor() {
+    hearing.bind();
+    trim.draw();
     bindInspector(el(".editor"), state, current, history, {
       jump,
       notify,
       source: atPlayhead,
+      trim: trim.button,
       put,
       slot: slot.action,
     });
@@ -239,7 +271,7 @@ async function start() {
         inline: "nearest",
       });
     el("#rail .count").textContent = String(ordered(state).length);
-    el("#total").textContent = `/ ${clock(state.timeline.frames)}`;
+    el("#total").textContent = `/ ${clock(preview.state.timeline.frames)}`;
     lastFrame = -1;
     lastNext = lastControls = "";
     display();
@@ -247,16 +279,22 @@ async function start() {
   }
   let markers: Tone[] = [];
   function timeline() {
-    markers = tones(state);
+    lastFrame = -1;
+    lastNext = "";
+    hearing.draw();
+    const screen = preview.state;
+    el("#total").textContent = `/ ${clock(screen.timeline.frames)}`;
+    markers = tones(screen);
     el("#bleep-help").textContent = markers.length
       ? "Click ♪ to hear a bleep."
       : "No bleeps in this episode.";
-    ruler(state, peaks, markers);
-    transcript.render(state.decisions, markers);
+    track.update(screen, markers, preview.frame(), hearing.pass ?? undefined);
+    transcript.render(screen.decisions, markers);
     drawSelection();
   }
   function apply(next: State, selectId?: string) {
     if (next.revision <= state.revision) return;
+    hearing.clear();
     preview.replace(next);
     state = next;
     const previous = current;
@@ -345,15 +383,19 @@ async function start() {
   function select(id: string, seek: boolean) {
     const decision = state.decisions.find((d) => d.id === id);
     if (!decision) throw Error(`Missing decision ${id}`);
+    const looping = preview.looping;
+    trim.silence();
+    hearing.leave();
     current = decision;
     if (!board) scriptOpen = false;
     const at = marker(state, current);
-    const span = audition(state, current);
+    const span = audition(state, current, "around", hearing.roll);
     if (!seek) preview.setLoop(null);
     else if (at === undefined || !span) {
       preview.setLoop(null);
       notify("This decision has no frames in the finished show.");
-    } else if (preview.looping) preview.audition(span, true);
+    } else if (looping && current.kind === "cut") void hearing.play("around", true);
+    else if (looping) preview.audition(span, true);
     else preview.seek(current.kind === "cut" ? span.start : at);
     render(true);
   }
@@ -365,7 +407,7 @@ async function start() {
     url.searchParams.set("view", board ? "review" : "watch");
     window.history.replaceState(null, "", url);
     render(true);
-    ruler(state, peaks, markers);
+    track.update(preview.state, markers, preview.frame(), hearing.pass ?? undefined);
   }
   function act(action: string, id = "") {
     const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
@@ -416,7 +458,7 @@ async function start() {
           preview.audition(
             {
               start: Math.max(0, out.start - FRAME_RATE),
-              end: Math.min(state.timeline.frames, out.end + FRAME_RATE),
+              end: Math.min(preview.state.timeline.frames, out.end + FRAME_RATE),
             },
             false,
           );
@@ -432,7 +474,7 @@ async function start() {
         return preview.play(Math.min(4, Math.max(1, preview.rate * 2)));
       case "back":
       case "forward":
-        return preview.seek(preview.frame() + (action === "back" ? -1 : 1));
+        return seek(preview.frame() + (action === "back" ? -1 : 1));
       case "mute":
         video.muted = !video.muted;
         return;
@@ -442,6 +484,8 @@ async function start() {
       case "source":
         return jump(Number(id));
       case "seek":
+        trim.silence();
+        hearing.leave();
         return preview.seek(Number(id));
       case "in":
       case "out":
@@ -461,7 +505,7 @@ async function start() {
       case "select":
         return select(id, true);
       case "upcoming": {
-        const { next } = upcoming(state, preview.frame());
+        const { next } = upcoming(preview.state, preview.frame());
         if (next) select(next.id, false);
         return;
       }
@@ -484,9 +528,28 @@ async function start() {
         throw Error(`Unknown action: ${action}`);
     }
   }
-  shortcuts(act);
-  scrub(preview.seek, () => state.timeline.frames);
-  if (board) preview.seek(audition(state, current)?.start ?? 0);
+  shortcuts((action, id, key) => {
+    if (action === "edge" || action === "extend" || Object.hasOwn(trimSteps, action))
+      return trim.key(action, key);
+    if (action === "zoom-in" || action === "zoom-out" || action === "fit")
+      return track.zoom(action);
+    if (action === "uncut" || action === "only" || action === "around")
+      return void hearing.play(action);
+    if (
+      action === "leave" ||
+      (action === "escape" && !document.querySelector(".panel:not([hidden])"))
+    ) {
+      trim.silence();
+      if (hearing.leave()) return;
+      if (action === "leave") return;
+    }
+    if (action === "loop" && current.kind === "cut") {
+      if (preview.looping) return preview.stopRepeating();
+      return void hearing.play(hearing.mode ?? "around", true);
+    }
+    act(action, id);
+  });
+  if (board) preview.seek(audition(state, current, "around", hearing.roll)?.start ?? 0);
   timeline();
   render(true);
   listen(refresh, (text) => (el("#status").textContent = text), work.receive);

@@ -8,9 +8,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { RunnerChoice } from "../assist/index.ts";
+import type { FinePeaks } from "../ingest/index.ts";
 import { assert } from "../core/assert.ts";
 import { CHUNK_FRAMES, OUTPUT_WIDTH } from "../core/rules.ts";
-import { range, type Frame } from "../core/time.ts";
+import { range, type Frame, type Range } from "../core/time.ts";
 import type {
   ChunkRequest,
   Decision,
@@ -39,6 +40,7 @@ import {
   mediaTypeOf,
   requireSlotMediaInside,
 } from "./files.ts";
+import { createFineWindows } from "./fine.ts";
 import { trimToEpisode } from "./fit.ts";
 import { assetsDirOf, type BakeoffEntry, type GenerateDeps } from "./generation.ts";
 import { createJobs, type JobReport } from "./jobs.ts";
@@ -62,6 +64,7 @@ import {
 import { createStatic } from "./static.ts";
 import type { Store } from "./store.ts";
 import type { Recording, Voice } from "./voice.ts";
+import { createWithout } from "./without.ts";
 
 export interface AppDeps {
   readonly episode: Episode;
@@ -73,6 +76,8 @@ export interface AppDeps {
   readonly defaultDecisions: (episode: Episode) => Decision[];
   readonly turnsOf: (episode: Episode) => Turn[];
   readonly peaksOf: (episode: Episode, framesPerPeak: number) => Promise<Peaks>;
+  /** Loudness drawn closely, for a window of the source clock, cut down to the episode. */
+  readonly finePeaksOf: (episode: Episode, window: Range) => Promise<FinePeaks>;
   readonly renderChunk: (
     episode: Episode,
     timeline: Timeline,
@@ -140,6 +145,8 @@ export interface App {
 
 /** One loudness value per quarter second: fine enough to see a word, 4 values a second to send. */
 export const FRAMES_PER_PEAK: Frame = 6;
+/** The longest window of fine peaks one request may ask for: two minutes. */
+export const FINE_PEAKS_FRAMES_MAX: Frame = 2880;
 export const STILL_WIDTH_DEFAULT = 320;
 export const STILL_WIDTH_MIN = 16;
 /** A change is a few decisions; a megabyte is far more than any real one. */
@@ -235,6 +242,30 @@ function wholeParam(query: URLSearchParams, name: string, fallback: number | nul
   }
   if (!/^\d{1,9}$/.test(text)) throw new RequestError(400, `${name} is not a whole number`);
   return Number(text);
+}
+
+/**
+ * What a request asks for. The path is taken as sent: a URL parser would
+ * resolve `..` before it could be refused.
+ */
+function askedOf(request: IncomingMessage): {
+  path: string;
+  query: URLSearchParams;
+  method: string;
+} {
+  const url = request.url ?? "/";
+  const mark = url.indexOf("?");
+  return {
+    path: mark === -1 ? url : url.slice(0, mark),
+    query: new URLSearchParams(mark === -1 ? "" : url.slice(mark + 1)),
+    method: request.method ?? "GET",
+  };
+}
+
+/** The kind a chunk route's pattern let through. */
+function chunkKindOf(text: string | undefined): ChunkRequest["kind"] {
+  assert(text === "video" || text === "audio", `not a kind of chunk: ${text}`);
+  return text;
 }
 
 export function createApp(deps: AppDeps): App {
@@ -1105,17 +1136,49 @@ export function createApp(deps: AppDeps): App {
 
   // Preview
 
-  /** Renders under way, by revision, kind and chunk: a second request for one joins it. */
+  /** A timeline chunks are asked of. */
+  interface Shown {
+    /** Names the timeline among the renders under way: the revision, and the decision left out. */
+    readonly key: string;
+    readonly timeline: Timeline;
+  }
+
+  function theShow(): Shown {
+    return { key: String(current.revision), timeline: current.timeline };
+  }
+
+  const without = createWithout({
+    parse,
+    derive: (decisions) => deps.derive(episode, decisions),
+  });
+
+  /** The show without one decision, of the revision that is current when it is asked for. */
+  function theShowWithout(id: string): Shown & { readonly revision: number } {
+    const now = current;
+    return {
+      key: `${now.revision}/without/${id}`,
+      revision: now.revision,
+      timeline: without.of(now, id),
+    };
+  }
+
+  /** Renders under way, by timeline, kind and chunk: a second request for one joins it. */
   const renders = new Map<string, Promise<{ path: string; renderMs: number }>>();
 
-  async function chunk(kind: ChunkRequest["kind"], n: number, response: ServerResponse) {
-    const { revision, timeline } = current;
+  async function chunk(
+    shown: Shown,
+    kind: ChunkRequest["kind"],
+    n: number,
+    response: ServerResponse,
+  ) {
+    const { timeline } = shown;
     const start = n * CHUNK_FRAMES;
     if (start >= timeline.frames) {
       throw new RequestError(404, `chunk ${n} is past the end of the show`);
     }
     const end = Math.min(start + CHUNK_FRAMES, timeline.frames);
-    const key = `${revision}/${kind}/${n}`;
+    // An id may hold a slash; the kind and the number, last, cannot.
+    const key = `${shown.key}/${kind}/${n}`;
     let rendering = renders.get(key);
     if (rendering === undefined) {
       const request: ChunkRequest = { range: range(start, end), kind, quality: "preview" };
@@ -1158,6 +1221,24 @@ export function createApp(deps: AppDeps): App {
       });
     }
     return peaks;
+  }
+
+  const fineWindows = createFineWindows((window) => deps.finePeaksOf(episode, window));
+
+  /** Decoded a few at a time and kept: see fine.ts. A response that closes has stopped waiting. */
+  function finePeaks(query: URLSearchParams, response: ServerResponse): Promise<FinePeaks> {
+    const start = wholeParam(query, "start", null);
+    const end = wholeParam(query, "end", null);
+    if (end < start) throw new RequestError(400, `the window ends at ${end}, before ${start}`);
+    if (end - start > FINE_PEAKS_FRAMES_MAX) {
+      throw new RequestError(
+        400,
+        `the window is ${end - start} frames, more than ${FINE_PEAKS_FRAMES_MAX}`,
+      );
+    }
+    const gone = new AbortController();
+    response.once("close", () => gone.abort());
+    return fineWindows.of(range(start, end), gone.signal);
   }
 
   // The final render
@@ -1211,6 +1292,7 @@ export function createApp(deps: AppDeps): App {
     "/api/frame": "GET",
     "/api/turns": "GET",
     "/api/peaks": "GET",
+    "/api/peaks/fine": "GET",
     "/api/render": "POST",
     "/api/events": "GET",
     "/api/jobs": "GET",
@@ -1230,6 +1312,12 @@ export function createApp(deps: AppDeps): App {
   /** The routes with a name in their path. The first group is the name, still encoded. */
   const patterns = [
     { name: "chunk", method: "GET", pattern: /^\/api\/chunk\/(video|audio)\/(\d{1,9})$/ },
+    { name: "without", method: "GET", pattern: /^\/api\/without\/([^/]+)$/ },
+    {
+      name: "withoutChunk",
+      method: "GET",
+      pattern: /^\/api\/without\/([^/]+)\/chunk\/(video|audio)\/(\d{1,9})$/,
+    },
     { name: "proposal", method: "GET", pattern: /^\/api\/proposals\/([1-9]\d{0,8})$/ },
     { name: "apply", method: "POST", pattern: /^\/api\/proposals\/([1-9]\d{0,8})\/apply$/ },
     { name: "setup", method: "GET", pattern: /^\/api\/setup\/([^/]+)$/ },
@@ -1252,12 +1340,7 @@ export function createApp(deps: AppDeps): App {
   }
 
   async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    // The path is taken as sent: a URL parser would resolve `..` before it could be refused.
-    const url = request.url ?? "/";
-    const mark = url.indexOf("?");
-    const path = mark === -1 ? url : url.slice(0, mark);
-    const query = new URLSearchParams(mark === -1 ? "" : url.slice(mark + 1));
-    const method = request.method ?? "GET";
+    const { path, query, method } = askedOf(request);
     refuseOtherSites(request);
 
     let matched: { name: (typeof patterns)[number]["name"]; groups: RegExpExecArray } | null = null;
@@ -1280,7 +1363,18 @@ export function createApp(deps: AppDeps): App {
       const first = matched.groups[1] ?? "";
       switch (matched.name) {
         case "chunk":
-          return chunk(first === "video" ? "video" : "audio", Number(matched.groups[2]), response);
+          return chunk(theShow(), chunkKindOf(first), Number(matched.groups[2]), response);
+        case "without": {
+          const { revision, timeline } = theShowWithout(named(first));
+          return sendJson(response, 200, { revision, timeline });
+        }
+        case "withoutChunk":
+          return chunk(
+            theShowWithout(named(first)),
+            chunkKindOf(matched.groups[2]),
+            Number(matched.groups[3]),
+            response,
+          );
         case "proposal": {
           const { summary, decisions, timeline } = await proposalOf(Number(first));
           return sendJson(response, 200, { n: summary.n, note: summary.note, decisions, timeline });
@@ -1328,6 +1422,8 @@ export function createApp(deps: AppDeps): App {
         return sendJson(response, 200, turns);
       case "/api/peaks":
         return sendJson(response, 200, await peaksOnce());
+      case "/api/peaks/fine":
+        return sendJson(response, 200, await finePeaks(query, response));
       case "/api/render":
         return sendJson(response, 200, render(await readJson(request, {})));
       case "/api/events":

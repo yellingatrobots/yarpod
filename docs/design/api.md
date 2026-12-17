@@ -71,6 +71,19 @@ buffers, each with `timestampOffset` at the chunk's start
 - `GET /api/frame?out=N&width=W`: a JPEG of output frame `N`, `W` pixels
   wide (default 320). For film strips and thumbnails.
 
+### The show without one decision
+
+For auditioning a cut: what the show is without it.
+
+- `GET /api/without/:decisionId`: `{ revision: number; timeline: Timeline }`,
+  the timeline derived from the current decisions with that one left out.
+  404 when there is no such decision (`.` and `..` are never one); 422 when
+  what is left is not a valid set of decisions (the show itself cannot be
+  left out).
+- `GET /api/without/:decisionId/chunk/video/:n?rev=R` and
+  `GET /api/without/:decisionId/chunk/audio/:n?rev=R`: chunk `n` of that
+  timeline, made and cached exactly as the chunks of the show are.
+
 ## Words and sound
 
 - `GET /api/turns`: `Turn[]`, the two transcripts merged into speaker turns.
@@ -86,6 +99,13 @@ interface Turn {
 
 - `GET /api/peaks`: `{ framesPerPeak: number; hosts: Record<HostId, number[]> }`,
   one loudness value from 0 to 1 per `framesPerPeak` source frames.
+- `GET /api/peaks/fine?start=S&end=E`:
+  `{ peaksPerFrame: number; range: Range; hosts: Record<HostId, number[]> }`,
+  `peaksPerFrame` (8) loudness values from 0 to 1 for each source frame of
+  `range`, which is `[S, E)` cut down to the episode. For drawing sound
+  closely enough to place a cut. At most 2880 frames (two minutes) a
+  request: 400 beyond that. Two windows are decoded at a time and the rest
+  wait; 503 when more than 32 are waiting.
 
 ## Work that takes time
 

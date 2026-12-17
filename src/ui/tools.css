@@ -714,7 +714,7 @@ meter::-moz-meter-bar {
   z-index: 2;
   transform: translateX(-50%);
   bottom: 0;
-  width: 9px;
+  width: max(9px, var(--length));
   height: 15px;
 }
 #flags .bleep.josh {
@@ -726,7 +726,7 @@ meter::-moz-meter-bar {
 #flags .bleep::before {
   content: "";
   flex: none;
-  width: 5px;
+  width: max(5px, var(--length));
   height: 7px;
   border-radius: 3px;
   background: currentColor;
