@@ -215,7 +215,7 @@ bumpers inserted, closing.
 
 ## Known faults
 
-Found by the reviews in `docs/research/` (26 to 30) and not fixed:
+Found by the reviews in `docs/research/` (26 to 31) and not fixed:
 
 - A key escaped twice survives redaction, and the event log's redaction is
   off when the key file cannot be read.
@@ -226,3 +226,7 @@ Found by the reviews in `docs/research/` (26 to 30) and not fixed:
 - Enhance in one tab can overwrite a prompt saved in another.
 - A cover leg with a picture override can show one host on both sides of a
   cut.
+- The check that refuses a recording whose picture changes size reads
+  keyframes only. A file cut with a stream copy can hide such a change from
+  it, and a clip whose visible part holds no keyframe is refused although it
+  is steady (`docs/research/31-review-steady.md`).
