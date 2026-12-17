@@ -1,0 +1,27 @@
+{
+  "name": "yarpod",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The editor for the Yelling at Robots podcast",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server/main.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings src test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test"
+  },
+  "devDependencies": {
+    "@fast-check/vitest": "^0.6.2",
+    "@types/node": "^24.19.5",
+    "@vitest/coverage-v8": "5.1.2",
+    "fast-check": "4.11.0",
+    "vitest": "5.1.2"
+  }
+}

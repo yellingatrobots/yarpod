@@ -1,0 +1,607 @@
+/**
+ * The boundary of the core: untrusted JSON becomes an Episode or a set of
+ * Decisions that `derive` can rely on, or an error that names what is wrong.
+ */
+import { ART_ID } from "./defaults.ts";
+import {
+  MUSIC_HEAD_FRAMES_MIN,
+  MUSIC_HEAD_START,
+  MUSIC_TAIL_FRAMES,
+  MUSIC_TAIL_START,
+  OPENING_PICTURE_FRAMES,
+} from "./rules.ts";
+import { contains, FRAME_RATE, isFrame, overlaps } from "./time.ts";
+import type { Frame, Range } from "./time.ts";
+import { HOSTS } from "./types.ts";
+import type {
+  Bleep,
+  Corner,
+  Cover,
+  CoverLeg,
+  Decision,
+  Episode,
+  HostId,
+  Layout,
+  Media,
+  Part,
+  ScreenShare,
+  SharePreset,
+  ShowAssets,
+  Slot,
+  Take,
+  Word,
+} from "./types.ts";
+
+export class DecisionError extends Error {}
+
+/** No length is longer than 24 hours, so sums of lengths stay far inside exact arithmetic. */
+export const FRAMES_MAX: Frame = 24 * 60 * 60 * FRAME_RATE;
+export const PARTS_MAX = 16;
+export const DECISIONS_MAX = 2000;
+const TOO_LONG = `is more than 24 hours of frames (${FRAMES_MAX})`;
+
+/**
+ * The music's ending is read to frame MUSIC_TAIL_START + MUSIC_TAIL_FRAMES. A sound's length
+ * is rounded down to whole frames, so a file measured one frame short of that may hold part
+ * of the last frame: the show's own music measures 5449. derive stops the ending where the
+ * measured length does.
+ */
+const MUSIC_FRAMES_MIN: Frame = MUSIC_TAIL_START + MUSIC_TAIL_FRAMES - 1;
+
+/** POSIX paths: the editor runs on Linux and macOS. */
+function isAbsolute(path: string): boolean {
+  return path.startsWith("/");
+}
+
+/** NUL, which no file name can hold, and the other control characters, which none should. */
+const CONTROL_CHARACTER = /\p{Cc}/u;
+
+/** Reports a problem and does not return. `where` names the value, as a path. */
+type Fail = (where: string, problem: string) => never;
+
+type Fields = Readonly<Record<string, unknown>>;
+
+const CORNERS: readonly Corner[] = ["topLeft", "topRight", "bottomLeft", "bottomRight"];
+const PRESETS: readonly SharePreset[] = ["overlay", "rail", "shelf", "loupe"];
+const ORIGINS = ["proposer", "user"] as const;
+const CERTAINTIES = ["certain", "judgment"] as const;
+
+// Readers of single values
+
+function fieldsOf(value: unknown, where: string, fail: Fail): Fields {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return fail(where, "is not an object");
+  }
+  return value as Fields;
+}
+
+function listOf(value: unknown, where: string, fail: Fail): readonly unknown[] {
+  if (!Array.isArray(value)) return fail(where, "is not a list");
+  return value;
+}
+
+function textOf(value: unknown, where: string, fail: Fail): string {
+  if (typeof value !== "string") return fail(where, "is not text");
+  return value;
+}
+
+function flagOf(value: unknown, where: string, fail: Fail): boolean {
+  if (typeof value !== "boolean") return fail(where, "is not true or false");
+  return value;
+}
+
+function numberOf(value: unknown, where: string, fail: Fail): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fail(where, "is not a number");
+  return value;
+}
+
+function frameOf(value: unknown, where: string, fail: Fail): Frame {
+  if (!isFrame(value)) return fail(where, "is not a whole number of frames, zero or more");
+  if (value > FRAMES_MAX) return fail(where, TOO_LONG);
+  return value;
+}
+
+function wholeOf(value: unknown, where: string, fail: Fail): number {
+  if (!isFrame(value)) return fail(where, "is not a whole number, zero or more");
+  return value;
+}
+
+function absoluteOf(value: unknown, where: string, fail: Fail): string {
+  const path = textOf(value, where, fail);
+  // The path is not quoted: what is wrong with it would not show.
+  const control = path.search(CONTROL_CHARACTER);
+  if (control !== -1) return fail(where, `has a control character at ${control}`);
+  if (!isAbsolute(path)) return fail(where, `"${path}" is not an absolute path`);
+  return path;
+}
+
+function oneOf<T extends string>(
+  value: unknown,
+  options: readonly T[],
+  where: string,
+  fail: Fail,
+): T {
+  const found = options.find((option) => option === value);
+  if (found === undefined) return fail(where, `is not one of ${options.join(", ")}`);
+  return found;
+}
+
+function rangeOf(value: unknown, where: string, fail: Fail): Range {
+  const fields = fieldsOf(value, where, fail);
+  const start = frameOf(fields["start"], `${where}.start`, fail);
+  const end = frameOf(fields["end"], `${where}.end`, fail);
+  if (end < start) return fail(where, "ends before it starts");
+  return { start, end };
+}
+
+function mediaOf(value: unknown, where: string, fail: Fail): Media {
+  const fields = fieldsOf(value, where, fail);
+  return {
+    path: absoluteOf(fields["path"], `${where}.path`, fail),
+    frames: frameOf(fields["frames"], `${where}.frames`, fail),
+    width: wholeOf(fields["width"], `${where}.width`, fail),
+    height: wholeOf(fields["height"], `${where}.height`, fail),
+    hasVideo: flagOf(fields["hasVideo"], `${where}.hasVideo`, fail),
+    hasAudio: flagOf(fields["hasAudio"], `${where}.hasAudio`, fail),
+  };
+}
+
+// Episode
+
+function spokenOf(
+  value: unknown,
+  where: string,
+  fail: Fail,
+): { readonly start: number; readonly end: number; readonly fields: Fields } {
+  const fields = fieldsOf(value, where, fail);
+  const start = numberOf(fields["start"], `${where}.start`, fail);
+  const end = numberOf(fields["end"], `${where}.end`, fail);
+  if (start < 0) return fail(`${where}.start`, "is before the start of its part");
+  if (end < start) return fail(where, "ends before it starts");
+  return { start, end, fields };
+}
+
+function wordOf(value: unknown, where: string, fail: Fail): Word {
+  const { start, end, fields } = spokenOf(value, where, fail);
+  return {
+    text: textOf(fields["text"], `${where}.text`, fail),
+    start,
+    end,
+    confidence: numberOf(fields["confidence"], `${where}.confidence`, fail),
+  };
+}
+
+function bleepOf(value: unknown, where: string, fail: Fail): Bleep {
+  const { start, end, fields } = spokenOf(value, where, fail);
+  return { start, end, term: textOf(fields["term"], `${where}.term`, fail) };
+}
+
+function takeOf(value: unknown, host: HostId, where: string, fail: Fail): Take {
+  const fields = fieldsOf(value, where, fail);
+  if (fields["host"] !== host) return fail(`${where}.host`, `is not ${host}`);
+  const media = mediaOf(fields["media"], `${where}.media`, fail);
+  if (!media.hasVideo) return fail(`${where}.media`, "has no picture");
+  if (!media.hasAudio) return fail(`${where}.media`, "has no sound");
+  return {
+    host,
+    media,
+    words: listOf(fields["words"], `${where}.words`, fail).map((word, index) =>
+      wordOf(word, `${where}.words[${index}]`, fail),
+    ),
+    bleeps: listOf(fields["bleeps"], `${where}.bleeps`, fail).map((bleep, index) =>
+      bleepOf(bleep, `${where}.bleeps[${index}]`, fail),
+    ),
+  };
+}
+
+function shareOf(value: unknown, where: string, fail: Fail): ScreenShare {
+  const fields = fieldsOf(value, where, fail);
+  const id = textOf(fields["id"], `${where}.id`, fail);
+  if (id === "") return fail(`${where}.id`, "is empty");
+  const media = mediaOf(fields["media"], `${where}.media`, fail);
+  if (!media.hasVideo) return fail(`${where}.media`, "has no picture");
+  const active = listOf(fields["active"], `${where}.active`, fail).map((item, index) => {
+    const range = rangeOf(item, `${where}.active[${index}]`, fail);
+    if (range.start === range.end) return fail(`${where}.active[${index}]`, "is empty");
+    if (range.end > media.frames) {
+      const problem = `ends at frame ${range.end}, past the share's ${media.frames} frames`;
+      return fail(`${where}.active[${index}]`, problem);
+    }
+    return range;
+  });
+  return { id, media, active };
+}
+
+function partOf(value: unknown, offset: Frame, where: string, fail: Fail): Part {
+  const fields = fieldsOf(value, where, fail);
+  const id = textOf(fields["id"], `${where}.id`, fail);
+  if (id === "") return fail(`${where}.id`, "is empty");
+  if (fields["offset"] !== offset) {
+    return fail(`${where}.offset`, `is not ${offset}, where the part before it ends`);
+  }
+  const frames = frameOf(fields["frames"], `${where}.frames`, fail);
+  if (frames === 0) return fail(`${where}.frames`, "is zero");
+
+  const takeFields = fieldsOf(fields["takes"], `${where}.takes`, fail);
+  const takes = {
+    josh: takeOf(takeFields["josh"], "josh", `${where}.takes.josh`, fail),
+    ian: takeOf(takeFields["ian"], "ian", `${where}.takes.ian`, fail),
+  };
+  // A longer part would play past a take; a shorter one would drop recording unseen.
+  const shortest = Math.min(takes.josh.media.frames, takes.ian.media.frames);
+  if (frames !== shortest) {
+    return fail(`${where}.frames`, `is not ${shortest}, the length of its shortest take`);
+  }
+
+  const shares = listOf(fields["shares"], `${where}.shares`, fail).map((share, index) =>
+    shareOf(share, `${where}.shares[${index}]`, fail),
+  );
+  if (new Set(shares.map((share) => share.id)).size !== shares.length) {
+    return fail(`${where}.shares`, "has two shares with one id");
+  }
+  return {
+    id,
+    offset,
+    frames,
+    takes,
+    shares,
+    claps: listOf(fields["claps"], `${where}.claps`, fail).map((clap, index) =>
+      frameOf(clap, `${where}.claps[${index}]`, fail),
+    ),
+  };
+}
+
+function assetsOf(value: unknown, where: string, fail: Fail): ShowAssets {
+  const fields = fieldsOf(value, where, fail);
+  const opening = mediaOf(fields["opening"], `${where}.opening`, fail);
+  const closing = mediaOf(fields["closing"], `${where}.closing`, fail);
+  const music = mediaOf(fields["transitionMusic"], `${where}.transitionMusic`, fail);
+  for (const [name, media] of [
+    ["opening", opening],
+    ["closing", closing],
+  ] as const) {
+    if (!media.hasVideo) return fail(`${where}.${name}`, "has no picture");
+    if (!media.hasAudio) return fail(`${where}.${name}`, "has no sound");
+  }
+  // Their sounds may be shorter than the rules play; derive stops them where they end.
+  if (opening.frames < OPENING_PICTURE_FRAMES) {
+    const problem = `has ${opening.frames} frames, fewer than the ${OPENING_PICTURE_FRAMES} its picture plays`;
+    return fail(`${where}.opening`, problem);
+  }
+  if (closing.frames === 0) return fail(`${where}.closing`, "is empty");
+  if (!music.hasAudio) return fail(`${where}.transitionMusic`, "has no sound");
+  if (music.frames < MUSIC_FRAMES_MIN) {
+    const problem = `has ${music.frames} frames, fewer than the ${MUSIC_FRAMES_MIN} its ending needs`;
+    return fail(`${where}.transitionMusic`, problem);
+  }
+  return { opening, closing, transitionMusic: music };
+}
+
+/** Untrusted JSON to an Episode, or an Error naming what is wrong. */
+export function parseEpisode(value: unknown): Episode {
+  const fail: Fail = (where, problem) => {
+    throw new Error(`not an episode: ${where} ${problem}`);
+  };
+  const fields = fieldsOf(value, "episode", fail);
+  const number = wholeOf(fields["number"], "episode.number", fail);
+  const dir = absoluteOf(fields["dir"], "episode.dir", fail);
+
+  const items = listOf(fields["parts"], "episode.parts", fail);
+  if (items.length > PARTS_MAX) {
+    return fail("episode.parts", `has ${items.length} parts, more than ${PARTS_MAX}`);
+  }
+  const parts: Part[] = [];
+  let offset: Frame = 0;
+  for (const [index, item] of items.entries()) {
+    const part = partOf(item, offset, `episode.parts[${index}]`, fail);
+    parts.push(part);
+    offset += part.frames;
+  }
+  if (parts.length === 0) return fail("episode.parts", "is empty");
+  if (new Set(parts.map((part) => part.id)).size !== parts.length) {
+    return fail("episode.parts", "has two parts with one id");
+  }
+  if (fields["frames"] !== offset) {
+    return fail("episode.frames", `is not ${offset}, the sum of the parts`);
+  }
+  if (offset > FRAMES_MAX) return fail("episode.frames", TOO_LONG);
+  return {
+    number,
+    dir,
+    frames: offset,
+    parts,
+    assets: assetsOf(fields["assets"], "episode.assets", fail),
+  };
+}
+
+// Decisions
+
+function layoutOf(value: unknown, where: string, fail: Fail): Layout {
+  const fields = fieldsOf(value, where, fail);
+  const kind = oneOf(fields["kind"], ["twoUp", "single", "share"] as const, `${where}.kind`, fail);
+  if (kind === "twoUp") return { kind };
+  if (kind === "single") return { kind, host: oneOf(fields["host"], HOSTS, `${where}.host`, fail) };
+  const share = textOf(fields["share"], `${where}.share`, fail);
+  return {
+    kind,
+    share,
+    preset: oneOf(fields["preset"], PRESETS, `${where}.preset`, fail),
+    corner: oneOf(fields["corner"], CORNERS, `${where}.corner`, fail),
+  };
+}
+
+function coverLegOf(value: unknown, where: string, fail: Fail): CoverLeg {
+  const fields = fieldsOf(value, where, fail);
+  return {
+    host: oneOf(fields["host"], HOSTS, `${where}.host`, fail),
+    frames: frameOf(fields["frames"], `${where}.frames`, fail),
+  };
+}
+
+function coverOf(value: unknown, where: string, fail: Fail): Cover | null {
+  if (value === null) return null;
+  const fields = fieldsOf(value, where, fail);
+  return {
+    before: coverLegOf(fields["before"], `${where}.before`, fail),
+    after: coverLegOf(fields["after"], `${where}.after`, fail),
+  };
+}
+
+function slotOf(value: unknown, where: string, fail: Fail): Slot {
+  const fields = fieldsOf(value, where, fail);
+  const media = (key: "video" | "voiceOver"): Media | null =>
+    fields[key] === null ? null : mediaOf(fields[key], `${where}.${key}`, fail);
+  return {
+    video: media("video"),
+    voiceOver: media("voiceOver"),
+    musicHeadFrames: frameOf(fields["musicHeadFrames"], `${where}.musicHeadFrames`, fail),
+    stillPrompt: textOf(fields["stillPrompt"], `${where}.stillPrompt`, fail),
+    motionPrompt: textOf(fields["motionPrompt"], `${where}.motionPrompt`, fail),
+  };
+}
+
+function decisionOf(value: unknown, where: string, fail: Fail): Decision {
+  const fields = fieldsOf(value, where, fail);
+  const base = {
+    id: textOf(fields["id"], `${where}.id`, fail),
+    origin: oneOf(fields["origin"], ORIGINS, `${where}.origin`, fail),
+    reason: textOf(fields["reason"], `${where}.reason`, fail),
+  };
+  const kind = oneOf(
+    fields["kind"],
+    ["show", "coldOpen", "segment", "cut", "picture", "closing", "art"] as const,
+    `${where}.kind`,
+    fail,
+  );
+  switch (kind) {
+    case "show":
+    case "coldOpen":
+      return { ...base, kind, range: rangeOf(fields["range"], `${where}.range`, fail) };
+    case "segment":
+      return {
+        ...base,
+        kind,
+        at: frameOf(fields["at"], `${where}.at`, fail),
+        title: textOf(fields["title"], `${where}.title`, fail),
+        slot: slotOf(fields["slot"], `${where}.slot`, fail),
+      };
+    case "cut":
+      return {
+        ...base,
+        kind,
+        range: rangeOf(fields["range"], `${where}.range`, fail),
+        cover: coverOf(fields["cover"], `${where}.cover`, fail),
+        certainty: oneOf(fields["certainty"], CERTAINTIES, `${where}.certainty`, fail),
+      };
+    case "picture":
+      return {
+        ...base,
+        kind,
+        range: rangeOf(fields["range"], `${where}.range`, fail),
+        layout: layoutOf(fields["layout"], `${where}.layout`, fail),
+      };
+    case "closing":
+      return { ...base, kind, slot: slotOf(fields["slot"], `${where}.slot`, fail) };
+    case "art":
+      return {
+        ...base,
+        kind,
+        coverPrompt: textOf(fields["coverPrompt"], `${where}.coverPrompt`, fail),
+        thumbnailPrompt: textOf(fields["thumbnailPrompt"], `${where}.thumbnailPrompt`, fail),
+      };
+  }
+}
+
+// What makes a set of decisions valid for an episode
+
+function slotProblem(slot: Slot, episode: Episode): string | null {
+  const head = slot.musicHeadFrames;
+  if (head < MUSIC_HEAD_FRAMES_MIN) {
+    return `plays ${head} frames of the music's head, fewer than ${MUSIC_HEAD_FRAMES_MIN}`;
+  }
+  const music = episode.assets.transitionMusic;
+  if (MUSIC_HEAD_START + head > music.frames) {
+    return `plays the head to frame ${MUSIC_HEAD_START + head} of the music, which has ${music.frames}`;
+  }
+  if (slot.video !== null) {
+    // A video of no frames would be a segment that stops the show for nothing.
+    if (slot.video.frames === 0) return "has a video without a frame";
+    if (!slot.video.hasVideo) return "has a video without a picture";
+  }
+  if (slot.voiceOver !== null) {
+    if (slot.voiceOver.frames === 0) return "has a voice-over without a frame";
+    if (!slot.voiceOver.hasAudio) return "has a voice-over without sound";
+  }
+  return null;
+}
+
+function rangeProblem(range: Range, episode: Episode): string | null {
+  if (range.start === range.end) return "has an empty range";
+  if (range.end > episode.frames) return "reaches past the end of the episode";
+  return null;
+}
+
+function shareProblem(layout: Layout, range: Range, episode: Episode): string | null {
+  if (layout.kind !== "share") return null;
+  const part = episode.parts.find((candidate) => contains(rangeOfPart(candidate), range.start));
+  if (part === undefined || range.end > part.offset + part.frames) {
+    return "shows a share over more than one part";
+  }
+  const share = part.shares.find((candidate) => candidate.id === layout.share);
+  if (share === undefined) {
+    return `shows share "${layout.share}", which part "${part.id}" does not have`;
+  }
+  const end = range.end - part.offset;
+  if (end > share.media.frames) {
+    return `shows share "${share.id}" to frame ${end}, past its ${share.media.frames} frames`;
+  }
+  return null;
+}
+
+function rangeOfPart(part: Part): Range {
+  return { start: part.offset, end: part.offset + part.frames };
+}
+
+function inside(inner: Range, outer: Range): boolean {
+  return outer.start <= inner.start && inner.end <= outer.end;
+}
+
+/** The first pair of ranges that share a frame, by the ids of their decisions. */
+function overlapOf(
+  decisions: readonly { readonly id: string; readonly range: Range }[],
+): [string, string] | null {
+  const sorted = decisions.toSorted((a, b) => a.range.start - b.range.start);
+  for (const [index, later] of sorted.entries()) {
+    const earlier = sorted[index - 1];
+    if (earlier !== undefined && overlaps(earlier.range, later.range)) {
+      return [earlier.id, later.id];
+    }
+  }
+  return null;
+}
+
+/**
+ * The art decision alone has the id `art`. Ids are unique, so there is at most one, and
+ * writing it can never replace a decision that places something in the show.
+ */
+function artIdProblem(decision: Decision): string | null {
+  if (decision.kind === "art") {
+    return decision.id === ART_ID ? null : `must have the id "${ART_ID}"`;
+  }
+  return decision.id === ART_ID ? `has the id kept for the art decision` : null;
+}
+
+function decisionProblem(decision: Decision, episode: Episode): string | null {
+  const idProblem = artIdProblem(decision);
+  if (idProblem !== null) return idProblem;
+  switch (decision.kind) {
+    case "show":
+    case "coldOpen":
+      return rangeProblem(decision.range, episode);
+    case "cut":
+      return rangeProblem(decision.range, episode);
+    case "picture":
+      return (
+        rangeProblem(decision.range, episode) ??
+        shareProblem(decision.layout, decision.range, episode)
+      );
+    case "segment":
+    case "closing":
+      return slotProblem(decision.slot, episode);
+    case "art":
+      return null;
+  }
+}
+
+function countProblem(count: number): string | null {
+  if (count <= DECISIONS_MAX) return null;
+  return `there are ${count} decisions, more than ${DECISIONS_MAX}`;
+}
+
+/**
+ * What is wrong with decisions of the right shape, for this episode, or null: the rules
+ * that take the episode or more than one decision to check.
+ */
+function rulesProblem(episode: Episode, decisions: readonly Decision[]): string | null {
+  const ids = new Set<string>();
+  for (const decision of decisions) {
+    if (decision.id === "") return `a ${decision.kind} decision has no id`;
+    if (ids.has(decision.id)) return `two decisions have the id "${decision.id}"`;
+    ids.add(decision.id);
+    const problem = decisionProblem(decision, episode);
+    if (problem !== null) return `${decision.kind} "${decision.id}" ${problem}`;
+  }
+
+  const shows = decisions.filter((decision) => decision.kind === "show");
+  const coldOpens = decisions.filter((decision) => decision.kind === "coldOpen");
+  const closings = decisions.filter((decision) => decision.kind === "closing");
+  const cuts = decisions.filter((decision) => decision.kind === "cut");
+  const segments = decisions.filter((decision) => decision.kind === "segment");
+  const pictures = decisions.filter((decision) => decision.kind === "picture");
+
+  const show = shows[0];
+  if (show === undefined) return "there is no show decision";
+  if (shows.length > 1) return "there is more than one show decision";
+  if (coldOpens.length > 1) return "there is more than one cold open";
+  if (closings.length > 1) return "there is more than one closing";
+  const coldOpen = coldOpens[0];
+  if (coldOpen !== undefined && overlaps(show.range, coldOpen.range)) {
+    return "the cold open overlaps the show";
+  }
+
+  for (const cut of cuts) {
+    const inShow = inside(cut.range, show.range);
+    const inColdOpen = coldOpen !== undefined && inside(cut.range, coldOpen.range);
+    if (!inShow && !inColdOpen) {
+      return `cut "${cut.id}" is not wholly inside the show or the cold open`;
+    }
+  }
+  const cutPair = overlapOf(cuts);
+  if (cutPair !== null) return `cuts "${cutPair[0]}" and "${cutPair[1]}" overlap`;
+  const picturePair = overlapOf(pictures);
+  if (picturePair !== null) {
+    return `pictures "${picturePair[0]}" and "${picturePair[1]}" overlap`;
+  }
+
+  const ats = new Set<Frame>();
+  for (const segment of segments) {
+    if (!contains(show.range, segment.at)) return `segment "${segment.id}" is outside the show`;
+    if (cuts.some((cut) => contains(cut.range, segment.at))) {
+      return `segment "${segment.id}" is inside a cut`;
+    }
+    if (ats.has(segment.at)) return `two segments start at frame ${segment.at}`;
+    ats.add(segment.at);
+  }
+  return null;
+}
+
+/**
+ * Untrusted JSON to decisions valid for this episode, or a DecisionError naming what is
+ * wrong. Every rule about decisions is checked from here and nowhere else.
+ */
+export function parseDecisions(value: unknown, episode: Episode): Decision[] {
+  const fail: Fail = (where, problem) => {
+    throw new DecisionError(`${where} ${problem}`);
+  };
+  const items = listOf(value, "decisions", fail);
+  const tooMany = countProblem(items.length);
+  if (tooMany !== null) throw new DecisionError(tooMany);
+  const decisions = items.map((item, index) => decisionOf(item, `decisions[${index}]`, fail));
+  const problem = rulesProblem(episode, decisions);
+  if (problem !== null) throw new DecisionError(problem);
+  return decisions;
+}
+
+/**
+ * What `parseDecisions` would refuse these decisions for, or null when it would accept
+ * them. `derive` asserts there is nothing, so the two cannot disagree about what is valid.
+ */
+export function decisionsProblem(episode: Episode, decisions: readonly Decision[]): string | null {
+  try {
+    parseDecisions(decisions, episode);
+    return null;
+  } catch (error) {
+    if (error instanceof DecisionError) return error.message;
+    throw error;
+  }
+}

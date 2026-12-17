@@ -1,0 +1,41 @@
+/**
+ * The show's regularities, measured from finished episodes 26 to 28 and the
+ * project template (docs/research/01, 04 and 13). They are the defaults a
+ * decision can override, in frames at 24 per second.
+ */
+import type { Frame } from "./time.ts";
+
+/** The opening's picture is cut here; the next shot starts on this frame. */
+export const OPENING_PICTURE_FRAMES: Frame = 417;
+/** Its sound runs on under that next shot. */
+export const OPENING_SOUND_FRAMES: Frame = 529;
+
+/** The stock closing's sound; the closing picture is held or blacked to this length. */
+export const CLOSING_FRAMES: Frame = 295;
+
+/** Transition music: a head from this frame of the file, then its ending. */
+export const MUSIC_HEAD_START: Frame = 7;
+export const MUSIC_HEAD_FRAMES_DEFAULT: Frame = 149;
+export const MUSIC_HEAD_FRAMES_MIN: Frame = 96;
+export const MUSIC_TAIL_START: Frame = 5322;
+export const MUSIC_TAIL_FRAMES: Frame = 128;
+/** After the voice-over stops, the head runs this much longer before the splice. */
+export const MUSIC_SPLICE_AFTER_VOICE_FRAMES: Frame = 11;
+
+/** A voice-over starts this far into its bumper. */
+export const VOICE_OVER_OFFSET_FRAMES: Frame = 8;
+/** The music sits this far under the voice-over. */
+export const MUSIC_UNDER_VOICE_DB = -10;
+
+/** Each single shot that hides a cut: 3.7 to 5.3 s measured, 4.2 s by default. */
+export const COVER_LEG_FRAMES_DEFAULT: Frame = 100;
+export const COVER_LEG_FRAMES_MIN: Frame = 48;
+
+/** A screen share shorter than this does not change the picture. */
+export const SHARE_FRAMES_MIN: Frame = 96;
+
+export const OUTPUT_WIDTH = 1280;
+export const OUTPUT_HEIGHT = 720;
+
+/** A preview chunk: two seconds. */
+export const CHUNK_FRAMES: Frame = 48;

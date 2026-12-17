@@ -1,0 +1,271 @@
+/**
+ * The contract between yarpod's parts. Ingest produces an Episode. A person
+ * and the proposer produce Decisions. `derive` turns both into a Timeline.
+ * The renderer plays a Timeline and nothing else.
+ *
+ * Positions in an Episode are on the SOURCE CLOCK: the parts of a recording
+ * laid end to end, so one frame number names one moment of the recording.
+ * Positions in a Timeline are on the OUTPUT CLOCK: the finished show.
+ */
+import type { Frame, Range } from "./time.ts";
+
+export type HostId = "josh" | "ian";
+export const HOSTS: readonly HostId[] = ["josh", "ian"];
+
+/** A media file as measured at ingest. */
+export interface Media {
+  /** Absolute. */
+  readonly path: string;
+  /** Length in frames: of the picture when there is one, else of the sound, rounded down. */
+  readonly frames: Frame;
+  /** 0 when there is no picture. */
+  readonly width: number;
+  readonly height: number;
+  readonly hasVideo: boolean;
+  readonly hasAudio: boolean;
+}
+
+/** One recognised word. Times are seconds from the start of its part. */
+export interface Word {
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+  readonly confidence: number;
+}
+
+/** A stretch podio replaced with a tone. Seconds from the start of its part. */
+export interface Bleep {
+  readonly start: number;
+  readonly end: number;
+  readonly term: string;
+}
+
+/** One host's picture and prepared sound for one part, in sync with each other. */
+export interface Take {
+  readonly host: HostId;
+  readonly media: Media;
+  readonly words: readonly Word[];
+  readonly bleeps: readonly Bleep[];
+}
+
+export interface ScreenShare {
+  readonly id: string;
+  readonly media: Media;
+  /** Ranges, from the start of the part, in which the share shows something. */
+  readonly active: readonly Range[];
+}
+
+/** One uninterrupted recording. A recording that was stopped and restarted has several. */
+export interface Part {
+  readonly id: string;
+  /** Where this part starts on the source clock. */
+  readonly offset: Frame;
+  /** Usable length: that of its shortest take. */
+  readonly frames: Frame;
+  readonly takes: Readonly<Record<HostId, Take>>;
+  readonly shares: readonly ScreenShare[];
+  /** Frames, from the start of the part, at which a clapperboard closes. */
+  readonly claps: readonly Frame[];
+}
+
+/** The show's standing material. */
+export interface ShowAssets {
+  /** Its picture plays for OPENING_PICTURE_FRAMES, its sound for OPENING_SOUND_FRAMES. */
+  readonly opening: Media;
+  /** Picture and sound of the stock closing; a closing slot's video replaces the picture. */
+  readonly closing: Media;
+  /** The music under every transition. */
+  readonly transitionMusic: Media;
+}
+
+export interface Episode {
+  readonly number: number;
+  /** The episode folder, absolute. */
+  readonly dir: string;
+  /** Length of the source clock: the sum of the parts. */
+  readonly frames: Frame;
+  readonly parts: readonly Part[];
+  readonly assets: ShowAssets;
+}
+
+// Decisions
+
+export type Corner = "topLeft" | "topRight" | "bottomLeft" | "bottomRight";
+export type SharePreset = "overlay" | "rail" | "shelf" | "loupe";
+
+/** What the picture shows while the hosts are on. */
+export type Layout =
+  | { readonly kind: "twoUp" }
+  | { readonly kind: "single"; readonly host: HostId }
+  | {
+      readonly kind: "share";
+      /** ScreenShare.id within the part the frames belong to. */
+      readonly share: string;
+      readonly preset: SharePreset;
+      /** Where the hosts sit when the preset lays them over the share. */
+      readonly corner: Corner;
+    };
+
+export interface CoverLeg {
+  readonly host: HostId;
+  readonly frames: Frame;
+}
+
+/** The single shots that hide a cut: one host before it, the other after. */
+export interface Cover {
+  readonly before: CoverLeg;
+  readonly after: CoverLeg;
+}
+
+/** A place in the show for a generated video, with its voice-over and music. */
+export interface Slot {
+  /** Null while nothing has been chosen; the show then plays straight through. */
+  readonly video: Media | null;
+  readonly voiceOver: Media | null;
+  /** How much of the music's head plays before the splice to its ending. */
+  readonly musicHeadFrames: Frame;
+  /** The prompts as last written, kept with the decision they belong to. */
+  readonly stillPrompt: string;
+  readonly motionPrompt: string;
+}
+
+interface DecisionBase {
+  /** Stable for the life of the decision; unique in an episode. */
+  readonly id: string;
+  readonly origin: "proposer" | "user";
+  /** One line: why. Empty when a person made it without saying. */
+  readonly reason: string;
+}
+
+/** The part of the recording that is the show proper. Exactly one. */
+export type ShowDecision = DecisionBase & { readonly kind: "show"; readonly range: Range };
+
+/** A stretch played before the opening credits. At most one. */
+export type ColdOpenDecision = DecisionBase & { readonly kind: "coldOpen"; readonly range: Range };
+
+/** A segment starts here. Its slot's video, when chosen, plays at this point. */
+export type SegmentDecision = DecisionBase & {
+  readonly kind: "segment";
+  readonly at: Frame;
+  readonly title: string;
+  readonly slot: Slot;
+};
+
+/** A stretch removed. `certain` cuts need no review; `judgment` cuts are shown for it. */
+export type CutDecision = DecisionBase & {
+  readonly kind: "cut";
+  readonly range: Range;
+  readonly cover: Cover | null;
+  readonly certainty: "certain" | "judgment";
+};
+
+/** For this stretch the picture is as stated, whatever the rules would choose. */
+export type PictureDecision = DecisionBase & {
+  readonly kind: "picture";
+  readonly range: Range;
+  readonly layout: Layout;
+};
+
+/** What plays after the show ends. At most one; without it the stock closing plays. */
+export type ClosingDecision = DecisionBase & { readonly kind: "closing"; readonly slot: Slot };
+
+/**
+ * The prompts for the episode's cover and thumbnail, as last written. At
+ * most one. It places nothing in the show.
+ */
+export type ArtDecision = DecisionBase & {
+  readonly kind: "art";
+  readonly coverPrompt: string;
+  readonly thumbnailPrompt: string;
+};
+
+export type Decision =
+  | ShowDecision
+  | ColdOpenDecision
+  | SegmentDecision
+  | CutDecision
+  | PictureDecision
+  | ClosingDecision
+  | ArtDecision;
+
+// Timeline
+
+export type ShotSource =
+  /** The hosts, from `start` frames into `part`, laid out as stated. */
+  | {
+      readonly kind: "hosts";
+      readonly part: string;
+      readonly start: Frame;
+      readonly layout: Layout;
+    }
+  /** A clip, from `start` frames into it, filling the frame. */
+  | { readonly kind: "clip"; readonly media: Media; readonly start: Frame }
+  | { readonly kind: "black" };
+
+export interface Shot {
+  readonly out: Range;
+  readonly source: ShotSource;
+  /** The decision that made this shot what it is, when one did. */
+  readonly decision: string | null;
+}
+
+export type SoundSource =
+  | {
+      readonly kind: "host";
+      readonly part: string;
+      readonly host: HostId;
+      readonly start: Frame;
+    }
+  | { readonly kind: "file"; readonly media: Media; readonly start: Frame };
+
+export interface Sound {
+  readonly out: Range;
+  readonly source: SoundSource;
+  readonly gainDb: number;
+}
+
+/** Where a decision falls in the finished show. */
+export interface Marker {
+  readonly decision: string;
+  readonly kind: Decision["kind"];
+  readonly out: Frame;
+}
+
+export interface Timeline {
+  readonly frames: Frame;
+  /** Sorted, each starting where the last ended, covering [0, frames) exactly. */
+  readonly shots: readonly Shot[];
+  /** May overlap; overlapping sounds are summed. */
+  readonly sounds: readonly Sound[];
+  readonly markers: readonly Marker[];
+}
+
+// What the modules hand each other besides the three above
+
+export interface TurnWord {
+  readonly text: string;
+  /** Source clock. */
+  readonly range: Range;
+}
+
+/** Consecutive words of one host, until the other takes over. */
+export interface Turn {
+  readonly host: HostId;
+  /** Source clock. */
+  readonly range: Range;
+  readonly words: readonly TurnWord[];
+}
+
+/** One loudness value from 0 to 1 per `framesPerPeak` frames of the source clock. */
+export interface Peaks {
+  readonly framesPerPeak: number;
+  readonly hosts: Readonly<Record<HostId, readonly number[]>>;
+}
+
+/** A stretch of the timeline to render. Picture and sound are rendered apart. */
+export interface ChunkRequest {
+  /** Output clock. */
+  readonly range: Range;
+  readonly kind: "video" | "audio";
+  readonly quality: "preview" | "final";
+}

@@ -1,0 +1,1243 @@
+{
+  "note": "Image-to-video models on Comfy Cloud. Node and input names come from the live /api/object_info of 2026-12-16; prices from each node's live price_badge; gates from docs/research/10-generation-models.md section 4.",
+  "credits_per_usd": 211,
+  "placeholders": "$IMAGE = uploaded still, $PROMPT = motion prompt, $DURATION = seconds as a number, $DURATION_STRING = seconds as a string, $SEED = noise seed",
+  "comfy_terms": {
+    "quote": "any content or information that is intentionally deceptive or misleading, including without limitation synthetic media designed to impersonate a real individual without their consent",
+    "url": "https://www.comfy.org/terms-of-service"
+  },
+  "models": [
+    {
+      "id": "kling-4-5-preview",
+      "name": "Kling 4.5 Preview",
+      "provider": "Kling",
+      "node": "Kling45ImageToVideoNode",
+      "durations": [8, 12],
+      "durations_accepted": "3-45 s",
+      "resolutions_accepted": ["480p (draft)", "1080p"],
+      "output": {
+        "resolution": "1080p",
+        "scaled_down": true,
+        "note": "no 720p; 480p is a draft. Ratio follows the still"
+      },
+      "audio": "always on (no switch)",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.35178,
+        "formula": "$0.35178 * seconds (1080p)",
+        "source": "live price_badge of Kling45ImageToVideoNode",
+        "badge_constants": ["0.35178"]
+      },
+      "gate": {
+        "kind": "anti-deception",
+        "quote": "impersonate any person or entity, or falsely state or otherwise misrepresent you or your affiliation with any person or entity",
+        "url": "https://app.klingai.com/global/docs/user-policy"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "Kling45ImageToVideoNode",
+          "inputs": {
+            "model": "kling-4.5-preview",
+            "model.prompt": "$PROMPT",
+            "model.resolution": "1080p",
+            "model.duration": "$DURATION",
+            "model.seed": "$SEED",
+            "model.first_frame": ["1", 0]
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_kling-4-5-preview",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "veo-3-1-generate",
+      "name": "Veo 3.1 Generate",
+      "provider": "Google",
+      "node": "Veo3VideoGenerationNode",
+      "durations": [8],
+      "durations_accepted": "4, 6 or 8 s",
+      "resolutions_accepted": ["720p", "1080p", "4k"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "16:9"
+      },
+      "audio": "off",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.2,
+        "formula": "$0.20 * seconds (veo-3.1-generate, 720p, no audio)",
+        "source": "live price_badge of Veo3VideoGenerationNode",
+        "badge_constants": ["($a ? 0.40 : 0.20)"]
+      },
+      "gate": {
+        "kind": "blocks-real-people",
+        "quote": "Rejects requests to generate a photorealistic representation of a prominent person or if the project isn't on the allowlist for this feature.",
+        "url": "https://cloud.google.com/vertex-ai/generative-ai/docs/video/responsible-ai-and-usage-guidelines"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "Veo3VideoGenerationNode",
+          "inputs": {
+            "prompt": "$PROMPT",
+            "aspect_ratio": "16:9",
+            "resolution": "720p",
+            "negative_prompt": "",
+            "duration_seconds": "$DURATION",
+            "person_generation": "ALLOW",
+            "seed": "$SEED",
+            "image": ["1", 0],
+            "model": "veo-3.1-generate",
+            "generate_audio": false
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_veo-3-1-generate",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "seedance-2-5",
+      "name": "Seedance 2.5",
+      "provider": "ByteDance",
+      "node": "ByteDance2FirstLastFrameNode",
+      "durations": [8, 12],
+      "durations_accepted": "4-30 s",
+      "resolutions_accepted": ["480p", "720p", "1080p", "4k"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "ratio follows the still (adaptive)"
+      },
+      "audio": "off",
+      "price": {
+        "kind": "tokens",
+        "tokens_per_frame": 900,
+        "frames_per_second": 24,
+        "frames_extra": 1,
+        "usd_per_1k_tokens": 0.015301,
+        "formula": "floor(900 * (24 * seconds + 1)) / 1000 * $0.015301 (720p, no reference video)",
+        "source": "live price_badge of ByteDance2FirstLastFrameNode",
+        "badge_constants": ["0.015301", ": 900)"]
+      },
+      "gate": {
+        "kind": "blocks-real-people",
+        "quote": "If it is flagged as protected real-person-related content, the node returns an error.",
+        "url": "https://docs.comfy.org/tutorials/partner-nodes/bytedance/seedance-2-0.md"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "ByteDance2FirstLastFrameNode",
+          "inputs": {
+            "model": "Seedance 2.5",
+            "model.prompt": "$PROMPT",
+            "model.resolution": "720p",
+            "model.duration": "$DURATION",
+            "model.generate_audio": false,
+            "model.output_format": "mp4",
+            "seed": "$SEED",
+            "watermark": false,
+            "first_frame_asset_id": "",
+            "last_frame_asset_id": "",
+            "first_frame": ["1", 0]
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_seedance-2-5",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "kling-4-0",
+      "name": "Kling 4.0",
+      "provider": "Kling",
+      "node": "Kling4ImageToVideoNode",
+      "durations": [8, 12],
+      "durations_accepted": "3-30 s",
+      "resolutions_accepted": ["720p", "1080p", "4k", "1080p HDR", "4k HDR"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "ratio follows the still"
+      },
+      "audio": "always on (no switch)",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.22451,
+        "formula": "$0.22451 * seconds (720p)",
+        "source": "live price_badge of Kling4ImageToVideoNode",
+        "badge_constants": ["0.22451"]
+      },
+      "gate": {
+        "kind": "anti-deception",
+        "quote": "impersonate any person or entity, or falsely state or otherwise misrepresent you or your affiliation with any person or entity",
+        "url": "https://app.klingai.com/global/docs/user-policy"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "Kling4ImageToVideoNode",
+          "inputs": {
+            "model": "kling-4.0",
+            "model.prompt": "$PROMPT",
+            "model.resolution": "720p",
+            "model.duration": "$DURATION",
+            "model.seed": "$SEED",
+            "model.first_frame": ["1", 0]
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_kling-4-0",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "flux-3-max",
+      "name": "FLUX 3 Max",
+      "provider": "Black Forest Labs (hosted by fal)",
+      "node": "Flux3MaxImageToVideoNode",
+      "durations": [8, 12],
+      "durations_accepted": "5-20 s",
+      "resolutions_accepted": ["720p", "1080p"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "16:9"
+      },
+      "audio": "off",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.2431,
+        "formula": "$0.2431 * seconds (720p; the promotional rate ended 2026-11-07)",
+        "source": "live price_badge of Flux3MaxImageToVideoNode",
+        "badge_constants": ["0.2431", "2026-11-07T00:00:00.000Z"]
+      },
+      "gate": {
+        "kind": "needs-permission",
+        "quote": "Identity theft, impersonation, or deepfakes, including using another person's name, image, voice, or other likeness without their consent to impersonate them in any commercial, profane, defamatory, illegal, or otherwise harmful manner.",
+        "url": "https://fal.ai/legal/acceptable-use-policy"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "Flux3MaxImageToVideoNode",
+          "inputs": {
+            "prompt": "$PROMPT",
+            "keyframes.image_0": ["1", 0],
+            "placement": "spread across the clip",
+            "aspect_ratio": "16:9",
+            "duration": "$DURATION_STRING",
+            "resolution": "720p",
+            "reasoning_level": "high",
+            "generate_audio": false,
+            "seed": "$SEED"
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_flux-3-max",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "wan-3-0-prime",
+      "name": "Wan 3.0 Prime",
+      "provider": "Alibaba",
+      "node": "Wan3ImageToVideoApi",
+      "durations": [8, 12],
+      "durations_accepted": "2-30 s or auto",
+      "resolutions_accepted": ["480P", "720P", "1080P"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "16:9"
+      },
+      "audio": "off",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.2002,
+        "formula": "$0.2002 * seconds (prime, 720p)",
+        "source": "live price_badge of Wan3ImageToVideoApi",
+        "badge_constants": ["\"720p\": 0.2002"]
+      },
+      "gate": {
+        "kind": "needs-permission",
+        "quote": "You shall ensure you and your end users’ provision and use of the Input and Output, and the processing of the Member Content for your purposes and on your behalf by Alibaba Cloud does not infringe any rights or interests of others",
+        "url": "https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-product-terms-of-service"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "Wan3ImageToVideoApi",
+          "inputs": {
+            "model": "wan3.0-video-prime",
+            "model.prompt": "$PROMPT",
+            "model.resolution": "720P",
+            "model.ratio": "16:9",
+            "model.duration": "$DURATION_STRING",
+            "model.audio": false,
+            "model.prompt_extend": true,
+            "first_frame": ["1", 0],
+            "seed": "$SEED",
+            "watermark": false
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_wan-3-0-prime",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "happyhorse-1-1",
+      "name": "HappyHorse 1.1",
+      "provider": "Alibaba",
+      "node": "HappyHorseImageToVideoApi",
+      "durations": [8, 12],
+      "durations_accepted": "3-15 s",
+      "resolutions_accepted": ["720P", "1080P"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "ratio follows the still"
+      },
+      "audio": "no switch on the node; report 10 lists audio",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.2002,
+        "formula": "$0.2002 * seconds (1.1, 720p)",
+        "source": "live price_badge of HappyHorseImageToVideoApi",
+        "badge_constants": ["\"720p\": 0.2002"]
+      },
+      "gate": {
+        "kind": "needs-permission",
+        "quote": "You shall ensure you and your end users’ provision and use of the Input and Output, and the processing of the Member Content for your purposes and on your behalf by Alibaba Cloud does not infringe any rights or interests of others",
+        "url": "https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-product-terms-of-service"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "HappyHorseImageToVideoApi",
+          "inputs": {
+            "model": "happyhorse-1.1-i2v",
+            "model.prompt": "$PROMPT",
+            "model.resolution": "720P",
+            "model.duration": "$DURATION",
+            "first_frame": ["1", 0],
+            "seed": "$SEED",
+            "watermark": false
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_happyhorse-1-1",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "grok-imagine-video-1-5",
+      "name": "Grok Imagine Video 1.5",
+      "provider": "xAI",
+      "node": "GrokVideoNode",
+      "durations": [8, 12],
+      "durations_accepted": "1-15 s",
+      "resolutions_accepted": ["480p", "720p", "1080p"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "ratio follows the still"
+      },
+      "audio": "always on (no switch)",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.14,
+        "usd_flat": 0.01,
+        "multiplier": 1.43,
+        "formula": "($0.14 * seconds + $0.01 for the input image) * 1.43 (1.5, 720p)",
+        "source": "live price_badge of GrokVideoNode",
+        "badge_constants": ["widgets.resolution = \"720p\" ? 0.14", "$is15 ? 0.01", "$total * 1.43"]
+      },
+      "gate": {
+        "kind": "unknown",
+        "quote": "Not found. The official acceptable-use page returned HTTP 403.",
+        "url": "https://x.ai/legal/acceptable-use-policy"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "GrokVideoNode",
+          "inputs": {
+            "model": "grok-imagine-video-1.5",
+            "prompt": "$PROMPT",
+            "resolution": "720p",
+            "aspect_ratio": "16:9",
+            "duration": "$DURATION",
+            "seed": "$SEED",
+            "image": ["1", 0]
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_grok-imagine-video-1-5",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-omni-flash-1-2",
+      "name": "Gemini Omni Flash 1.2",
+      "provider": "Google",
+      "node": "GeminiVideoOmniV2",
+      "durations": [8, 12],
+      "durations_accepted": "3-15 s, asked for in the prompt; the real length is the model's choice",
+      "resolutions_accepted": ["360p", "720p", "1080p", "4k"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "16:9"
+      },
+      "audio": "always on (no switch)",
+      "prompt_template": "A {duration}-second clip. {prompt}",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.0994,
+        "guard_seconds": 15,
+        "formula": "$0.0994 * seconds (1.2, 720p, approximate); the guard counts the 15 s maximum because the length is only requested in the prompt",
+        "source": "live price_badge of GeminiVideoOmniV2",
+        "badge_constants": ["\"720p\": 0.0994"]
+      },
+      "gate": {
+        "kind": "anti-deception",
+        "quote": "Impersonating an individual (living or dead) without explicit disclosure, in order to deceive.",
+        "url": "https://policies.google.com/terms/generative-ai/use-policy?hl=en"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "GeminiVideoOmniV2",
+          "inputs": {
+            "model": "Omni Flash 1.2",
+            "model.prompt": "$PROMPT",
+            "model.resolution": "720p",
+            "model.aspect_ratio": "16:9",
+            "model.task_type": "image_to_video",
+            "model.images.image_1": ["1", 0],
+            "model.seed": "$SEED"
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_gemini-omni-flash-1-2",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "vidu-q4-preview",
+      "name": "Vidu Q4 Preview",
+      "provider": "Vidu",
+      "node": "Vidu4ImageToVideoNode",
+      "durations": [8, 12],
+      "durations_accepted": "3-16 s",
+      "resolutions_accepted": ["540p", "720p", "1080p", "2K", "4K"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "ratio follows the still"
+      },
+      "audio": "off",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.095,
+        "formula": "$0.095 * seconds (720p)",
+        "source": "live price_badge of Vidu4ImageToVideoNode",
+        "badge_constants": ["\"720p\": 0.095"]
+      },
+      "gate": {
+        "kind": "bans-parody",
+        "quote": "Content that parodies, distorts, or denigrates classic characters, public figures, or celebrities;",
+        "url": "https://www.vidu.com/terms"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "Vidu4ImageToVideoNode",
+          "inputs": {
+            "image": ["1", 0],
+            "model": "Vidu Q4 Preview",
+            "model.prompt": "$PROMPT",
+            "model.resolution": "720p",
+            "model.duration": "$DURATION",
+            "model.audio": false,
+            "model.seed": "$SEED"
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_vidu-q4-preview",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "pixverse-v7",
+      "name": "PixVerse V7",
+      "provider": "PixVerse",
+      "node": "PixverseV7ImageToVideoNode",
+      "durations": [8, 12],
+      "durations_accepted": "3-60 s",
+      "resolutions_accepted": ["480p", "720p", "1080p", "2k"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "ratio follows the still"
+      },
+      "audio": "off",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.1016889,
+        "formula": "$0.1016889 * seconds (720p)",
+        "source": "live price_badge of PixverseV7ImageToVideoNode",
+        "badge_constants": ["\"720p\": 0.1016889"]
+      },
+      "gate": {
+        "kind": "needs-permission",
+        "quote": "Public figures or third-party IP: If your content includes recognizable real people, celebrities, brands, characters, or other protected elements, you must ensure you have obtained the necessary permissions before sharing externally.",
+        "url": "https://pixverse.ai/en/terms-of-service"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "PixverseV7ImageToVideoNode",
+          "inputs": {
+            "image": ["1", 0],
+            "model": "PixVerse V7",
+            "model.prompt": "$PROMPT",
+            "model.quality": "720p",
+            "model.duration_seconds": "$DURATION",
+            "model.generate_audio": false,
+            "model.seed": "$SEED"
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_pixverse-v7",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "ltx-2-5-pro",
+      "name": "LTX-2.5 Pro",
+      "provider": "Lightricks",
+      "node": "LtxApi25ImageToVideo",
+      "durations": [8],
+      "durations_accepted": "2, 3, 4, 5, 6, 8 or 10 s",
+      "resolutions_accepted": ["1280x720", "720x1280", "1920x1080", "1080x1920"],
+      "output": {
+        "resolution": "1280x720",
+        "scaled_down": false,
+        "note": "24 fps"
+      },
+      "audio": "off",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.1716,
+        "formula": "$0.1716 * seconds (Pro, 1280x720)",
+        "source": "live price_badge of LtxApi25ImageToVideo",
+        "badge_constants": ["\"1280x720\":0.1716"]
+      },
+      "gate": {
+        "kind": "needs-permission",
+        "quote": "to create deepfakes or impersonate people without consent, to harass or defame people",
+        "url": "https://ltx.io/model/license",
+        "note": "The quote is the open-weight model licence. Report 10 could not confirm separate terms for the hosted API."
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "LtxApi25ImageToVideo",
+          "inputs": {
+            "image": ["1", 0],
+            "model": "LTX-2.5 (Pro)",
+            "model.duration": "$DURATION_STRING",
+            "model.resolution": "1280x720",
+            "model.fps": "24",
+            "model.generate_audio": false,
+            "prompt": "$PROMPT",
+            "seed": "$SEED"
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_ltx-2-5-pro",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "magi-2",
+      "name": "MAGI-2",
+      "provider": "Sand.ai",
+      "node": "Magi2ImageToVideoApi",
+      "durations": [8, 12],
+      "durations_accepted": "4-30 s",
+      "resolutions_accepted": ["1080p"],
+      "output": {
+        "resolution": "1080p",
+        "scaled_down": true,
+        "note": "1080p only; 16:9"
+      },
+      "audio": "off",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.1144,
+        "formula": "$0.1144 * seconds (1080p)",
+        "source": "live price_badge of Magi2ImageToVideoApi",
+        "badge_constants": ["0.1144 * widgets.duration"]
+      },
+      "gate": {
+        "kind": "anti-deception",
+        "quote": "Impersonate any person or entity, including any employee or representative of SandAI.",
+        "url": "https://sand.ai/terms-of-service"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "Magi2ImageToVideoApi",
+          "inputs": {
+            "first_frame": ["1", 0],
+            "prompt": "$PROMPT",
+            "duration": "$DURATION",
+            "aspect_ratio": "16:9",
+            "resolution": "1080p",
+            "generate_audio": false,
+            "seed": "$SEED"
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_magi-2",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "minimax-h3-api",
+      "name": "MiniMax H3 (partner API)",
+      "provider": "MiniMax",
+      "node": "MinimaxHailuo03FirstLastFrameNode",
+      "durations": [8, 12],
+      "durations_accepted": "4-15 s",
+      "resolutions_accepted": ["768P", "2K"],
+      "output": {
+        "resolution": "768p",
+        "scaled_down": true,
+        "note": "no 720p; ratio follows the still"
+      },
+      "audio": "always on (no switch)",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.1287,
+        "formula": "$0.1287 * seconds (MiniMax H3, 768P)",
+        "source": "live price_badge of MinimaxHailuo03FirstLastFrameNode",
+        "badge_constants": ["$res = \"768p\" ? 0.1287"]
+      },
+      "gate": {
+        "kind": "needs-permission",
+        "quote": "If Client Data includes personal information, you guarantee that you have obtained the consent of data subjects and have the right to transmit their personal information to us for data processing.",
+        "url": "https://platform.minimax.io/docs/guides/terms-of-service.md"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "MinimaxHailuo03FirstLastFrameNode",
+          "inputs": {
+            "model": "MiniMax H3",
+            "model.prompt": "$PROMPT",
+            "model.resolution": "768P",
+            "model.duration": "$DURATION",
+            "first_frame": ["1", 0],
+            "seed": "$SEED",
+            "watermark": false
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_minimax-h3-api",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "minimax-h3-open",
+      "name": "MiniMax H3 (open weights)",
+      "provider": "MiniMax, run on Comfy GPUs",
+      "node": "MiniMaxH3ImageToVideo",
+      "durations": [8, 12],
+      "durations_accepted": "17k+5 frames at 24 fps: 8 s gives 8.00 s, 12 s gives 12.25 s",
+      "resolutions_accepted": ["any multiple of 32; this graph renders 1376x768"],
+      "output": {
+        "resolution": "1376x768",
+        "scaled_down": true,
+        "note": "1376x768 is not exactly 16:9; 12 s comes out as 12.25 s"
+      },
+      "audio": "off (the audio decode of the existing graph is left out)",
+      "price": {
+        "kind": "gpu_time",
+        "credits_per_gpu_second": 0.266,
+        "gpu_seconds_budget": {
+          "8": 600,
+          "12": 900
+        },
+        "formula": "0.266 credits * GPU seconds. The estimate is the budget (600 s for 8 s, 900 s for 12 s); the job is cancelled when it is still running at the budget. Five past runs of this graph took 201-403 s.",
+        "source": "https://docs.comfy.org/tutorials/partner-nodes/pricing.md (RTX PRO 6000 GPU-second) and /api/jobs history",
+        "badge_constants": []
+      },
+      "gate": {
+        "kind": "anti-deception",
+        "quote": "Use to impersonate another person without that person’s consent, authorization, or lawful right to do so;",
+        "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE"
+      },
+      "save_node": "439",
+      "graph": {
+        "423": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "425": {
+          "class_type": "PrimitiveStringMultiline",
+          "inputs": {
+            "value": "$PROMPT"
+          }
+        },
+        "438": {
+          "class_type": "ResolutionSelector",
+          "inputs": {
+            "aspect_ratio": "16:9 (Widescreen)",
+            "megapixels": 1,
+            "multiple": 32
+          }
+        },
+        "439": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["440:91", 0],
+            "filename_prefix": "video/bakeoff_minimax-h3-open",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        },
+        "440:11": {
+          "class_type": "VAELoader",
+          "inputs": {
+            "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+          }
+        },
+        "440:10": {
+          "class_type": "VAEDecode",
+          "inputs": {
+            "samples": ["440:14", 0],
+            "vae": ["440:11", 0]
+          }
+        },
+        "440:17": {
+          "class_type": "KSamplerSelect",
+          "inputs": {
+            "sampler_name": "res_multistep"
+          }
+        },
+        "440:9": {
+          "class_type": "BasicScheduler",
+          "inputs": {
+            "scheduler": "simple",
+            "steps": 20,
+            "denoise": 1,
+            "model": ["440:6", 0]
+          }
+        },
+        "440:14": {
+          "class_type": "SamplerCustomAdvanced",
+          "inputs": {
+            "noise": ["440:15", 0],
+            "guider": ["440:16", 0],
+            "sampler": ["440:17", 0],
+            "sigmas": ["440:9", 0],
+            "latent_image": ["440:104", 1]
+          }
+        },
+        "440:16": {
+          "class_type": "BasicGuider",
+          "inputs": {
+            "model": ["440:6", 0],
+            "conditioning": ["440:104", 0]
+          }
+        },
+        "440:6": {
+          "class_type": "UNETLoader",
+          "inputs": {
+            "unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+            "weight_dtype": "default"
+          }
+        },
+        "440:13": {
+          "class_type": "CLIPLoader",
+          "inputs": {
+            "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "type": "minimax",
+            "device": "default"
+          }
+        },
+        "440:15": {
+          "class_type": "RandomNoise",
+          "inputs": {
+            "noise_seed": "$SEED"
+          }
+        },
+        "440:91": {
+          "class_type": "CreateVideo",
+          "inputs": {
+            "fps": 24,
+            "bit_depth": 8,
+            "images": ["440:10", 0]
+          }
+        },
+        "440:104": {
+          "class_type": "MiniMaxH3ImageToVideo",
+          "inputs": {
+            "prompt": ["425", 0],
+            "width": ["438", 0],
+            "height": ["438", 1],
+            "length": ["440:107", 1],
+            "clip": ["440:13", 0],
+            "vae": ["440:11", 0],
+            "first_frame": ["423", 0]
+          }
+        },
+        "440:107": {
+          "class_type": "ComfyMathExpression",
+          "inputs": {
+            "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+            "values.a": ["440:111", 0]
+          }
+        },
+        "440:111": {
+          "class_type": "PrimitiveFloat",
+          "inputs": {
+            "value": "$DURATION"
+          }
+        }
+      }
+    },
+    {
+      "id": "seedance-2-0",
+      "name": "Seedance 2.0 (baseline)",
+      "provider": "ByteDance",
+      "node": "ByteDance2FirstLastFrameNode",
+      "durations": [8, 12],
+      "durations_accepted": "4-15 s",
+      "resolutions_accepted": ["480p", "720p", "1080p", "4k"],
+      "output": {
+        "resolution": "720p",
+        "scaled_down": false,
+        "note": "16:9"
+      },
+      "audio": "off",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.216216,
+        "formula": "seconds * 21600 tokens * $0.01001 / 1000 (720p, no reference video)",
+        "source": "live price_badge of ByteDance2FirstLastFrameNode",
+        "badge_constants": ["\"720p\"  ? 21600", "0.008008 : 0.01001"]
+      },
+      "gate": {
+        "kind": "blocks-real-people",
+        "quote": "Verification is required before any real person can appear in a Seedance 2.0 generation.",
+        "url": "https://docs.comfy.org/tutorials/partner-nodes/bytedance/seedance-2-0-real-human.md"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "ByteDance2FirstLastFrameNode",
+          "inputs": {
+            "model": "Seedance 2.0",
+            "model.prompt": "$PROMPT",
+            "model.resolution": "720p",
+            "model.ratio": "16:9",
+            "model.duration": "$DURATION",
+            "model.generate_audio": false,
+            "seed": "$SEED",
+            "watermark": false,
+            "first_frame_asset_id": "",
+            "last_frame_asset_id": "",
+            "first_frame": ["1", 0]
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_seedance-2-0",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "flux-3-1-quality",
+      "name": "FLUX 3.1 Video Quality",
+      "provider": "Black Forest Labs",
+      "node": "Flux31ImageToVideoNode",
+      "durations": [8, 12],
+      "durations_accepted": "5-20 s",
+      "resolutions_accepted": ["720p", "1080p", "1440p", "2160p"],
+      "output": {
+        "resolution": "1280x704",
+        "scaled_down": true,
+        "note": "sizes are multiples of 32, so 720p at 16:9 is 1280x704"
+      },
+      "audio": "always on (no switch)",
+      "price": {
+        "kind": "per_second",
+        "phases": [
+          {
+            "before": "2026-12-23T00:00:00.000Z",
+            "usd_per_second": 0.0858
+          },
+          {
+            "before": "2027-01-06T00:00:00.000Z",
+            "usd_per_second": 0.1287
+          },
+          {
+            "usd_per_second": 0.1716
+          }
+        ],
+        "formula": "quality, 720p: $0.0858 * seconds until 2026-12-23, $0.1287 until 2027-01-06, then $0.1716",
+        "source": "live price_badge of Flux31ImageToVideoNode",
+        "badge_constants": [
+          "\"quality\": {\"720p\": 0.0858",
+          "\"quality\": {\"720p\": 0.1287",
+          "\"quality\": {\"720p\": 0.1716",
+          "2026-12-23T00:00:00.000Z",
+          "2027-01-06T00:00:00.000Z"
+        ]
+      },
+      "gate": {
+        "kind": "needs-permission",
+        "quote": "realistically depict a real person in a sexual, intimate, degrading, defamatory, fraudulent, misleading, or otherwise abusive manner without their verified, documented, and informed consent.",
+        "url": "https://bfl.ai/legal/usage-policy"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "Flux31ImageToVideoNode",
+          "inputs": {
+            "start_frame": ["1", 0],
+            "prompt": "$PROMPT",
+            "mode": "quality",
+            "aspect_ratio": "16:9",
+            "duration": "$DURATION_STRING",
+            "resolution": "720p",
+            "safety_tolerance": 4,
+            "seed": "$SEED"
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_flux-3-1-quality",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "heygen-video-1",
+      "name": "HeyGen Video 1.0",
+      "provider": "HeyGen",
+      "node": "HeyGenImageToVideoNode",
+      "durations": [8, 12],
+      "durations_accepted": "5-30 s",
+      "resolutions_accepted": ["480p", "768p", "1080p", "2k"],
+      "output": {
+        "resolution": "1080p",
+        "scaled_down": true,
+        "note": "no 720p; ratio follows the still"
+      },
+      "audio": "always on (no switch)",
+      "price": {
+        "kind": "per_second",
+        "usd_per_second": 0.10725,
+        "formula": "$0.10725 * seconds (1080p)",
+        "source": "live price_badge of HeyGenImageToVideoNode",
+        "badge_constants": ["\"1080p\": 0.10725"]
+      },
+      "gate": {
+        "kind": "unknown",
+        "quote": "Not in report 10: this model was found in the live node catalogue and its provider's terms have not been read.",
+        "url": "https://docs.comfy.org/tutorials/partner-nodes/model-providers.md"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "HeyGenImageToVideoNode",
+          "inputs": {
+            "model": "heygen-video-1",
+            "model.image": ["1", 0],
+            "model.prompt": "$PROMPT",
+            "model.duration": "$DURATION",
+            "model.resolution": "1080p",
+            "model.seed": "$SEED",
+            "model.auto_duration": "disabled"
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_heygen-video-1",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    },
+    {
+      "id": "creatify-boreal-h3",
+      "name": "Creatify Boreal-H3",
+      "provider": "Creatify (post-trained MiniMax H3)",
+      "node": "CreatifyBorealH3VideoNode",
+      "durations": [8, 12],
+      "durations_accepted": "1-15 s",
+      "resolutions_accepted": ["768p", "1088p", "2k"],
+      "output": {
+        "resolution": "1088p",
+        "scaled_down": true,
+        "note": "no 720p; ratio follows the still"
+      },
+      "audio": "always on (no switch)",
+      "price": {
+        "kind": "stepped",
+        "units_per_second": 27,
+        "units_per_step": 50,
+        "usd_per_step": 0.0572,
+        "formula": "ceil(27 * seconds / 50) * $0.0572 (1088p)",
+        "source": "live price_badge of CreatifyBorealH3VideoNode",
+        "badge_constants": ["\"1088p\": 27", "/ 50) * 0.0572"]
+      },
+      "gate": {
+        "kind": "unknown",
+        "quote": "Not in report 10: this model was found in the live node catalogue and its provider's terms have not been read.",
+        "url": "https://docs.comfy.org/tutorials/partner-nodes/model-providers.md"
+      },
+      "save_node": "3",
+      "graph": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "$IMAGE"
+          }
+        },
+        "2": {
+          "class_type": "CreatifyBorealH3VideoNode",
+          "inputs": {
+            "prompt": "$PROMPT",
+            "resolution": "1088p",
+            "aspect_ratio": "auto",
+            "duration": "$DURATION",
+            "prompt_enhancement": "general",
+            "seed": "$SEED",
+            "first_frame": ["1", 0]
+          }
+        },
+        "3": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "video": ["2", 0],
+            "filename_prefix": "video/bakeoff_creatify-boreal-h3",
+            "format": "auto",
+            "format.codec": "auto"
+          }
+        }
+      }
+    }
+  ]
+}

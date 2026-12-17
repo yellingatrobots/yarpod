@@ -1,0 +1,18 @@
+{
+  // A function's cyclomatic complexity may not pass 20. The files below held
+  // functions over that when the rule was added (2026-12-17); each is held at
+  // its worst function's figure. These numbers only go down.
+  "rules": {
+    "complexity": ["error", { "max": 20 }]
+  },
+  "overrides": [
+    { "files": ["src/ui/app.ts"], "rules": { "complexity": ["error", { "max": 59 }] } },
+    { "files": ["src/server/app.ts"], "rules": { "complexity": ["error", { "max": 49 }] } },
+    { "files": ["src/assist/main.ts"], "rules": { "complexity": ["error", { "max": 38 }] } },
+    { "files": ["src/ui/slots.ts"], "rules": { "complexity": ["error", { "max": 31 }] } },
+    { "files": ["src/ui/inspector.ts"], "rules": { "complexity": ["error", { "max": 30 }] } },
+    { "files": ["src/ui/voice.ts"], "rules": { "complexity": ["error", { "max": 28 }] } },
+    { "files": ["src/assist/schema.ts"], "rules": { "complexity": ["error", { "max": 24 }] } },
+    { "files": ["src/core/parse.ts"], "rules": { "complexity": ["error", { "max": 21 }] } }
+  ]
+}

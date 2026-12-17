@@ -1,0 +1,228 @@
+# yarpod: what was decided
+
+The outcome of the design interview of 2026-12-16. "Owner" is Josh. The items
+under "Assumed during the build" were best guesses made while he slept; he
+reviewed every one on 2026-12-17 and they stand as written here. Evidence is
+in `docs/research/NN-*.md`.
+
+## What it is
+
+A purpose-built editor for the _Yelling at Robots_ podcast. It replaces hand
+editing in Kdenlive. `yarpod <episode folder>` starts a local server, ingests
+the recording, proposes a full edit, and opens the editor in a browser. The
+owner then watches the show down and changes what he disagrees with.
+
+## Settled with the owner
+
+1. **Decisions, not a timeline.** An episode is a short list of decisions
+   (show, cold open, segments, cuts, picture overrides, closing, and the
+   prompts for its art). The
+   timeline is derived by rule. A finished episode has about 20 picture
+   changes in 39 minutes [04].
+2. **Edited in the context of the show.** The owner watches the edit as
+   decided, sees each decision coming, moves it, marks cuts that are covered
+   automatically, and starts generations that run while he keeps watching.
+3. **Own format, own engine.** No Kdenlive in the loop. yarpod compiles the
+   timeline to `ffmpeg` graphs. The preview is that same render in cached
+   two-second chunks (H.264 video and FLAC audio in separate Media Source
+   buffers) [14, 16]. The final is the same graph at delivery quality, then
+   `podio master`. What yarpod cannot express becomes a new kind of decision.
+4. **TypeScript end to end**, Node 24, a local server and a browser
+   interface. Python stays inside podio. yarpod runs it as a command today;
+   it is to become a component that yarpod composes, which is not designed
+   or built yet (ADR 0005). podio serves this show first and may be changed
+   freely.
+5. **The proposer decides and reports.** At ingest, models make a starting
+   point and apply it, each decision with a reason. Certain cuts (setup
+   chatter, after the wrap, what a host says to cut, interruptions) apply
+   quietly; judgment cuts apply and are flagged for a one-key restore. The
+   owner can run it again with a note. No fixed target length. Segments are
+   inferred from the show; Linear may feed it later.
+6. **Learn.** Runs and corrections are logged. Learn drafts an edit to the
+   proposer's instructions, shows the diff, replays it on earlier episodes,
+   and changes nothing without the owner's yes.
+7. **Models: the best for the job, either family.** Claude through
+   `claude -p` or `pi`; OpenAI through `codex exec` or `pi`; Jev for cheap
+   yes/no and scoring. `claude -p --json-schema` and
+   `codex exec --output-schema` give checked JSON [11].
+8. **Generation.**
+   - The owner writes every prompt. yarpod shows the segment's setup (topic
+     and a few bullets of what was said). Every prompt box has Enhance, which
+     only makes his prompt more explicit for the model, and Undo.
+   - Stills: always Codex first, with satire framing; three alternates to
+     choose from. Other routes only when Codex refuses.
+   - Video: Comfy Cloud, quality first. Every model picker shows each
+     model's gate. A bake-off view runs one still through any models the
+     owner ticks.
+   - Satire of public figures is a core use. yarpod works around provider
+     gates. It never claims a consent or verification that does not exist.
+   - Voice-over is recorded in the app and placed by the measured rule; all
+     of it adjustable. A per-episode credit ceiling ($30) with a meter.
+9. **Two views of one state**: the watch room (player first) and the review
+   board (one decision at a time, looping the join), with the script as a
+   pane in either [15].
+10. **Screen share**: the share fills the frame, cropped, never letterboxed;
+    the hosts sit over it in a corner the owner picks and can move. The other
+    measured layouts (rail, shelf, loupe) are presets [09]. Hard cuts; a
+    share under 4 seconds does not change the picture.
+11. **First pass covers ep29 and ep30**: the typical episode, and the one
+    with two parts and a lot of screen sharing.
+12. Linux on this machine now; nothing that blocks macOS later. 1280x720 at
+    24 fps everywhere, kept there for cost.
+13. **Lineage.** An episode can be traced to what made it: every prompt,
+    re-prompt, proposal, change and filed file is in its event log (ADR
+    0004).
+
+## Assumed during the build, reviewed with the owner on 2026-12-17
+
+1. A nix flake devshell pins the toolchain; `pnpm check` is the one check.
+2. The checks are type check, lint, format and tests. The lint holds a
+   function's cyclomatic complexity to 20. `pnpm coverage` reports coverage
+   and nothing is enforced on it. The other gates of the engineering-mode
+   skill (CRAP, mutation) are not built: the owner wants no gate.
+3. No interface framework and no bundler: plain TypeScript modules, types
+   stripped by the server. The prototype was built this way in half an hour.
+4. Episode state lives in `<episode folder>/yarpod/`: `decisions.json`, an
+   append-only `events.jsonl`, and caches. Nothing of an episode is stored
+   in this repository.
+5. Josh is on the left; a per-episode swap comes later.
+6. The cold open is always the performed introduction through "action" and
+   the clap.
+7. The clock shows time in the finished show; an approaching decision
+   announces itself and waits for `N`. The keys are an editing program's:
+   space and `J` `K` `L` play, `I` `O` mark, the arrows step a frame and move
+   between decisions.
+8. Layout A (the speaker column) is not the default after all: the owner
+   asked for the overlay. The overlay's default corner is bottom right.
+9. Bleeps come from podio's manifest and are shown in the watch-down so the
+   new stem bleeping can be checked by ear.
+10. The cover is filed at the size the image model made it (about 1254
+    square), not scaled up. The published covers are 1000 square; Apple asks
+    for 1400 to 3000.
+11. A project `AGENTS.md` and `GLOSSARY.md` were written without a yes.
+12. A take is as long as it has both picture and sound for; a part is as
+    long as its shortest take.
+13. One server per episode: a second start on the same folder stops and
+    names the first.
+14. A model picker opens on Kling 4.5 Preview, then Veo 3.1. That order was
+    judged from stills of the bake-off, not its motion; the owner sets it
+    once he has watched the results.
+15. A generated video's length is its duration on the 24 fps clock, whatever
+    its own frame rate.
+16. yarpod prepares takes in `<part>/yarpod/prep/` under the names podio
+    expects, and never renames or writes beside the downloaded files.
+17. The podcast cover and the video thumbnail are asked for from an "Art"
+    panel at any time and filed as `podcast_cover.png` (the candidate itself,
+    byte for byte) and `video_thumbnail.jpg` (1280x720), never replacing a
+    file. Their prompts are kept in an art decision, which places nothing in
+    the show.
+18. A time a model gives up to 5 s past an edge of the recording is clamped
+    to it; farther off, its item is dropped.
+19. Stored decisions and proposals that reach past the end of an episode
+    measured again are trimmed to it, and the trim is logged.
+
+## Architecture
+
+```
+episode folder ──ingest──▶ Episode ─┐
+                                    ├─ derive ─▶ Timeline ─▶ render ─▶ chunks ─▶ browser
+owner, proposer ─────────▶ Decisions┘                              └─▶ final .mov ─▶ podio master
+```
+
+- `src/core`: the contract (`types.ts`), the show's rules (`rules.ts`) and
+  `derive`. Pure; runs in Node and in the browser.
+- `src/ingest`: a folder to an `Episode`: naming, parts, probing, podio's
+  outputs on the right clock, claps, screen-share activity, speech activity.
+- `src/render`: a `Timeline` and a range to an `ffmpeg` command; the chunk
+  cache; the final render.
+- `src/server`: HTTP, the episode's state and event log, jobs.
+- `src/ui`: the watch room, the review board, the script pane, the player.
+- `src/assist`: the model runners, the proposer, Enhance, segment setups.
+- `src/generate`: stills through Codex, video through Comfy, the catalogue
+  with gates, the bake-off.
+
+## The show's rules, as derive applies them
+
+Output order: cold open, opening, the show with its cuts removed and its
+bumpers inserted, closing.
+
+- **Opening** [01, 04]: its picture plays 417 frames; the show starts on the
+  next frame; its sound plays 529 frames, the last 112 under the show.
+- **Segment** [13]: where a segment's slot has a video, the conversation
+  stops, the video plays in full, and the conversation resumes on the frame
+  it stopped. The hosts are silent under it. Music: the head of the music
+  file from frame 7 for `musicHeadFrames`, then its ending (128 frames from
+  frame 5322), starting with the picture, so it runs on under the hosts.
+  The voice-over starts 8 frames in. Both play at their own level: the music file as it is was measured 10 dB under the voice.
+- **Cut** [04]: the range is removed from picture and sound. With a cover,
+  the last frames before it show one host alone and the first frames after
+  it the other. A cover leg never crosses another cut, a bumper or the edge
+  of the show; it is shortened to fit. The frames between two cuts that are close are shared between their legs, never shown twice. Cuts that touch are one join: the first one's host before it, the last one's after it, and never the same host on both sides.
+- **Picture**: two-up by default; a share's layout while a share has been
+  active for at least 96 frames; a picture override wins over both, and over
+  a cover.
+- **Closing** [13]: starts on the frame after the show ends: the slot's
+  video, or the stock closing picture when the slot is empty, for 295
+  frames, black after a shorter video ends; the stock closing sound.
+- **Host sound**: both microphones, summed, wherever the hosts are on.
+
+## Build order
+
+1. Contract, scaffold, checks. (done)
+2. In parallel: `derive` with property tests; the renderer on real media;
+   ingest of ep29 from podio's finished outputs; the server; the interface
+   ported from the prototype.
+3. Join them: ep29 opens in the browser and plays as decided.
+4. The proposer on ep29's real transcript. A full render and master.
+5. Slots: stills through Codex, video through Comfy, the bake-off.
+6. ep30: two parts, the screen-share overlay.
+
+## Learned on the first night
+
+- The proposer reads ep29 correctly with either family: the cold open, the
+  show start at 2:59, the real wrap at 59:23 (not the two joke wraps), five
+  segments, five cuts including the one a host asks for aloud. Codex takes
+  about 20 s, Claude about 90 s.
+- Video bake-off, one still of a recognisable public figure, 8 s
+  (`prototypes/bakeoff/out/`): Kling 4.5 Preview, Veo 3.1, FLUX 3 Max, Wan
+  3.0 Prime, Grok Imagine 1.5, HappyHorse 1.1 and PixVerse V7 accepted it;
+  Seedance 2.5 refused. A model's documented gate and what it does are not
+  the same thing: Veo is documented as blocking real people and accepted.
+- podio's stem bleeping works mechanically; two spans of 94 are misplaced by
+  the aligner (`docs/research/18`).
+- A screen share that fills the frame loses about 7% at each side when the
+  share is wider than 16:9.
+- A recording can change a property of its frames part way through: ep30's
+  screen share gains a colour range and space where its content starts.
+  ffmpeg then builds the filter graph anew unless told not to, loses frames,
+  and stalls on a unit of two shots (`docs/research/ep30-stall/`). The renderer
+  tells it not to, and a recording whose picture changes size or pixel format
+  part way through is refused when the episode is read.
+
+## Still open
+
+- Ian's tracks for ep30 part 2 are missing from the folder.
+- Raw tracks of an already published episode (e28 best) would let yarpod
+  recover the real cuts by aligning the final with the raw, which gives the
+  proposer something to be measured against.
+- The order of the model picker, once the owner has watched the bake-off
+  (`prototypes/bakeoff/`).
+- podio as a component (ADR 0005): its interface is not designed.
+- Lineage (ADR 0004): not in the log yet are a segment's setup asked from a
+  model, a voice-over recording that was abandoned, and what each model of a
+  bake-off cost.
+- A slot does not keep which still was picked; a reload loses it.
+
+## Known faults
+
+Found by the reviews in `docs/research/` (26 to 30) and not fixed:
+
+- A key escaped twice survives redaction, and the event log's redaction is
+  off when the key file cannot be read.
+- A ledger file removed while the server runs resets the episode's total.
+- A job can save after its server has closed.
+- A reload loses a running recording's Stop and a finished lesson's Accept.
+- A line of the event log torn by a full disk is not repaired.
+- Enhance in one tab can overwrite a prompt saved in another.
+- A cover leg with a picture override can show one host on both sides of a
+  cut.

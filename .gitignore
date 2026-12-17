@@ -2,3 +2,9 @@
 /prototypes/*/media/
 # A report still being written by a background agent.
 *.partial
+# Generated videos from a bake-off run; paid for, kept locally.
+/prototypes/*/out/
+node_modules/
+.direnv/
+# The report `pnpm coverage` writes.
+coverage/

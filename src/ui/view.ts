@@ -1,0 +1,131 @@
+import { FRAME_RATE, frameToSeconds, lengthOf, timecode } from "../core/time.ts";
+import type { Decision, Layout } from "../core/types.ts";
+import type { State } from "./timeline.ts";
+
+export function el<T extends HTMLElement = HTMLElement>(selector: string) {
+  const node = document.querySelector<T>(selector);
+  if (!node) throw Error(`Missing ${selector}`);
+  return node;
+}
+export function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A tool can stay open while the show plays. Never leave hidden comparisons playing. */
+export function panel(id?: string) {
+  for (const node of document.querySelectorAll<HTMLElement>(".panel")) {
+    if (!node.hidden && node.id === "results" && id !== node.id) {
+      for (const video of node.querySelectorAll("video")) video.pause();
+      el("#comparisons").replaceChildren();
+      el("#replay").onclick = null;
+    }
+    node.hidden = node.id !== id;
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>("header [aria-controls]"))
+    button.setAttribute("aria-expanded", String(button.getAttribute("aria-controls") === id));
+}
+export function esc(value: string) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+const paths: Record<string, string> = {
+  play: "M6 4v16l14-8z",
+  pause: "M8 5v14M16 5v14",
+  prev: "M5 5v14M19 5 9 12l10 7z",
+  next: "M19 5v14M5 5l10 7-10 7z",
+  left: "M15 5l-7 7 7 7",
+  right: "M9 5l7 7-7 7",
+  down: "M6 9l6 6 6-6",
+  close: "M6 6l12 12M6 18 18 6",
+  cut: "M8 8l13 12M8 16 21 4M8 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M8 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  segment: "M5 21V4m0 1q4-3 8-1t7 0v10q-3 2-7 0t-8 1",
+  show: "M4 4v16M8 12h13m-5-5 5 5-5 5",
+  closing: "M4 4h16v16H4zM4 9h16M8 4 6 9m8-5-2 5m8-5-2 5",
+  coldOpen: "M12 2v20M3 7l18 10M3 17 21 7M9 4l3 3 3-3M9 20l3-3 3 3",
+  picture: "M3 5h18v14H3zM12 5v14",
+  plus: "M5 12h14M12 5v14",
+  magic:
+    "M10 3C9 10 8 11 2 12c6 1 7 2 8 9 1-7 2-8 8-9-6-1-7-2-8-9ZM19 2v6m-3-3h6m-2 11v5m-2.5-2.5h5",
+  keyboard:
+    "M2 5h20v14H2zM5 9h.1m3.3 0h.1m3.3 0h.1m3.3 0h.1m3.3 0h.1M5 12h.1m3.3 0h.1m3.3 0h.1m3.3 0h.1m3.3 0h.1M8 15h8",
+  mic: "M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v2a7 7 0 0 0 14 0v-2m-7 9v3",
+  audio: "M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 6q6 6 0 12",
+  mute: "M3 9h4l5-4v14l-5-4H3zM17 10l5 5m-5 0 5-5",
+  loop: "M3 11V9q0-4 4-4h13m-4-3 4 3-4 4M21 13v2q0 4-4 4H4m4 3-4-3 4-4",
+  script: "M4 5h16M4 10h12M4 15h16M4 20h10",
+  pin: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0M12 2v6m0 8v6M2 12h6m8 0h6",
+  expand: "M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6",
+  trash: "M3 6h18M9 6V3h6v3m-10 0 2 15h10l2-15m-9 4v7m4-7v7",
+  markIn: "M15 3H8v18h7",
+  markOut: "M9 3h7v18H9",
+};
+export function icon(name: string) {
+  if (!Object.hasOwn(paths, name)) throw Error(`Missing icon: ${name}`);
+  return `<svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="${name === "pause" ? 4 : 1.8}" stroke-linecap="round" stroke-linejoin="round" fill="${name === "play" ? "currentColor" : "none"}" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+}
+export const hostName = { ian: "Ian", josh: "Josh" };
+export const clock = (frame: number) => timecode(frame).slice(0, -3);
+export function layoutName(layout: Layout) {
+  return layout.kind === "twoUp"
+    ? "Two-up"
+    : layout.kind === "single"
+      ? hostName[layout.host]
+      : `Share · ${layout.preset}`;
+}
+export function nameOf(d: Decision) {
+  switch (d.kind) {
+    case "segment":
+      return d.title || "Segment";
+    case "show":
+      return "Show";
+    case "coldOpen":
+      return "Cold open";
+    case "cut":
+      return d.certainty === "judgment" ? "Judgment cut" : "Cut";
+    case "picture":
+      return `Picture · ${layoutName(d.layout)}`;
+    case "closing":
+      return "Closing";
+    case "art":
+      return "Art";
+  }
+}
+export function description(d: Decision) {
+  if (d.kind === "art") return "Cover and thumbnail prompts";
+  if (d.kind === "cut") {
+    const order = d.cover
+      ? `${hostName[d.cover.before.host]} → ${hostName[d.cover.after.host]}`
+      : "No cover";
+    return `${order} · −${frameToSeconds(lengthOf(d.range)).toFixed(1)}s`;
+  }
+  if ("slot" in d) {
+    if (d.slot.voiceOver) return d.slot.video ? "Video + voice-over" : "Voice-over ready";
+    return d.slot.video ? "Video ready" : d.slot.stillPrompt ? "Prompt saved" : "Empty slot";
+  }
+  return `${clock(d.range.start)} – ${clock(d.range.end)} source`;
+}
+/** The decisions that are listed and compared: all but the art decision. */
+export function listed(decisions: readonly Decision[]): Decision[] {
+  return decisions.filter((d) => d.kind !== "art");
+}
+export function marker(state: State, d: Decision) {
+  return state.timeline.markers.find((m) => m.decision === d.id)?.out;
+}
+/** The listed decisions in the order of the show; the art decision places nothing in it. */
+export function ordered(state: State) {
+  return listed(state.decisions).toSorted(
+    (a, b) => (marker(state, a) ?? Infinity) - (marker(state, b) ?? Infinity),
+  );
+}
+export function audition(state: State, d: Decision) {
+  const out = marker(state, d);
+  if (out === undefined) return null;
+  const cover = d.kind === "cut" ? d.cover : null;
+  const lead = cover ? cover.before.frames + 12 : 2 * FRAME_RATE;
+  const length = "slot" in d ? (d.slot.video?.frames ?? 0) : 0;
+  const tail = cover ? cover.after.frames + 12 : length + 3 * FRAME_RATE;
+  return { start: Math.max(0, out - lead), end: Math.min(out + tail, state.timeline.frames) };
+}

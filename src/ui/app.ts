@@ -1,0 +1,504 @@
+import { MUSIC_HEAD_FRAMES_DEFAULT } from "../core/rules.ts";
+import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
+import type { Decision, Slot } from "../core/types.ts";
+import { getPeaks, getState, getTurns, listen, save } from "./api.ts";
+import { art } from "./art.ts";
+import { tones, type Tone } from "./bleeps.ts";
+import { bindInspector, type History } from "./inspector.ts";
+import { jobs } from "./jobs.ts";
+import { keyAction, repeatsWhileHeld } from "./keys.ts";
+import { learn } from "./learn.ts";
+import { startingPoint } from "./proposals.ts";
+import { slots } from "./slots.ts";
+import { player } from "./player.ts";
+import { review } from "./review.ts";
+import { script } from "./script.ts";
+import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
+import { audition, clock, el, errorText, icon, marker, ordered, panel } from "./view.ts";
+import { voiceOver } from "./voice.ts";
+import { ruler, scrub, shotLabel, showUpcoming, upcoming, watch } from "./watch.ts";
+
+const message = el("#message");
+let timer: number;
+function notify(text: string) {
+  clearTimeout(timer);
+  message.textContent = text;
+  timer = window.setTimeout(() => (message.textContent = ""), 5500);
+}
+
+function shortcuts(act: (action: string, id?: string) => void) {
+  document.addEventListener("click", (event) => {
+    const target =
+      event.target instanceof Element ? event.target.closest<HTMLElement>("[data-act]") : null;
+    if (target?.dataset.act) act(target.dataset.act, target.dataset.id);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const key = event.key.toLowerCase();
+    const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
+    if (dialog) {
+      if (key === "?") dialog.close();
+      return;
+    }
+    if (
+      event.target instanceof HTMLElement &&
+      event.target.matches("input,textarea,select,[contenteditable]")
+    ) {
+      if (key === "escape" || (key === "enter" && !event.target.matches("textarea")))
+        event.target.blur();
+      return;
+    }
+    if (key === "escape") return act("escape");
+    if (key === " " && event.target instanceof Element && event.target.matches("summary")) return;
+    const action = keyAction(key);
+    if (action === null) return;
+    event.preventDefault();
+    if (!event.repeat || repeatsWhileHeld(action)) act(action);
+  });
+}
+
+async function start() {
+  const [initial, turns, peaks] = await Promise.all([getState(), getTurns(), getPeaks()]);
+  let state = initial;
+  let board = new URLSearchParams(location.search).get("view") === "review";
+  let scriptOpen = board;
+  const first = ordered(state)[0]!;
+  const judgment = state.decisions.find((d) => d.kind === "cut" && d.certainty === "judgment");
+  let current = board && judgment ? judgment : first;
+  let markIn: number | null = null,
+    markOut: number | null = null;
+  let saving = false,
+    announced = state.revision;
+  const history: History = new Map();
+  const video = el<HTMLVideoElement>("#monitor video");
+  const preview = player(video, state, (why) => (el("#problem").textContent = why));
+  const jump = (source: number) => preview.seek(outAtOrAfter(state, source));
+  const transcript = script(turns, {
+    pause: preview.pause,
+    jump,
+    select: (span) => {
+      markIn = span.start;
+      markOut = span.end;
+      drawSelection();
+    },
+  });
+  for (const node of document.querySelectorAll<HTMLElement>("[data-icon]"))
+    node.insertAdjacentHTML("afterbegin", icon(node.dataset.icon!));
+  el("#episode").textContent = `/　Episode ${state.episode.number}`;
+  message.textContent = "";
+
+  function atPlayhead() {
+    const source = sourceAt(state, preview.frame());
+    if (source === null) notify("This frame is not part of the recording. Move to a host shot.");
+    return source;
+  }
+  function marked(): Range | null {
+    return markIn !== null && markOut !== null && markIn < markOut
+      ? { start: markIn, end: markOut }
+      : null;
+  }
+  function drawSelection() {
+    const selection = el("#selection"),
+      band = el("#range");
+    const span = marked();
+    transcript.highlight(span);
+    selection.hidden = band.hidden = markIn === null;
+    if (markIn === null) return;
+    const percent = (source: number) => (outAtOrAfter(state, source) * 100) / state.timeline.frames;
+    band.style.left = `${percent(markIn)}%`;
+    band.style.width = `${span ? Math.max(0, percent(span.end) - percent(span.start)) : 0}%`;
+    const info = span
+      ? `– ${timecode(span.end)} · ${frameToSeconds(lengthOf(span)).toFixed(2)}s`
+      : "· Mark out with O";
+    selection.innerHTML = `<span>Source ${timecode(markIn)} ${info}</span>${span ? `<button data-act="cut" class="primary">Cut</button><button data-act="picture">Picture</button>` : ""}<button data-act="clear" title="Clear marks" aria-label="Clear marks">${icon("close")}</button>`;
+  }
+  function mark(action: string) {
+    const source = atPlayhead();
+    if (source === null) return;
+    if (action === "in") {
+      markIn = source;
+      markOut = null;
+    } else if (markIn === null || source <= markIn)
+      return notify("Mark in first, then move forward to mark out.");
+    else markOut = source;
+    drawSelection();
+  }
+
+  let lastFrame = -1,
+    lastControls = "",
+    lastNext = "";
+  function display() {
+    const out = preview.frame();
+    if (out !== lastFrame) {
+      lastFrame = out;
+      el("#clock").textContent = timecode(out);
+      el("#needle").style.left = `${(out * 100) / state.timeline.frames}%`;
+      el("#bug").textContent = shotLabel(state, out);
+      transcript.update(sourceAt(state, out));
+      const { next, seconds } = upcoming(state, out);
+      const key = `${next?.id}:${seconds}`;
+      if (lastNext !== key) {
+        showUpcoming(next, seconds);
+        lastNext = key;
+      }
+    }
+    const { rate, looping } = preview;
+    const controls = `${rate}:${looping}:${video.muted}`;
+    if (lastControls === controls) return;
+    lastControls = controls;
+    el("#rate").textContent = rate && rate !== 1 ? `${rate}×` : "";
+    el("#play").innerHTML = icon(rate ? "pause" : "play");
+    el('[data-act="mute"]').innerHTML = icon(video.muted ? "mute" : "audio");
+    for (const node of document.querySelectorAll('[data-act="loop"]')) {
+      node.classList.toggle("on", looping);
+      node.innerHTML = icon("loop") + (looping ? "Stop loop" : "Loop edit");
+    }
+  }
+  async function put(d: Decision) {
+    const next = await commit([{ op: "put", decision: d }]);
+    return next?.decisions.find((item) => item.id === d.id);
+  }
+  const work = jobs(
+    notify,
+    () => proposals.list(),
+    () => slot.draw(),
+  );
+  const proposals = startingPoint(work, () => state, apply, notify);
+  const voice = voiceOver(work, { selected: () => current, apply, pause: preview.pause, notify });
+  learn(work, notify, () => voice.busy);
+  const artwork = art(work, { notify, decisions: () => state.decisions, put });
+  const slot = slots(work, { state: () => state, selected: () => current, put, history, notify });
+  function bindEditor() {
+    bindInspector(el(".editor"), state, current, history, {
+      jump,
+      notify,
+      source: atPlayhead,
+      put,
+      slot: slot.action,
+    });
+  }
+  // Blurring a text field can save before pointerup. Replacing the next button
+  // between pointerdown and click would silently discard the click.
+  let pressed = false;
+  let redrawPending = false;
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.target instanceof Element && !event.target.closest(".panel,header [aria-controls]"))
+        panel();
+      pressed = true;
+    },
+    true,
+  );
+  function released() {
+    pressed = false;
+    if (redrawPending)
+      window.setTimeout(() => {
+        if (redrawPending) render();
+      }, 0);
+  }
+  document.addEventListener("pointerup", released);
+  document.addEventListener("pointercancel", released);
+  window.addEventListener("blur", released);
+
+  function render(center = false) {
+    redrawPending = false;
+    document.body.classList.toggle("board", board);
+    document.body.classList.toggle("script", scriptOpen);
+    for (const [action, active] of [
+      ["watch", !board],
+      ["review", board],
+      ["script", scriptOpen],
+    ] as const)
+      el(`header [data-act="${action}"]`).setAttribute("aria-pressed", String(active));
+    const stack = el("#stack");
+    const scroll = stack.scrollTop;
+    const focus = document.activeElement;
+    const input =
+      focus instanceof HTMLTextAreaElement || focus instanceof HTMLInputElement ? focus : null;
+    if (board) review(state, current);
+    else watch(state, current);
+    bindEditor();
+    voice.draw();
+    slot.draw();
+    stack.scrollTop = center && board ? 0 : scroll;
+    if (input && !input.readOnly && !input.isConnected && !center) {
+      const replacement = stack.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+        `[name="${input.name}"]`,
+      );
+      if (replacement) {
+        replacement.value = input.value;
+        replacement.focus({ preventScroll: true });
+        if (input.selectionStart !== null)
+          replacement.setSelectionRange(input.selectionStart, input.selectionEnd);
+      }
+    }
+    if (center)
+      el(board ? "#strip .active" : "#stack .active").scrollIntoView({
+        block: !board && "slot" in current ? "start" : "nearest",
+        inline: "nearest",
+      });
+    el("#rail .count").textContent = String(ordered(state).length);
+    el("#total").textContent = `/ ${clock(state.timeline.frames)}`;
+    lastFrame = -1;
+    lastNext = lastControls = "";
+    display();
+    transcript.center();
+  }
+  let markers: Tone[] = [];
+  function timeline() {
+    markers = tones(state);
+    el("#bleep-help").textContent = markers.length
+      ? "Click ♪ to hear a bleep."
+      : "No bleeps in this episode.";
+    ruler(state, peaks, markers);
+    transcript.render(state.decisions, markers);
+    drawSelection();
+  }
+  function apply(next: State, selectId?: string) {
+    if (next.revision <= state.revision) return;
+    preview.replace(next);
+    state = next;
+    const previous = current;
+    current = next.decisions.find((d) => d.id === (selectId ?? current.id)) ?? ordered(state)[0]!;
+    if (preview.looping)
+      preview.setLoop(previous.id === current.id ? audition(state, current) : null);
+    timeline();
+    artwork.sync();
+    proposals.compare();
+    if (previous.id !== current.id && (!el("#picker").hidden || !el("#results").hidden)) panel();
+    if (pressed && current.id === previous.id && current.kind === previous.kind) {
+      bindEditor();
+      redrawPending = true;
+    } else render(selectId !== undefined);
+  }
+  async function refresh(revision?: number) {
+    if (revision !== undefined) {
+      announced = Math.max(announced, revision);
+      if (saving || revision <= state.revision) return;
+    }
+    try {
+      apply(await getState());
+    } catch (error) {
+      notify(errorText(error));
+    }
+  }
+  async function commit(ops: Op[], selectId?: string) {
+    if (saving) {
+      notify("Still saving. Try this edit again.");
+      return;
+    }
+    saving = true;
+    try {
+      const next = await save(state.revision, ops);
+      if (selectId !== undefined) {
+        markIn = markOut = null;
+        if (!board) scriptOpen = false;
+      }
+      apply(next, selectId);
+      return next;
+    } catch (error) {
+      notify(errorText(error));
+      render();
+      await refresh();
+    } finally {
+      saving = false;
+      if (announced > state.revision) await refresh(announced);
+    }
+  }
+  function create(kind: string) {
+    const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
+    const slot: Slot = {
+      stillPrompt: "",
+      motionPrompt: "",
+      musicHeadFrames: MUSIC_HEAD_FRAMES_DEFAULT,
+      video: null,
+      voiceOver: null,
+    };
+    let decision: Decision;
+    const ops: Op[] = [];
+    if (kind === "segment") {
+      const at = atPlayhead();
+      if (at === null) return;
+      decision = { ...base, kind, at, title: "New segment", slot };
+    } else if (kind === "closing") {
+      const existing = state.decisions.find((d) => d.kind === "closing");
+      if (existing) return select(existing.id, false);
+      decision = { ...base, kind, slot };
+    } else {
+      const range = marked();
+      if (!range) return notify("Mark a range with I and O, or drag across words in the script.");
+      const cover = coverFor(turns, range.start);
+      if (kind === "cut") decision = { ...base, kind, range, cover, certainty: "certain" };
+      else if (kind === "picture")
+        decision = { ...base, kind, range, layout: { kind: "single", host: cover.before.host } };
+      else if (kind === "coldOpen") {
+        const show = state.decisions.find((d) => d.kind === "show")!;
+        const old = state.decisions.find((d) => d.kind === "coldOpen");
+        decision = { ...base, kind, id: old?.id ?? base.id, range };
+        ops.push({ op: "put", decision: { ...show, range: { ...show.range, start: range.end } } });
+      } else throw Error(`Unknown decision: ${kind}`);
+    }
+    ops.push({ op: "put", decision });
+    void commit(ops, decision.id);
+  }
+  function select(id: string, seek: boolean) {
+    const decision = state.decisions.find((d) => d.id === id);
+    if (!decision) throw Error(`Missing decision ${id}`);
+    current = decision;
+    if (!board) scriptOpen = false;
+    const at = marker(state, current);
+    const span = audition(state, current);
+    if (!seek) preview.setLoop(null);
+    else if (at === undefined || !span) {
+      preview.setLoop(null);
+      notify("This decision has no frames in the finished show.");
+    } else if (preview.looping) preview.audition(span, true);
+    else preview.seek(current.kind === "cut" ? span.start : at);
+    render(true);
+  }
+  function switchView(toBoard: boolean) {
+    if (board === toBoard) return;
+    board = toBoard;
+    scriptOpen = board;
+    const url = new URL(location.href);
+    url.searchParams.set("view", board ? "review" : "watch");
+    window.history.replaceState(null, "", url);
+    render(true);
+    ruler(state, peaks, markers);
+  }
+  function act(action: string, id = "") {
+    const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
+    if (dialog) dialog.close();
+    if (
+      action === "dismiss" ||
+      (action === "escape" && document.querySelector(".panel:not([hidden])"))
+    )
+      return panel();
+    if (
+      (action === "select" ||
+        action === "next" ||
+        action === "previous" ||
+        action === "upcoming") &&
+      (!el("#picker").hidden || !el("#results").hidden)
+    )
+      panel();
+    switch (action) {
+      case "watch":
+      case "review":
+      case "switch":
+        return switchView(action === "switch" ? !board : action === "review");
+      case "script":
+        scriptOpen = !scriptOpen;
+        render();
+        return;
+      case "follow":
+        return transcript.toggleFollow();
+      case "close":
+        return;
+      case "escape":
+        if (scriptOpen) {
+          scriptOpen = false;
+          render();
+          return;
+        }
+        return act("clear");
+      case "add":
+      case "help":
+        return el<HTMLDialogElement>(`#${action}`).showModal();
+      case "inspect":
+        panel();
+        if (!state.decisions.some((d) => d.id === id)) return notify("The slot no longer exists.");
+        return select(id, false);
+      case "bleep": {
+        const out = markers[Number(id)]?.out;
+        if (out)
+          preview.audition(
+            {
+              start: Math.max(0, out.start - FRAME_RATE),
+              end: Math.min(state.timeline.frames, out.end + FRAME_RATE),
+            },
+            false,
+          );
+        return;
+      }
+      case "play":
+        return preview.toggle();
+      case "pause":
+        return preview.pause();
+      case "reverse":
+        return preview.play(Math.max(-4, Math.min(-1, preview.rate * 2)));
+      case "shuttle":
+        return preview.play(Math.min(4, Math.max(1, preview.rate * 2)));
+      case "back":
+      case "forward":
+        return preview.seek(preview.frame() + (action === "back" ? -1 : 1));
+      case "mute":
+        video.muted = !video.muted;
+        return;
+      case "full":
+        video.requestFullscreen().catch((error) => notify(errorText(error)));
+        return;
+      case "source":
+        return jump(Number(id));
+      case "seek":
+        return preview.seek(Number(id));
+      case "in":
+      case "out":
+        return mark(action);
+      case "clear":
+        markIn = markOut = null;
+        return drawSelection();
+      case "cut":
+      case "picture":
+      case "segment":
+      case "coldOpen":
+      case "closing":
+        return create(action);
+      case "remove":
+        void commit([{ op: "remove", id: current.id }]);
+        return;
+      case "select":
+        return select(id, true);
+      case "upcoming": {
+        const { next } = upcoming(state, preview.frame());
+        if (next) select(next.id, false);
+        return;
+      }
+      case "previous":
+      case "next": {
+        const list = ordered(state);
+        const index =
+          (list.indexOf(current) + (action === "previous" ? -1 : 1) + list.length) % list.length;
+        return select(list[index]!.id, true);
+      }
+      case "loop":
+      case "preview": {
+        if (action === "loop" && preview.looping) return preview.setLoop(null);
+        const span = audition(state, current);
+        if (span) preview.audition(span, action === "loop");
+        else notify("This decision has no frames in the finished show.");
+        return;
+      }
+      default:
+        throw Error(`Unknown action: ${action}`);
+    }
+  }
+  shortcuts(act);
+  scrub(preview.seek, () => state.timeline.frames);
+  if (board) preview.seek(audition(state, current)?.start ?? 0);
+  timeline();
+  render(true);
+  listen(refresh, (text) => (el("#status").textContent = text), work.receive);
+  function tick(stamp: number) {
+    preview.tick(stamp);
+    voice.tick(stamp);
+    display();
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+start().catch((error) => {
+  message.textContent = errorText(error);
+  console.error(error);
+});

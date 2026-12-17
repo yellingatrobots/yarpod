@@ -1,0 +1,413 @@
+// Goal: what `parseDecisions` and `parseEpisode` let through is what `derive` can rely on,
+// and everything else is refused with a reason.
+// Method: generated valid sets survive the trip through JSON and derive without an
+// assertion failing; one example per rule shows the refusal.
+import { fc, test } from "@fast-check/vitest";
+import { describe, expect, it } from "vitest";
+import { derive } from "../../src/core/derive.ts";
+import { DecisionError, parseDecisions, parseEpisode } from "../../src/core/parse.ts";
+import type { Decision, Episode, Media } from "../../src/core/types.ts";
+import {
+  aScenario,
+  anEpisode,
+  art,
+  closing,
+  coldOpen,
+  cover,
+  cut,
+  episodeOf,
+  media,
+  picture,
+  segment,
+  show,
+} from "./scenario.ts";
+
+const throughJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+
+describe("parseDecisions", () => {
+  test.prop([aScenario])("accepts every valid set, unchanged, and it derives", (given) => {
+    const parsed = parseDecisions(throughJson(given.decisions), given.episode);
+    expect(parsed).toEqual(given.decisions);
+    expect(derive(given.episode, parsed).frames).toBeGreaterThan(0);
+  });
+
+  const active = [{ start: 0, end: 200 }];
+  const whole = episodeOf([{ frames: 1000, shares: [active] }, { frames: 1000 }]);
+  // The share stopped recording after 200 frames.
+  const first = whole.parts[0]!;
+  const shares = first.shares.map((made) => ({ ...made, media: { ...made.media, frames: 200 } }));
+  const episode: Episode = { ...whole, parts: [{ ...first, shares }, whole.parts[1]!] };
+  const share = (id: string) => {
+    return { kind: "share", share: id, preset: "overlay", corner: "bottomRight" } as const;
+  };
+  const twoUp = { kind: "twoUp" } as const;
+  const valid: Decision[] = [
+    coldOpen(0, 100),
+    show(100, 2000),
+    cut("a", 300, 400, cover("josh", "ian")),
+    cut("b", 400, 500),
+    segment("s", 500),
+    picture("p", 100, 200, share("screenshare1")),
+    closing(),
+  ];
+
+  it("accepts the set the refusals below are made from", () => {
+    expect(parseDecisions(throughJson(valid), episode)).toEqual(valid);
+  });
+
+  const refusals: [string, Decision[], RegExp][] = [
+    ["an empty id", [...valid, cut("", 600, 700)], /no id/],
+    ["an id used twice", [...valid, cut("a", 600, 700)], /two decisions have the id "a"/],
+    ["no show", valid.slice(0, 1), /no show/],
+    ["two shows", [...valid, show(100, 2000, "again")], /more than one show/],
+    ["two cold opens", [...valid, coldOpen(0, 50, "again")], /more than one cold open/],
+    ["two closings", [...valid, closing({}, "again")], /more than one closing/],
+    ["an empty range", [...valid, cut("c", 600, 600)], /cut "c" has an empty range/],
+    ["a range past the episode", [show(0, 2001)], /past the end of the episode/],
+    ["a cold open inside the show", [show(0, 2000), coldOpen(0, 100)], /overlaps the show/],
+    ["a cut across the show's edge", [...valid, cut("c", 50, 150)], /not wholly inside/],
+    ["a cut outside both", [show(100, 900), cut("c", 900, 950)], /not wholly inside/],
+    ["cuts that overlap", [...valid, cut("c", 350, 450)], /cuts "a" and "c" overlap/],
+    ["a segment outside the show", [...valid, segment("t", 2000)], /outside the show/],
+    ["a segment at the first frame of a cut", [...valid, segment("t", 300)], /inside a cut/],
+    ["two segments at one frame", [...valid, segment("t", 500)], /two segments start at/],
+    ["pictures that overlap", [...valid, picture("q", 150, 250, twoUp)], /pictures "p" and "q"/],
+    [
+      "a share the part does not have",
+      [...valid, picture("q", 1100, 1200, share("screenshare1"))],
+      /part "pt2" does not have/,
+    ],
+    [
+      "a share across two parts",
+      [...valid, picture("q", 900, 1100, share("screenshare1"))],
+      /more than one part/,
+    ],
+    [
+      "a music head shorter than the least",
+      [...valid, segment("t", 600, { musicHeadFrames: 95 })],
+      /fewer than 96/,
+    ],
+    [
+      "a slot video without a frame",
+      [...valid, segment("t", 600, { video: media("/empty.mp4", 0) })],
+      /video without a frame/,
+    ],
+    [
+      "a slot video without a picture",
+      [...valid, segment("t", 600, { video: media("/sound.wav", 100, "audio") })],
+      /segment "t" has a video without a picture/,
+    ],
+    [
+      "a voice-over without sound",
+      [...valid, segment("t", 600, { voiceOver: { ...media("/mute.mp4", 100), hasAudio: false } })],
+      /segment "t" has a voice-over without sound/,
+    ],
+    [
+      "a music head that runs past the music",
+      [...valid, segment("t", 600, { musicHeadFrames: 5444 })],
+      /frame 5451 of the music, which has 5450/,
+    ],
+    [
+      "a slot video whose path is not absolute",
+      [...valid, segment("t", 600, { video: media("clip.mp4", 100) })],
+      /slot\.video\.path "clip\.mp4" is not an absolute path/,
+    ],
+    [
+      "a slot video whose path has a NUL in it",
+      [...valid, segment("t", 600, { video: media("/clip\u0000.mp4", 100) })],
+      /slot\.video\.path has a control character at 5/,
+    ],
+    [
+      "a voice-over whose path has a line break in it",
+      [...valid, segment("t", 600, { voiceOver: media("/voice\n.wav", 100, "audio") })],
+      /slot\.voiceOver\.path has a control character at 6/,
+    ],
+    [
+      "a slot video longer than 24 hours",
+      [...valid.slice(0, -1), closing({ video: media("/long.mp4", 2_073_601) })],
+      /more than 24 hours of frames/,
+    ],
+    [
+      "a cover leg longer than 24 hours",
+      [...valid, cut("c", 600, 700, cover("josh", "ian", 2_073_601))],
+      /more than 24 hours of frames/,
+    ],
+    [
+      "a picture of a share past the share's end",
+      [...valid, picture("q", 200, 300, share("screenshare1"))],
+      /picture "q" shows share "screenshare1" to frame 300, past its 200 frames/,
+    ],
+    [
+      "more than 2000 decisions",
+      [...valid, ...Array.from({ length: 1994 }, (_, index) => segment(`n${index}`, 600 + index))],
+      /2001 decisions, more than 2000/,
+    ],
+  ];
+  it.each(refusals)("refuses %s", (_name, decisions, message) => {
+    expect(() => parseDecisions(throughJson(decisions), episode)).toThrow(DecisionError);
+    expect(() => parseDecisions(throughJson(decisions), episode)).toThrow(message);
+  });
+
+  it("accepts one art decision, with its prompts as written", () => {
+    const kept = [...valid, art("  Two plush hosts.\n", "")];
+    expect(parseDecisions(throughJson(kept), episode)).toEqual(kept);
+  });
+
+  const artRefusals: [string, unknown[], RegExp][] = [
+    ["two art decisions", [...valid, art("a"), art("b")], /two decisions have the id "art"/],
+    ["an art decision under another id", [...valid, art("a", "b", "art-2")], /art "art-2" .*"art"/],
+    ["another decision under the id art", [...valid, cut("art", 600, 700)], /cut "art" .*art/],
+    [
+      "an art decision without a thumbnail prompt",
+      [...valid, { ...art("a"), thumbnailPrompt: undefined }],
+      /thumbnailPrompt is not text/,
+    ],
+    [
+      "an art decision whose cover prompt is not text",
+      [...valid, { ...art(), coverPrompt: 7 }],
+      /coverPrompt is not text/,
+    ],
+  ];
+  it.each(artRefusals)("refuses %s", (_name, decisions, message) => {
+    expect(() => parseDecisions(throughJson(decisions), episode)).toThrow(DecisionError);
+    expect(() => parseDecisions(throughJson(decisions), episode)).toThrow(message);
+  });
+
+  it("refuses a cover leg that is not whole frames, zero or more", () => {
+    for (const frames of [-1, 1.5]) {
+      const legs = { before: { host: "josh", frames }, after: { host: "ian", frames: 0 } };
+      const decisions = [show(0, 2000), { ...cut("c", 300, 400), cover: legs }];
+      expect(() => parseDecisions(throughJson(decisions), episode)).toThrow(DecisionError);
+      expect(() => parseDecisions(throughJson(decisions), episode)).toThrow(
+        /cover\.before\.frames/,
+      );
+    }
+  });
+
+  it("refuses what is not a list of decisions, naming the place", () => {
+    expect(() => parseDecisions({}, episode)).toThrow(DecisionError);
+    expect(() => parseDecisions([{ ...show(0, 10), kind: "fade" }], episode)).toThrow(
+      /decisions\[0\]\.kind/,
+    );
+    expect(() => parseDecisions([{ ...show(0, 10), range: { start: 5 } }], episode)).toThrow(
+      /decisions\[0\]\.range\.end/,
+    );
+    expect(() => parseDecisions([{ ...cut("c", 1, 2), cover: undefined }], episode)).toThrow(
+      /decisions\[0\]\.cover/,
+    );
+  });
+});
+
+describe("parseEpisode", () => {
+  test.prop([anEpisode])("accepts every generated episode, unchanged", (episode) => {
+    expect(parseEpisode(throughJson(episode))).toEqual(episode);
+  });
+
+  test.prop([anEpisode, fc.nat(), fc.integer({ min: -5, max: 5 })])(
+    "refuses a part that is not as long as its shortest take",
+    (given, pick, change) => {
+      fc.pre(change !== 0);
+      const index = pick % given.parts.length;
+      // The offsets and the total agree with the changed length, so only it is wrong.
+      const parts = given.parts.map((part, at) => ({
+        ...part,
+        frames: part.frames + (at === index ? change : 0),
+        offset: part.offset + (at > index ? change : 0),
+      }));
+      const changed = { ...given, parts, frames: given.frames + change };
+      expect(() => parseEpisode(throughJson(changed))).toThrow(
+        new RegExp(`parts\\[${index}\\]\\.frames is not \\d+, the length of its shortest take`),
+      );
+    },
+  );
+
+  test.prop([anEpisode])(
+    "lays the parts end to end, each as long as its shortest take",
+    (given) => {
+      const parsed = parseEpisode(throughJson(given));
+      let offset = 0;
+      for (const part of parsed.parts) {
+        expect(part.offset).toBe(offset);
+        expect(part.frames).toBe(
+          Math.min(part.takes.josh.media.frames, part.takes.ian.media.frames),
+        );
+        offset += part.frames;
+      }
+      expect(parsed.frames).toBe(offset);
+    },
+  );
+
+  const episode = episodeOf([
+    { frames: 1000, shares: [[{ start: 100, end: 300 }]] },
+    { frames: 800 },
+  ]);
+  const [first, second] = episode.parts as [Episode["parts"][0], Episode["parts"][0]];
+  const withAsset = (name: keyof Episode["assets"], change: Partial<Media>): unknown => {
+    return {
+      ...episode,
+      assets: { ...episode.assets, [name]: { ...episode.assets[name], ...change } },
+    };
+  };
+  const withTake = (change: Partial<Media>): unknown => {
+    const josh = { ...first.takes.josh, media: { ...first.takes.josh.media, ...change } };
+    return { ...episode, parts: [{ ...first, takes: { ...first.takes, josh } }, second] };
+  };
+  const withShare = (change: object): unknown => {
+    return {
+      ...episode,
+      parts: [{ ...first, shares: [{ ...first.shares[0], ...change }] }, second],
+    };
+  };
+  const shareMedia = first.shares[0]!.media;
+  const refusals: [string, unknown, RegExp][] = [
+    ["what is not an object", [], /episode is not an object/],
+    ["no parts", { ...episode, parts: [] }, /episode\.parts is empty/],
+    ["a length that is not the sum of the parts", { ...episode, frames: 1799 }, /sum of the parts/],
+    [
+      "a part that does not start where the last ended",
+      { ...episode, parts: [episode.parts[0], { ...episode.parts[1], offset: 999 }] },
+      /parts\[1\]\.offset is not 1000/,
+    ],
+    [
+      "two parts with one id",
+      { ...episode, parts: [episode.parts[0], { ...episode.parts[1], id: "pt1" }] },
+      /two parts with one id/,
+    ],
+    [
+      "a part longer than a take",
+      { ...episode, frames: 1010, parts: [{ ...episode.parts[0], frames: 1010 }] },
+      /parts\[0\]\.frames is not 1000, the length of its shortest take/,
+    ],
+    [
+      "a part shorter than both takes",
+      { ...episode, frames: 1, parts: [{ ...episode.parts[0], frames: 1 }] },
+      /parts\[0\]\.frames is not 1000, the length of its shortest take/,
+    ],
+    [
+      "a folder that is not absolute",
+      { ...episode, dir: "relative-dir" },
+      /episode\.dir .*absolute/,
+    ],
+    [
+      "a folder with a NUL in its path",
+      { ...episode, dir: "/episode\u0000" },
+      /episode\.dir has a control character at 8/,
+    ],
+    [
+      "a media path with a NUL in it",
+      withTake({ path: "/clip\u0000.mp4" }),
+      /takes\.josh\.media\.path has a control character at 5/,
+    ],
+    [
+      "a media path with a delete character in it",
+      withAsset("closing", { path: "/closing\u007f.mp4" }),
+      /assets\.closing\.path has a control character at 8/,
+    ],
+    [
+      "a media path with a control character past ASCII in it",
+      withAsset("transitionMusic", { path: "/music\u0085.aif" }),
+      /assets\.transitionMusic\.path has a control character at 6/,
+    ],
+    [
+      "a media path that is not absolute",
+      withAsset("opening", { path: "op" }),
+      /assets\.opening\.path .*absolute/,
+    ],
+    [
+      "more than 16 parts",
+      { ...episode, parts: Array.from({ length: 17 }, () => first) },
+      /episode\.parts has 17 parts, more than 16/,
+    ],
+    [
+      "a take longer than 24 hours",
+      withTake({ frames: 2_073_601 }),
+      /takes\.josh\.media\.frames is more than 24 hours of frames/,
+    ],
+    [
+      "a take without a picture",
+      withTake({ hasVideo: false }),
+      /takes\.josh\.media has no picture/,
+    ],
+    ["a take without sound", withTake({ hasAudio: false }), /takes\.josh\.media has no sound/],
+    [
+      "a share without a picture",
+      withShare({ media: { ...shareMedia, hasVideo: false } }),
+      /shares\[0\]\.media has no picture/,
+    ],
+    [
+      "a share active after its own end",
+      withShare({ media: { ...shareMedia, frames: 299 } }),
+      /shares\[0\]\.active\[0\] ends at frame 300, past the share's 299 frames/,
+    ],
+    [
+      "an opening without a picture",
+      withAsset("opening", { hasVideo: false }),
+      /assets\.opening has no picture/,
+    ],
+    [
+      "an opening without sound",
+      withAsset("opening", { hasAudio: false }),
+      /assets\.opening has no sound/,
+    ],
+    [
+      "an opening shorter than its picture plays",
+      withAsset("opening", { frames: 416 }),
+      /assets\.opening has 416 frames, fewer than the 417 its picture plays/,
+    ],
+    [
+      "a closing without a picture",
+      withAsset("closing", { hasVideo: false }),
+      /assets\.closing has no picture/,
+    ],
+    [
+      "a closing without sound",
+      withAsset("closing", { hasAudio: false }),
+      /assets\.closing has no sound/,
+    ],
+    ["a closing without a frame", withAsset("closing", { frames: 0 }), /assets\.closing is empty/],
+    [
+      "transition music without sound",
+      withAsset("transitionMusic", { hasAudio: false }),
+      /assets\.transitionMusic has no sound/,
+    ],
+    [
+      "transition music that stops before its ending does",
+      withAsset("transitionMusic", { frames: 5448 }),
+      /assets\.transitionMusic has 5448 frames, fewer than the 5449/,
+    ],
+    [
+      "a take filed under the other host",
+      {
+        ...episode,
+        parts: [
+          {
+            ...episode.parts[0],
+            takes: { ...episode.parts[0]!.takes, ian: episode.parts[0]!.takes.josh },
+          },
+          episode.parts[1],
+        ],
+      },
+      /takes\.ian\.host is not ian/,
+    ],
+    [
+      "a missing asset",
+      { ...episode, assets: { ...episode.assets, closing: null } },
+      /assets\.closing/,
+    ],
+  ];
+  it.each(refusals)("refuses %s", (_name, value, message) => {
+    expect(() => parseEpisode(throughJson(value))).toThrow(message);
+  });
+
+  it("accepts the library's own lengths: a 528-frame opening, music measured as 5449", () => {
+    const real = {
+      ...episode,
+      assets: {
+        ...episode.assets,
+        opening: { ...episode.assets.opening, frames: 528 },
+        transitionMusic: { ...episode.assets.transitionMusic, frames: 5449 },
+      },
+    };
+    expect(parseEpisode(throughJson(real))).toEqual(real);
+  });
+});
