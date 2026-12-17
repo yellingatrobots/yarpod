@@ -1,4 +1,11 @@
-import { FRAME_RATE, frameToSeconds, timecode, type Range } from "../core/time.ts";
+import {
+  contains,
+  FRAME_RATE,
+  frameToSeconds,
+  timecode,
+  type Frame,
+  type Range,
+} from "../core/time.ts";
 import type { CutDecision, Decision } from "../core/types.ts";
 import { withoutCut } from "./api.ts";
 import type { player } from "./player.ts";
@@ -18,6 +25,8 @@ interface Actions {
   show: () => State;
   selected: () => Decision;
   changed: () => void;
+  /** Playback left the pass, by Esc or by going elsewhere. */
+  ended: () => void;
   notify: (message: string) => void;
 }
 interface Pass {
@@ -130,19 +139,54 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
       pass = null;
     }
   }
+  /**
+   * The show changed. A loop over the decision still selected goes on, from
+   * the top; a pass played once ends, as does a loop over any other decision.
+   */
+  function revise(kept: boolean) {
+    const mode = pass?.mode;
+    const looping = kept && preview.looping;
+    const show = actions.show();
+    const selected = actions.selected();
+    clear();
+    preview.replace(show);
+    if (!looping) return preview.setLoop(null);
+    if (mode && selected.kind === "cut") return void play(mode, true);
+    preview.setLoop(audition(show, selected));
+  }
   function leave() {
     if (!pass && !pending) return false;
     clear();
     if (preview.state.without) preview.replace(actions.show());
+    actions.ended();
     actions.changed();
     return true;
+  }
+  /** Inside the span the pass goes on from there. Outside it the pass ends. */
+  function seek(out: Frame) {
+    const at = Math.max(0, Math.min(out, preview.state.timeline.frames - 1));
+    if (pass && contains(pass.span, at)) return preview.seek(at, pass.span);
+    preview.seek(at);
+    leave();
+  }
+  function reverse(speed: number) {
+    leave();
+    preview.play(speed);
+  }
+  /** Plays a span of the finished show once, in place of any pass. */
+  function hear(span: Range) {
+    leave();
+    preview.audition(span, false);
   }
   return {
     bind,
     draw,
     play,
+    seek,
+    reverse,
+    hear,
     leave,
-    clear,
+    revise,
     roll,
     get mode() {
       return pending ?? pass?.mode;

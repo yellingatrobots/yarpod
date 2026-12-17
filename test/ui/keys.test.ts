@@ -2,7 +2,15 @@
 // help dialog and the hints in the page name the same keys.
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { KEYS, keyAction, repeatsWhileHeld } from "../../src/ui/keys.ts";
+import {
+  focusOf,
+  focusedAction,
+  holding,
+  KEYS,
+  keyAction,
+  leavesPage,
+  repeatsWhileHeld,
+} from "../../src/ui/keys.ts";
 
 const page = readFileSync(new URL("../../src/ui/index.html", import.meta.url), "utf8");
 
@@ -97,4 +105,64 @@ it("lists in the help dialog exactly the keys of the map, and Esc", () => {
 it("names both keys in the hint on each frame-step button", () => {
   expect(page).toContain('title="Previous frame (← or ,)"');
   expect(page).toContain('title="Next frame (→ or .)"');
+});
+
+it("goes on trimming only while the chord is held: letting go of Alt first steps nothing", () => {
+  const held = holding();
+  expect(held.down("arrowright", "trim-forward", false)).toBe(true);
+  expect(held.down("arrowright", "trim-forward", true)).toBe(true);
+  // Alt is let go; the arrow still repeats, now as the key that steps the playhead.
+  expect(held.down("arrowright", "forward", true)).toBe(false);
+  expect(held.down("arrowright", "forward", true)).toBe(false);
+  held.up("arrowright");
+  expect(held.down("arrowright", "forward", false)).toBe(true);
+  expect(held.down("arrowright", "forward", true)).toBe(true);
+  // Alt pressed during a held step does not start a trim either.
+  expect(held.down("arrowright", "trim-forward", true)).toBe(false);
+});
+it("runs an action that does not repeat once per press", () => {
+  const held = holding();
+  expect(held.down(" ", "play", false)).toBe(true);
+  expect(held.down(" ", "play", true)).toBe(false);
+  expect(held.down("x", "cut", true)).toBe(false);
+});
+
+const chords = [
+  ["arrowleft", {}, "trim-back"],
+  ["arrowright", {}, "trim-forward"],
+  ["arrowleft", { shiftKey: true }, "trim-back-five"],
+  ["arrowright", { shiftKey: true }, "trim-forward-five"],
+] as const;
+it("never leaves Alt with an arrow to the browser, whose Back and Forward it is", () => {
+  for (const [key, shift] of chords) {
+    expect(leavesPage(key, { ...shift, altKey: true })).toBe(true);
+    expect(leavesPage(key, { ...shift, altKey: true, ctrlKey: true })).toBe(true);
+    expect(leavesPage(key, shift)).toBe(false);
+  }
+  expect(leavesPage("arrowup", { altKey: true })).toBe(false);
+  expect(leavesPage("d", { altKey: true })).toBe(false);
+});
+it("trims from a number field or any other control, and does nothing in a text box", () => {
+  expect(focusOf("input", "number", false)).toBe("control");
+  expect(focusOf("input", "range", false)).toBe("control");
+  expect(focusOf("select", "", false)).toBe("control");
+  expect(focusOf("input", "text", false)).toBe("text");
+  expect(focusOf("input", "search", false)).toBe("text");
+  expect(focusOf("textarea", "", false)).toBe("text");
+  expect(focusOf("div", "", true)).toBe("text");
+  expect(focusOf("button", "", false)).toBe("page");
+  expect(focusOf("body", "", false)).toBe("page");
+  for (const [key, shift, action] of chords) {
+    const alt = { ...shift, altKey: true };
+    expect(focusedAction(key, alt, "page")).toBe(action);
+    expect(focusedAction(key, alt, "control")).toBe(action);
+    expect(focusedAction(key, alt, "text")).toBeNull();
+  }
+});
+it("leaves every other key in a control or a text box to it", () => {
+  for (const key of Object.keys(KEYS).filter((chord) => !chord.includes("+")))
+    for (const focus of ["control", "text"] as const) {
+      expect(focusedAction(key, {}, focus)).toBeNull();
+      expect(focusedAction(key, {}, "page")).toBe(KEYS[key]);
+    }
 });

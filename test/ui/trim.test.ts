@@ -61,19 +61,26 @@ it("never describes words outside the show or in other cuts as kept", () => {
   });
 });
 
-function recorder() {
+type Saved = Awaited<ReturnType<Parameters<typeof gather>[0]["save"]>>;
+/** The decisions as the editor holds them: one cut, replaced by each accepted save. */
+function recorder(answer?: (base: CutDecision, span: Range) => Promise<Saved>) {
   const writes: Range[] = [];
+  const bases: CutDecision[] = [];
+  const notes: string[] = [];
+  const desk: { now: CutDecision | undefined } = { now: cut };
   const moves = gather({
     changed() {},
-    notify: (message) => {
-      throw Error(message);
-    },
-    async save(base, range) {
-      writes.push(range);
-      return { ...base, range };
+    notify: (message) => notes.push(message),
+    current: (id) => (desk.now?.id === id ? desk.now : undefined),
+    async save(base, span) {
+      writes.push(span);
+      bases.push(base);
+      const accepted = answer ? await answer(base, span) : { ...base, range: span };
+      if (typeof accepted === "object") desk.now = accepted;
+      return accepted;
     },
   });
-  return { writes, moves };
+  return { writes, bases, notes, desk, moves };
 }
 beforeEach(() => {
   vi.useFakeTimers();
@@ -111,23 +118,14 @@ it("accumulates quick taps, steppers and a playhead placement on either edge", a
   expect(writes).toEqual([range(1002, 1926)]);
 });
 it("rolls a refused draft back and starts the next edit from accepted state", async () => {
-  const writes: Range[] = [];
-  const moves = gather({
-    changed() {},
-    notify: (message) => {
-      throw Error(message);
-    },
-    async save(_base, span) {
-      writes.push(span);
-      return undefined;
-    },
-  });
+  const { moves, writes, notes } = recorder(async () => undefined);
   moves.move(cut, { edge: "start", to: 2020 });
   await vi.advanceTimersByTimeAsync(500);
   expect(moves.draft).toBeUndefined();
   moves.move(cut, { edge: "start", by: -1 });
   await vi.advanceTimersByTimeAsync(500);
   expect(writes).toEqual([{ start: 2020, end: 2000 }, range(999, 2000)]);
+  expect(notes).toEqual([]);
 });
 it("leaving a pass suppresses replay, not the pending write or the next trim", async () => {
   const { moves, writes } = recorder();
@@ -143,17 +141,9 @@ it("leaving a pass suppresses replay, not the pending write or the next trim", a
 });
 
 it("serializes a second burst that starts during a slow write", async () => {
-  const writes: Range[] = [];
-  const moves = gather({
-    changed() {},
-    notify: (message) => {
-      throw Error(message);
-    },
-    async save(base, span) {
-      writes.push(span);
-      await new Promise<void>((resolve) => setTimeout(resolve, 750));
-      return { ...base, range: span };
-    },
+  const { moves, writes, notes } = recorder(async (base, span) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 750));
+    return { ...base, range: span };
   });
   moves.move(cut, { edge: "end", by: 1 });
   await vi.advanceTimersByTimeAsync(500);
@@ -162,5 +152,102 @@ it("serializes a second burst that starts during a slow write", async () => {
   expect(writes).toEqual([range(1000, 2001)]);
   await vi.advanceTimersByTimeAsync(2000);
   expect(writes).toEqual([range(1000, 2001), range(1000, 2002)]);
+  expect(moves.draft).toBeUndefined();
+  expect(notes).toEqual([]);
+});
+
+it("applies a gathered move to the cut as it now is, found by its id", async () => {
+  const { moves, writes, bases, notes, desk } = recorder();
+  for (let i = 0; i < 3; i++) moves.move(cut, { edge: "start", by: 1, held: "arrowright" });
+  moves.move(cut, { edge: "end", by: -5, held: "arrowleft" });
+  // Another change is accepted while the keys are held: every decision is a new object.
+  const newer: CutDecision = { ...cut, certainty: "judgment", range: range(1010, 2040) };
+  desk.now = newer;
+  moves.release();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(bases).toEqual([newer]);
+  expect(writes).toEqual([range(1013, 2035)]);
+  expect(notes).toEqual([]);
+  expect(moves.draft).toBeUndefined();
+});
+it("keeps an edge put at a frame at that frame, whatever the cut became meanwhile", async () => {
+  const { moves, writes, notes, desk } = recorder();
+  // The in is put ten frames before where it was, as E does at the playhead,
+  // then nudged one frame on; the out is moved by two frames.
+  const put = cut.range.start - 10;
+  moves.move(cut, { edge: "start", to: put });
+  moves.move(cut, { edge: "start", by: 1 });
+  moves.move(cut, { edge: "end", by: 2 });
+  // Another change moves both edges of the cut before the save goes out.
+  desk.now = { ...cut, range: range(cut.range.start + 10, cut.range.end + 40) };
+  await vi.advanceTimersByTimeAsync(500);
+  // The placed edge is where it was put; the moved one moved from where it now is.
+  expect(writes).toEqual([range(put + 1, cut.range.end + 42)]);
+  expect(notes).toEqual([]);
+});
+
+it("keeps the move while another save is in flight, then saves it", async () => {
+  let busy = 2;
+  const { moves, writes, bases, notes, desk } = recorder(async (base, span) =>
+    busy-- > 0 ? "busy" : { ...base, range: span },
+  );
+  moves.move(cut, { edge: "start", by: 4 });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(moves.draft?.range).toEqual(range(1004, 2000));
+  const newer: CutDecision = { ...cut, reason: "enhanced" };
+  desk.now = newer;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(writes).toEqual([range(1004, 2000), range(1004, 2000), range(1004, 2000)]);
+  expect(bases.at(-1)).toBe(newer);
+  expect(desk.now).toEqual({ ...newer, range: range(1004, 2000) });
+  expect(notes).toEqual([]);
+  expect(moves.draft).toBeUndefined();
+});
+it("stops waiting for a save that never ends, and says so", async () => {
+  const { moves, writes, notes } = recorder(async () => "busy");
+  moves.move(cut, { edge: "start", by: 1 });
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(notes).toEqual(["Another change is still saving. The move was given up."]);
+  expect(writes.length).toBeGreaterThan(400);
+  expect(moves.draft).toBeUndefined();
+  const count = writes.length;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(writes.length).toBe(count);
+});
+it("gives the move up, saying why, when the cut is gone", async () => {
+  const { moves, writes, notes, desk } = recorder();
+  moves.move(cut, { edge: "end", by: 1, held: "arrowright" });
+  desk.now = undefined;
+  moves.release("arrowright");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(writes).toEqual([]);
+  expect(notes).toEqual(["The cut was removed while trimming. The move was given up."]);
+  expect(moves.draft).toBeUndefined();
+});
+it("saves the move when Alt is let go before the arrow", async () => {
+  const { moves, writes, notes } = recorder();
+  for (let i = 0; i < 3; i++) moves.move(cut, { edge: "end", by: 1, held: "arrowright" });
+  moves.release("alt");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(writes).toEqual([range(1000, 2003)]);
+  moves.release("arrowright");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(writes).toEqual([range(1000, 2003)]);
+  expect(notes).toEqual([]);
+});
+it("trims on after a save that fails, and says what failed", async () => {
+  let failures = 1;
+  const { moves, writes, notes, desk } = recorder(async (base, span) => {
+    if (failures-- > 0) throw Error("The disk is full");
+    return { ...base, range: span };
+  });
+  moves.move(cut, { edge: "start", by: 2 });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(notes).toEqual(["The disk is full"]);
+  expect(moves.draft).toBeUndefined();
+  moves.move(cut, { edge: "start", by: 3 });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(writes).toEqual([range(1002, 2000), range(1003, 2000)]);
+  expect(desk.now?.range).toEqual(range(1003, 2000));
   expect(moves.draft).toBeUndefined();
 });

@@ -222,7 +222,7 @@ bumpers inserted, closing.
 
 ## Known faults
 
-Found by the reviews in `docs/research/` (26 to 33) and not fixed:
+Found by the reviews in `docs/research/` (26 to 34) and not fixed:
 
 - A key escaped twice survives redaction, and the event log's redaction is
   off when the key file cannot be read.
@@ -233,9 +233,11 @@ Found by the reviews in `docs/research/` (26 to 33) and not fixed:
 - Enhance in one tab can overwrite a prompt saved in another.
 - A cover leg with a picture override can show one host on both sides of a
   cut.
-- Cut tuning: the six findings of `docs/research/33-review-trim.md`, among
-  them that a loop stops at any change to the decisions, and that Alt with
-  an arrow goes back a page when a number field has the focus.
+- Cut tuning, left from `docs/research/34-review-trim-fixes.md`: a held move
+  is given up when a job's change arrives at the same moment; a correction
+  made while a refused save is still out is lost with it; a loop can stop
+  when two changes arrive one after the other; scrubbing across the edge of
+  a pass refits the timeline under the pointer.
 - The check that refuses a recording whose picture changes size reads
   keyframes only. A file cut with a stream copy can hide such a change from
   it, and a clip whose visible part holds no keyframe is refused although it

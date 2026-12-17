@@ -42,7 +42,7 @@ Your final message is the report, in Markdown, under 500 words:
 3. `## Contract`: anything in the frozen files that is wrong or missing, and
    how you worked around it.
 4. `## Not done`: what the brief asked for that is missing or unverified.
-5. `## Commits`: the output of `git log --oneline cut-tuning..HEAD`.
+5. `## Commits`: the output of `git log --oneline main..HEAD`.
 
 ---
 

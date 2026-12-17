@@ -6,7 +6,7 @@ import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
 import { bindInspector, type History } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
-import { keyAction, repeatsWhileHeld, trimSteps } from "./keys.ts";
+import { focusOf, focusedAction, holding, leavesPage, trimSteps } from "./keys.ts";
 import { learn } from "./learn.ts";
 import { listening } from "./listening.ts";
 import { startingPoint } from "./proposals.ts";
@@ -34,29 +34,37 @@ function shortcuts(act: (action: string, id?: string, key?: string) => void) {
       event.target instanceof Element ? event.target.closest<HTMLElement>("[data-act]") : null;
     if (target?.dataset.act) act(target.dataset.act, target.dataset.id);
   });
+  const held = holding();
   document.addEventListener("keydown", (event) => {
-    if (event.ctrlKey || event.metaKey) return;
     const key = event.key.toLowerCase();
+    if (leavesPage(key, event)) event.preventDefault();
+    if (event.ctrlKey || event.metaKey) return;
     const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
     if (dialog) {
       if (key === "?") dialog.close();
       return;
     }
-    if (
-      event.target instanceof HTMLElement &&
-      event.target.matches("input,textarea,select,[contenteditable]")
-    ) {
-      if (key === "escape" || (key === "enter" && !event.target.matches("textarea")))
-        event.target.blur();
-      return;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const focus = target
+      ? focusOf(
+          target.localName,
+          target instanceof HTMLInputElement ? target.type : "",
+          target.matches("[contenteditable]"),
+        )
+      : "page";
+    if (target && focus !== "page") {
+      if (key === "escape" || (key === "enter" && target.localName !== "textarea"))
+        return target.blur();
+    } else {
+      if (key === "escape") return act("escape");
+      if (key === " " && target?.matches("summary")) return;
     }
-    if (key === "escape") return act("escape");
-    if (key === " " && event.target instanceof Element && event.target.matches("summary")) return;
-    const action = keyAction(key, event);
+    const action = focusedAction(key, event, focus);
     if (action === null) return;
     event.preventDefault();
-    if (!event.repeat || repeatsWhileHeld(action)) act(action, undefined, key);
+    if (held.down(key, action, event.repeat)) act(action, undefined, key);
   });
+  document.addEventListener("keyup", (event) => held.up(event.key.toLowerCase()));
 }
 
 async function start() {
@@ -79,10 +87,11 @@ async function start() {
     show: () => state,
     selected: () => current,
     changed: timeline,
+    ended: () => trim.silence(),
     notify,
   });
   function seek(out: number) {
-    preview.seek(out, hearing.pass?.span);
+    hearing.seek(out);
   }
   const jump = (source: number) => seek(outAtOrAfter(preview.state, source));
   const transcript = script(turns, {
@@ -184,11 +193,12 @@ async function start() {
     source: atPlayhead,
     jump,
     notify,
+    current(id) {
+      const now = state.decisions.find((d) => d.id === id);
+      return now?.kind === "cut" ? now : undefined;
+    },
     async save(base, range) {
-      if (!state.decisions.includes(base)) {
-        notify("The cut changed while trimming. Check its edges and try again.");
-        return;
-      }
+      if (saving) return "busy";
       const mode = hearing.mode ?? "around";
       const repeat = preview.looping;
       const accepted = await put({ ...base, range });
@@ -294,13 +304,10 @@ async function start() {
   }
   function apply(next: State, selectId?: string) {
     if (next.revision <= state.revision) return;
-    hearing.clear();
-    preview.replace(next);
     state = next;
     const previous = current;
     current = next.decisions.find((d) => d.id === (selectId ?? current.id)) ?? ordered(state)[0]!;
-    if (preview.looping)
-      preview.setLoop(previous.id === current.id ? audition(state, current) : null);
+    hearing.revise(previous.id === current.id);
     timeline();
     artwork.sync();
     proposals.compare();
@@ -453,23 +460,21 @@ async function start() {
         if (!state.decisions.some((d) => d.id === id)) return notify("The slot no longer exists.");
         return select(id, false);
       case "bleep": {
+        // Leaving a restored cut redraws the markers for the finished show.
+        hearing.leave();
         const out = markers[Number(id)]?.out;
-        if (out)
-          preview.audition(
-            {
-              start: Math.max(0, out.start - FRAME_RATE),
-              end: Math.min(preview.state.timeline.frames, out.end + FRAME_RATE),
-            },
-            false,
-          );
-        return;
+        if (!out) return notify("This bleep is not in the finished show.");
+        return hearing.hear({
+          start: Math.max(0, out.start - FRAME_RATE),
+          end: Math.min(preview.state.timeline.frames, out.end + FRAME_RATE),
+        });
       }
       case "play":
         return preview.toggle();
       case "pause":
         return preview.pause();
       case "reverse":
-        return preview.play(Math.max(-4, Math.min(-1, preview.rate * 2)));
+        return hearing.reverse(Math.max(-4, Math.min(-1, preview.rate * 2)));
       case "shuttle":
         return preview.play(Math.min(4, Math.max(1, preview.rate * 2)));
       case "back":
