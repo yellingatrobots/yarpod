@@ -59,5 +59,6 @@ words, and `src/core/types.ts` for the contract between the parts.
 
 ## Git
 
-- Work on a task branch. Never push. Stage files by name.
+- Work on a task branch. Push only when the owner says ship. Stage files by
+  name.
 - An episode's state lives in its episode folder, never in this repository.
