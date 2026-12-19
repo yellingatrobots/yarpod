@@ -222,7 +222,9 @@ bumpers inserted, closing.
 
 ## Queued by the owner
 
-Asked for on 2026-12-17. Not designed, not built.
+Asked for on 2026-12-17. Designed with the owner on 2026-12-19, in
+`docs/design/config-and-log.md`, which is the record to follow where it and
+the two items below differ. Not built.
 
 1. **A config folder**, `$XDG_CONFIG_HOME/yarpod/` (default
    `~/.config/yarpod/`).
