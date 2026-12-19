@@ -220,6 +220,29 @@ bumpers inserted, closing.
   bake-off cost.
 - A slot does not keep which still was picked; a reload loses it.
 
+## Queued by the owner
+
+Asked for on 2026-12-17. Not designed, not built.
+
+1. **A config folder**, `$XDG_CONFIG_HOME/yarpod/` (default
+   `~/.config/yarpod/`).
+   - It holds every prompt that drives the starting point, so that the owner
+     can make the proposer more aggressive or milder by editing a file.
+     Today the prompts are in the sources (`src/assist/instructions/`: the
+     proposer's, the setup's, the two for Enhance, Learn's), where an
+     installed copy cannot change them.
+   - The app can put a prompt back to its default, and saves that in the
+     config folder.
+   - Proposed with it: Learn's Accept writes there too, and so works from an
+     installed copy.
+2. **One log of what the app and its models do**: every decision, every
+   alteration, and a trace of every turn with a model. It is written locally
+   first, under `$XDG_STATE_HOME/yarpod/` (default `~/.local/state/yarpod/`),
+   and is then also to reach a log server. The owner's candidate is Postgres
+   on hub. Open: the server and the shape of what it stores; how lines reach
+   it when hub is out of reach; how this log and each episode's own
+   `events.jsonl` (ADR 0004) relate.
+
 ## Known faults
 
 Found by the reviews in `docs/research/` (26 to 34) and not fixed:
