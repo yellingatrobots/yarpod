@@ -76,8 +76,8 @@ is configured in the owner's fleet repository (`hosts/hub/postgres.nix`).
     has a deadline; after a bounded number of failures it stops, says so in
     the header with the number of events waiting, and tries again at the
     next start or when asked. The address is in `config.toml` in the config
-    folder; the password comes from the env file sops renders, never from
-    the config. With no address, the log stays local.
+    folder; the password comes from the env file sops renders
+    (`YARPOD_CRED` in `~/.config/yarpod-db/env`), never from the config. With no address, the log stays local.
 
 ## Not in this proposal
 
