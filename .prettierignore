@@ -1,7 +1,5 @@
 # Agent reports and briefs are kept as written.
 docs/research/
-docs/design/screen-share-layouts/
-prototypes/
 pnpm-lock.yaml
 flake.lock
 # Briefs for build workers are kept as written.

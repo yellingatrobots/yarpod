@@ -1,9 +1,8 @@
-# Media prepared for a prototype; rebuilt from the library.
-/prototypes/*/media/
+# Local exploration: throwaway prototypes and their outputs, such as the
+# paid bake-off videos. Never committed.
+/explore/
 # A report still being written by a background agent.
 *.partial
-# Generated videos from a bake-off run; paid for, kept locally.
-/prototypes/*/out/
 node_modules/
 .direnv/
 # The report `pnpm coverage` writes.

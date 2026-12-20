@@ -191,7 +191,7 @@ bumpers inserted, closing.
   segments, five cuts including the one a host asks for aloud. Codex takes
   about 20 s, Claude about 90 s.
 - Video bake-off, one still of a recognisable public figure, 8 s
-  (`prototypes/bakeoff/out/`): Kling 4.5 Preview, Veo 3.1, FLUX 3 Max, Wan
+  (`explore/bakeoff/out/`): Kling 4.5 Preview, Veo 3.1, FLUX 3 Max, Wan
   3.0 Prime, Grok Imagine 1.5, HappyHorse 1.1 and PixVerse V7 accepted it;
   Seedance 2.5 refused. A model's documented gate and what it does are not
   the same thing: Veo is documented as blocking real people and accepted.
@@ -213,7 +213,7 @@ bumpers inserted, closing.
   recover the real cuts by aligning the final with the raw, which gives the
   proposer something to be measured against.
 - The order of the model picker, once the owner has watched the bake-off
-  (`prototypes/bakeoff/`).
+  (`explore/bakeoff/`).
 - podio as a component (ADR 0005): its interface is not designed.
 - Lineage (ADR 0004): not in the log yet are a segment's setup asked from a
   model, a voice-over recording that was abandoned, and what each model of a

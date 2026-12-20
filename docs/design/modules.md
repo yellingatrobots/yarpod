@@ -119,10 +119,9 @@ export function propose(
   in ep29 at 14.660, 543.634, 2173.576 and 3561.025 s; in ep30/pt1 at
   58.839 s), `05` (file inventory; `pt1/screenshare2.mp4` shows something
   from 728.000 s, `screenshare1.mp4` from 883.125 s), `09` (share layouts and
-  their filter graphs in `docs/design/screen-share-layouts/filters.md` of the
-  main checkout at `/home/jshlyd/tech/yarpod`).
-- Working references, throwaway, in the main checkout:
-  `/home/jshlyd/tech/yarpod/prototypes/chunked-preview/` (chunk rendering and
-  the Media Source player, measured gap-free) and
-  `/home/jshlyd/tech/yarpod/prototypes/watchdown/` (the interface the owner
+  their filter graphs in `docs/design/screen-share-layouts/filters.md` on the
+  branch `prototypes`).
+- Working references, throwaway, on the branch `prototypes`:
+  `prototypes/chunked-preview/` (chunk rendering and the Media Source player,
+  measured gap-free) and `prototypes/watchdown/` (the interface the owner
   chose: variants A and C, with B's script pane).

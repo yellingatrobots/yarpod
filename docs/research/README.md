@@ -37,6 +37,11 @@ build: each module was reviewed by a model of the other family than the one
 that wrote it, and what was done about each finding is in the build reports
 in `docs/build/reports/`.
 
+The prototypes that reports 09, 14, 15 and 17 name, under `prototypes/` and
+`docs/design/screen-share-layouts/`, are on the branch `prototypes`, not on
+`main`. A copy of the bake-off, with the videos that it made, is in
+`explore/bakeoff/`. Git ignores that folder.
+
 Produced on 2026-12-16 and 17. Agent reports are unedited model output. Claims
 marked `UNVERIFIED` in them are unverified. Before relying on a claim for a
 decision, check that a second report or a command in this folder backs it.
