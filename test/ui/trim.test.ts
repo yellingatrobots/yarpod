@@ -1,15 +1,18 @@
 // Exercise a burst against a fake clock and record writes at the persistence boundary.
+import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { fc, test } from "@fast-check/vitest";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { range, type Range } from "../../src/core/time.ts";
 import type { CutDecision, Decision, Turn } from "../../src/core/types.ts";
 import { edgeWords, gather } from "../../src/ui/trim.ts";
+import { show as screen } from "./stage.ts";
 
 const cut: CutDecision = {
   id: "trim",
   kind: "cut",
   range: range(1000, 2000),
   certainty: "certain",
+  audio: defaultCutAudio(),
   cover: null,
   reason: "",
   origin: "user",
@@ -71,7 +74,7 @@ function recorder(answer?: (base: CutDecision, span: Range) => Promise<Saved>) {
   const moves = gather({
     changed() {},
     notify: (message) => notes.push(message),
-    current: (id) => (desk.now?.id === id ? desk.now : undefined),
+    state: () => ({ ...screen, decisions: desk.now ? [show, desk.now] : [show] }),
     async save(base, span) {
       writes.push(span);
       bases.push(base);

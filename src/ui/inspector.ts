@@ -1,12 +1,12 @@
 import { COVER_LEG_FRAMES_DEFAULT, MUSIC_HEAD_FRAMES_MIN } from "../core/rules.ts";
 import { FRAME_RATE, timecode } from "../core/time.ts";
-import type { Decision, Layout, Slot } from "../core/types.ts";
+import { HOSTS, type Decision, type Layout, type Slot } from "../core/types.ts";
+import { heardTiming } from "./cut-audio.ts";
+import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
 import type { State } from "./timeline.ts";
-import type { Edge } from "./trim.ts";
-import { esc, icon } from "./view.ts";
+import { esc, hostName, icon, signedFrames } from "./view.ts";
 
-type Endpoint = "start" | "end" | "at";
 type Prompt = "stillPrompt" | "motionPrompt";
 export type History = Map<string, Partial<Record<Prompt, string>>>;
 interface Actions {
@@ -18,24 +18,39 @@ interface Actions {
   slot: (button: HTMLButtonElement, decision: Extract<Decision, { slot: Slot }>) => void;
 }
 
-function timing(label: string, field: Endpoint, value: number, cut = false) {
+function timing(label: string, field: Edge | "at", value: number, cut = false) {
   const nudge = (delta: number, text: string, title: string) =>
     `<button data-delta="${delta}" title="${title}" aria-label="${label} ${title}">${text}</button>`;
-  const tag = cut
-    ? `<button class="pick-edge" title="Trim ${label} (T switches edges)">${label}</button>`
+  const pick = cut && field !== "at" ? picks[field] : null;
+  const tag = pick
+    ? `<button class="pick-edge" title="Trim ${label} (${pick.key})" aria-label="${label}"><kbd>${pick.key}</kbd>${label}</button>`
     : `<span>${label}</span>`;
+  const audio = pick && "host" in pick;
+  const step = audio ? 5 : FRAME_RATE;
+  const text = audio ? "5" : "1s";
+  const amount = audio ? "Five frames" : "One second";
   return `<div class="timing" data-field="${field}">${tag}
-    ${nudge(-FRAME_RATE, "−1s", "One second earlier")}${nudge(-1, icon("left"), "One frame earlier")}
-    <button class="tc" title="Seek to this source time">${timecode(value)}</button>
-    ${nudge(1, icon("right"), "One frame later")}${nudge(FRAME_RATE, "+1s", "One second later")}
+    ${nudge(-step, `−${text}`, `${amount} earlier`)}${nudge(-1, icon("left"), "One frame earlier")}
+    <button class="tc" title="${audio ? `Seek to ${label}` : "Seek to this source time"}">${audio ? signedFrames(value) : timecode(value)}</button>
+    ${nudge(1, icon("right"), "One frame later")}${nudge(step, `+${text}`, `${amount} later`)}
     <button class="here" title="Set to playhead" aria-label="Set ${label} to playhead">${icon("pin")}</button></div>`;
 }
-function cutTimings(cut: Extract<Decision, { kind: "cut" }>) {
+function cutTimings(cut: ReturnType<typeof heardTiming>) {
+  const audio = HOSTS.map(
+    (host) => `<div class="audio-pair ${host}">
+    ${timing(`${hostName[host]} audio · In`, `${host}-in`, cut.audio[host].in, true)}
+    ${timing(`${hostName[host]} audio · Out`, `${host}-out`, cut.audio[host].out, true)}
+  </div>`,
+  );
   return `<div class="trim-controls">
     ${timing("In", "start", cut.range.start, true)}
     <div class="edge-words"><span data-words="before" title="Kept before"></span><del data-words="first" title="First removed"></del></div>
     ${timing("Out", "end", cut.range.end, true)}
     <div class="edge-words"><del data-words="last" title="Last removed"></del><span data-words="after" title="Kept after"></span></div>
+    <div class="row audio-heading"><small>Frames from the cut</small>
+      <button data-act="reset-audio" title="Put both hosts’ audio back at the cut’s In and Out">Put audio back at the cut</button>
+    </div>
+    ${audio.join("")}
     <small><kbd>T</kbd> Switch edge <kbd>Alt + ← →</kbd> Trim <kbd>E</kbd> Set here</small>
   </div>`;
 }
@@ -140,7 +155,7 @@ export function inspector(state: State, d: Decision, extras = "") {
     d.kind === "segment"
       ? timing("At", "at", d.at)
       : d.kind === "cut"
-        ? cutTimings(d)
+        ? cutTimings(heardTiming(state, d))
         : "range" in d
           ? timing("In", "start", d.range.start) + timing("Out", "end", d.range.end)
           : "";
@@ -240,11 +255,15 @@ export function bindInspector(
       return;
     }
     const field = button.closest<HTMLElement>(".timing")?.dataset.field;
-    if (field !== "at" && field !== "start" && field !== "end") return;
-    if (d.kind === "cut" && field !== "at") return actions.trim(field, button);
-    return move(d, field, button);
+    if (field !== undefined) return move(d, field, button);
   };
-  async function move(d: Decision, field: Endpoint, button: HTMLButtonElement) {
+  async function move(d: Decision, field: string, button: HTMLButtonElement) {
+    if (d.kind === "cut") {
+      if (!isEdge(field)) throw Error(`Unexpected cut edge: ${field}`);
+      return actions.trim(field, button);
+    }
+    if (field !== "at" && field !== "start" && field !== "end")
+      throw Error(`Unexpected decision endpoint: ${field}`);
     const current =
       d.kind === "segment" ? d.at : "range" in d && field !== "at" ? d.range[field] : null;
     if (current === null) throw Error("Missing decision endpoint");

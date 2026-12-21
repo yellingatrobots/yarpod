@@ -1,0 +1,140 @@
+import { assert } from "../core/assert.ts";
+import { contains, lengthOf, type Range } from "../core/time.ts";
+import type { CutAudio, CutDecision, HostId } from "../core/types.ts";
+import type { State } from "./timeline.ts";
+
+interface Limit {
+  min: number;
+  max: number;
+}
+
+/** A touching cut's inside edge has no sound of its own. */
+type Limits = Record<keyof CutAudio, Limit | null>;
+
+function neighbors(state: State, cut: CutDecision, section: Range) {
+  const cuts = state.decisions
+    .filter((d) => d.kind === "cut")
+    .filter((d) => d.id !== cut.id && contains(section, d.range.start))
+    .toSorted((a, b) => a.range.start - b.range.start);
+  let first = cut,
+    last = cut;
+  for (const other of cuts.toReversed()) if (other.range.end === first.range.start) first = other;
+  for (const other of cuts) if (other.range.start === last.range.end) last = other;
+  return {
+    first,
+    last,
+    previous: cuts.findLast((d) => d.range.end < first.range.start),
+    next: cuts.find((d) => d.range.start > last.range.end),
+  };
+}
+
+/** A move can change the picture before the server has rendered its stretches. */
+function stretches(state: State, cut: CutDecision) {
+  const section = state.decisions.find(
+    (d) => (d.kind === "show" || d.kind === "coldOpen") && contains(d.range, cut.range.start),
+  );
+  if (!section || !("range" in section)) return;
+  const { first, last, previous, next } = neighbors(state, cut, section.range);
+  const start = first.range.start,
+    end = last.range.end;
+  const bumpers = state.decisions.flatMap((d) =>
+    d.kind === "segment" && d.slot.video ? [d.at] : [],
+  );
+  const stops = [...bumpers, ...state.episode.parts.map((part) => part.offset)];
+  let left = previous?.range.end ?? section.range.start;
+  let right = next?.range.start ?? section.range.end;
+  for (const at of stops) {
+    if (at < start) left = Math.max(left, at);
+    if (at > end) right = Math.min(right, at);
+  }
+  return {
+    first,
+    last,
+    before: start - left,
+    after: right - end,
+    previous: previous?.range.end === left ? previous : undefined,
+    next: next?.range.start === right ? next : undefined,
+    bumper: section.kind === "show" && bumpers.includes(end),
+  };
+}
+
+/** A microphone block in the adjacent stretch gives its exact remaining reach.
+ * Audio that crosses the join comes from inside the cut, not from either stretch. */
+function reach(state: State, host: HostId, span: NonNullable<ReturnType<typeof stretches>>) {
+  const start = span.first.range.start,
+    end = span.last.range.end;
+  let left: number | undefined, right: number | undefined;
+  for (const { source, out } of state.timeline.sounds) {
+    if (source.kind !== "host" || source.host !== host) continue;
+    const part = state.episode.parts.find((p) => p.id === source.part);
+    assert(part, "host audio belongs to a part");
+    const from = part.offset + source.start;
+    const to = from + lengthOf(out);
+    if (start - span.before <= from && to <= start) left = start - from;
+    if (end <= from && to <= end + span.after) right = to - end;
+  }
+  return { left, right };
+}
+
+export function audioLimits(state: State, cut: CutDecision) {
+  const span = stretches(state, cut);
+  const saved = state.decisions.find((d) => d.id === cut.id);
+  const onTimeline =
+    saved?.kind === "cut" &&
+    saved.range.start === cut.range.start &&
+    saved.range.end === cut.range.end;
+  function limits(host: HostId): Limits {
+    if (!span) return { in: null, out: null };
+    const { before, after, first, last, previous, next, bumper } = span;
+    // Don't move into another cut's silence. If a picture edit has already
+    // made the offsets meet, keep the share derive gives each existing edge.
+    const late = Math.max(0, previous?.audio[host].out ?? 0);
+    const early = Math.max(0, -(next?.audio[host].in ?? 0));
+    const heard = onTimeline ? reach(state, host, span) : { left: undefined, right: undefined };
+    const left =
+      heard.left ??
+      Math.max(0, before - late, Math.min(-first.audio[host].in, Math.ceil(before / 2)));
+    const right =
+      heard.right ??
+      Math.max(0, after - early, Math.min(last.audio[host].out, Math.floor(after / 2)));
+    const run = last === cut ? right : Math.min(right, Math.max(0, last.audio[host].out));
+    const lead = first === cut ? left : Math.min(left, Math.max(0, -first.audio[host].in));
+    return {
+      in: first === cut ? { min: -left, max: bumper ? 0 : run } : null,
+      out: last === cut ? { min: bumper ? 0 : -lead, max: right } : null,
+    };
+  }
+  return { josh: limits("josh"), ian: limits("ian") };
+}
+
+export function within(value: number, limit: Limit) {
+  const bounded = Math.max(limit.min, Math.min(limit.max, value));
+  return bounded === 0 ? 0 : bounded;
+}
+
+/** Touching cuts play only the outside pair, but each stored pair must stay ordered. */
+export function inRoom(
+  limits: Limits,
+  { audio, unused }: { audio: CutAudio; unused: CutAudio },
+): CutAudio {
+  const stop = limits.in ? within(audio.in, limits.in) : unused.in;
+  const start = limits.out ? within(audio.out, limits.out) : unused.out;
+  return {
+    in: limits.in ? stop : Math.min(stop, start),
+    out: limits.out ? start : Math.max(stop, start),
+  };
+}
+
+/** What the inspector shows and seeks to, not an excess stored before a nearby edit. */
+export function heardTiming(state: State, cut: CutDecision) {
+  const limits = audioLimits(state, cut);
+  function heard(host: HostId) {
+    const bounds = limits[host];
+    const audio = cut.audio[host];
+    return {
+      in: bounds.in ? within(audio.in, bounds.in) : 0,
+      out: bounds.out ? within(audio.out, bounds.out) : 0,
+    };
+  }
+  return { range: cut.range, audio: { josh: heard("josh"), ian: heard("ian") } };
+}

@@ -6,13 +6,14 @@
  * Three steps. `play` walks what plays in output order and gives every
  * stretch of the recording its place on the output clock. `layoutsOf` decides
  * the layout of every source frame. The stretches are then cut into shots
- * where the layout changes.
+ * where the layout changes, and each gives the hosts' sounds: a host's audio
+ * follows his own In and Out at the cuts beside it (docs/design/cut-audio.md).
  *
  * No file is read past its measured length: the sounds of the opening, the
  * closing and the music's ending stop where their files do.
  */
 import { assert } from "./assert.ts";
-import { decisionsProblem } from "./parse.ts";
+import { DecisionError, parseDecisions } from "./parse.ts";
 import {
   CLOSING_FRAMES,
   MUSIC_HEAD_START,
@@ -84,7 +85,8 @@ interface Walk {
   out: Frame;
   /** In output order: stretches still to be cut into shots, and finished shots. */
   readonly pieces: (Stretch | Shot)[];
-  readonly sounds: Sound[];
+  /** In output order: stretches still to give the hosts' sounds, and finished sounds. */
+  readonly sounds: (Stretch | Sound)[];
   readonly markers: Marker[];
 }
 
@@ -168,17 +170,9 @@ function playHosts(walk: Walk, episode: Episode, container: string, source: Rang
     const inPart = intersect(source, { start: part.offset, end: part.offset + part.frames });
     if (inPart === null) continue;
     const out = { start: walk.out, end: walk.out + lengthOf(inPart) };
-    walk.pieces.push({ kind: "stretch", container, part, source: inPart, out });
-    for (const host of HOSTS) {
-      const start = inPart.start - part.offset;
-      walk.sounds.push({
-        out,
-        source: { kind: "host", part: part.id, host, start },
-        gainDb: 0,
-        role: "host",
-        decision: null,
-      });
-    }
+    const stretch: Stretch = { kind: "stretch", container, part, source: inPart, out };
+    walk.pieces.push(stretch);
+    walk.sounds.push(stretch);
     walk.out = out.end;
   }
 }
@@ -411,8 +405,134 @@ function joinsOf(sorted: Sorted): Join[] {
   return joins;
 }
 
+/** The joins by the source frame they start at, and by the one they end at. */
+interface JoinEdges {
+  readonly startingAt: ReadonlyMap<Frame, Join>;
+  readonly endingAt: ReadonlyMap<Frame, Join>;
+}
+
+function joinEdgesOf(sorted: Sorted): JoinEdges {
+  const startingAt = new Map<Frame, Join>();
+  const endingAt = new Map<Frame, Join>();
+  for (const join of joinsOf(sorted)) {
+    startingAt.set(join.first.range.start, join);
+    endingAt.set(join.last.range.end, join);
+  }
+  return { startingAt, endingAt };
+}
+
+/**
+ * The joins a stretch plays between: the one that ends where it starts and the one that
+ * starts where it ends. A join of the other container may touch the stretch on the source
+ * clock; it is not next to it in the show.
+ */
+function joinsBeside(
+  stretch: Stretch,
+  edges: JoinEdges,
+): { readonly earlier: Join | null; readonly later: Join | null } {
+  const own = (join: Join | undefined): Join | null =>
+    join !== undefined && join.container === stretch.container ? join : null;
+  return {
+    earlier: own(edges.endingAt.get(stretch.source.start)),
+    later: own(edges.startingAt.get(stretch.source.end)),
+  };
+}
+
+/** Where the segments' videos play. Segments are the show's, so their videos are too. */
+interface Videos {
+  /** The id of the show decision. */
+  readonly container: string;
+  /** Source clock. */
+  readonly ats: ReadonlySet<Frame>;
+}
+
+/**
+ * Whether a video plays at source frame `at` of what the stretch is played for. The cold
+ * open can end at the source frame the show starts at: a video there is not next to the
+ * cold open in what plays.
+ */
+function videoPlaysAt(videos: Videos, stretch: Stretch, at: Frame): boolean {
+  return stretch.container === videos.container && videos.ats.has(at);
+}
+
 function otherHost(host: HostId): HostId {
   return host === "josh" ? "ian" : "josh";
+}
+
+/** One host's sound of `source`, frames of one part on the source clock, from `outStart`. */
+function hostSound(part: Part, host: HostId, source: Range, outStart: Frame): Sound {
+  assert(source.start < source.end, "a host's sound is not empty");
+  assert(part.offset <= source.start, `the sound starts inside part ${part.id}`);
+  assert(source.end <= part.offset + part.frames, `the sound ends inside part ${part.id}`);
+  return {
+    out: { start: outStart, end: outStart + lengthOf(source) },
+    source: { kind: "host", part: part.id, host, start: source.start - part.offset },
+    gainDb: 0,
+    role: "host",
+    decision: null,
+  };
+}
+
+/**
+ * One host's sound of `source`, a stretch of the source clock that may be empty, from
+ * `outStart`: a sound for each part it touches. Nothing is looked up for an empty one,
+ * which is what a cut's audio at 0 asks for at every join.
+ */
+function hostSoundsOf(episode: Episode, host: HostId, source: Range, outStart: Frame): Sound[] {
+  if (source.start === source.end) return [];
+  const sounds: Sound[] = [];
+  for (const part of episode.parts) {
+    const inPart = intersect(source, { start: part.offset, end: part.offset + part.frames });
+    if (inPart === null) continue;
+    sounds.push(hostSound(part, host, inPart, outStart + (inPart.start - source.start)));
+  }
+  return sounds;
+}
+
+/**
+ * The hosts' sounds over one stretch. A host's own audio of the stretch starts late by the
+ * `out` of the join before it and stops early by the `in` of the join after it; when the
+ * stretch is too short for both they share it as cover legs do. Where he is then silent,
+ * the audio a join removed is heard, in sync with the far side of that join: what he runs
+ * on with after the join before the stretch, what he comes in early with before the join
+ * after it. Neither is longer than his silence there, so his sounds share no output frame,
+ * and neither is heard at a join where a video plays.
+ */
+function hostSounds(episode: Episode, stretch: Stretch, edges: JoinEdges, videos: Videos): Sound[] {
+  const { source, out } = stretch;
+  const { earlier, later } = joinsBeside(stretch, edges);
+  const runsOn =
+    earlier !== null && !videoPlaysAt(videos, stretch, source.start) ? earlier.first : null;
+  const comesIn =
+    later !== null && !videoPlaysAt(videos, stretch, later.last.range.end) ? later.last : null;
+  const sounds: Sound[] = [];
+  for (const host of HOSTS) {
+    const silent = shareGap(lengthOf(source), {
+      after: Math.max(earlier?.last.audio[host].out ?? 0, 0),
+      before: Math.max(-(later?.first.audio[host].in ?? 0), 0),
+    });
+    if (runsOn !== null) {
+      const frames = Math.min(Math.max(runsOn.audio[host].in, 0), silent.after);
+      assert(frames <= lengthOf(runsOn.range), `cut "${runsOn.id}" has what ${host} runs on with`);
+      const { start } = runsOn.range;
+      sounds.push(...hostSoundsOf(episode, host, { start, end: start + frames }, out.start));
+    }
+    // A stretch lies in one part, and his own audio of it with it.
+    const own = { start: source.start + silent.after, end: source.end - silent.before };
+    if (own.start < own.end) {
+      sounds.push(hostSound(stretch.part, host, own, out.start + silent.after));
+    }
+    if (comesIn !== null) {
+      const frames = Math.min(Math.max(-comesIn.audio[host].out, 0), silent.before);
+      assert(
+        frames <= lengthOf(comesIn.range),
+        `cut "${comesIn.id}" has what ${host} comes in with`,
+      );
+      const { end } = comesIn.range;
+      sounds.push(...hostSoundsOf(episode, host, { start: end - frames, end }, out.end - frames));
+    }
+  }
+  return sounds;
 }
 
 /**
@@ -421,26 +541,13 @@ function otherHost(host: HostId): HostId {
  * divide it. The leg after a join shows the other host when its own is the one alone
  * before the join: the same person on both sides would hide nothing.
  */
-function coverSpans(
-  sorted: Sorted,
-  stretches: readonly Stretch[],
-  videoAts: ReadonlySet<Frame>,
-): Span[] {
-  const endingAt = new Map<Frame, Join>();
-  const startingAt = new Map<Frame, Join>();
-  for (const join of joinsOf(sorted)) {
-    startingAt.set(join.first.range.start, join);
-    endingAt.set(join.last.range.end, join);
-  }
-
-  const placed = stretches.map(({ source, container }) => {
-    // A join of the other container may touch the stretch on the source clock; it is not
-    // next to it in the show. A video that plays at the join is what follows it; the leg
-    // after it has no room.
-    const own = (join: Join | undefined): Join | null =>
-      join !== undefined && join.container === container ? join : null;
-    const earlier = videoAts.has(source.start) ? null : own(endingAt.get(source.start));
-    const later = own(startingAt.get(source.end));
+function coverSpans(edges: JoinEdges, stretches: readonly Stretch[], videos: Videos): Span[] {
+  const placed = stretches.map((stretch) => {
+    const { source } = stretch;
+    const beside = joinsBeside(stretch, edges);
+    // A video that plays at the join is what follows it; the leg after it has no room.
+    const earlier = videoPlaysAt(videos, stretch, source.start) ? null : beside.earlier;
+    const later = beside.later;
     const after = earlier?.last.cover?.after ?? null;
     const before = later?.first.cover?.before ?? null;
     const legs = shareGap(lengthOf(source), {
@@ -480,8 +587,9 @@ function coverSpans(
 function layoutsOf(
   episode: Episode,
   sorted: Sorted,
+  edges: JoinEdges,
   stretches: readonly Stretch[],
-  videoAts: ReadonlySet<Frame>,
+  videos: Videos,
 ): Span[] {
   let spans: Span[] = [
     { range: { start: 0, end: episode.frames }, layout: TWO_UP, decision: null },
@@ -508,7 +616,7 @@ function layoutsOf(
     const layout: Layout = { kind: "share", share, preset: "overlay", corner: "bottomRight" };
     spans = paint(spans, { range, layout, decision: null });
   }
-  const covered = overlay(spans, coverSpans(sorted, stretches, videoAts));
+  const covered = overlay(spans, coverSpans(edges, stretches, videos));
   const pictures = sorted.pictures.map((picture) => {
     return { range: picture.range, layout: picture.layout, decision: picture.id };
   });
@@ -596,11 +704,23 @@ function assertTiles(shots: readonly Shot[], frames: Frame): void {
   assert(end === frames, `the shots end at ${end}, the timeline at ${frames}`);
 }
 
-/** The timeline of an episode as decided. Asserts that parseDecisions would accept the decisions. */
+/**
+ * The decisions as parseDecisions reads them, so the two cannot disagree about what is
+ * valid, or about a cut stored without its audio. A set it refuses is a programmer error.
+ */
+function validDecisions(episode: Episode, decisions: readonly Decision[]): Decision[] {
+  try {
+    return parseDecisions(decisions, episode);
+  } catch (error) {
+    const problem = error instanceof DecisionError ? error.message : null;
+    assert(problem === null, `derive needs valid decisions: ${problem}`);
+    throw error;
+  }
+}
+
+/** The timeline of an episode as decided. Asserts that parseDecisions accepts the decisions. */
 export function derive(episode: Episode, decisions: readonly Decision[]): Timeline {
-  const problem = decisionsProblem(episode, decisions);
-  assert(problem === null, `derive needs valid decisions: ${problem}`);
-  const sorted = sort(decisions);
+  const sorted = sort(validDecisions(episode, decisions));
 
   const walk: Walk = { out: 0, pieces: [], sounds: [], markers: [] };
   if (sorted.coldOpen !== null) play(walk, episode, sorted.coldOpen, sorted);
@@ -610,10 +730,14 @@ export function derive(episode: Episode, decisions: readonly Decision[]): Timeli
   const frames = walk.out;
 
   const stretches = walk.pieces.filter((piece) => "kind" in piece);
-  const videoAts = new Set(
-    sorted.segments.filter((segment) => segment.slot.video !== null).map((segment) => segment.at),
-  );
-  const spans = layoutsOf(episode, sorted, stretches, videoAts);
+  const videos: Videos = {
+    container: sorted.show.id,
+    ats: new Set(
+      sorted.segments.filter((segment) => segment.slot.video !== null).map((segment) => segment.at),
+    ),
+  };
+  const edges = joinEdgesOf(sorted);
+  const spans = layoutsOf(episode, sorted, edges, stretches, videos);
   const ranges = spans.map((span) => span.range);
   const shots = walk.pieces.flatMap((piece) =>
     "kind" in piece ? shotsOf(piece, spans, ranges) : [piece],
@@ -621,6 +745,7 @@ export function derive(episode: Episode, decisions: readonly Decision[]): Timeli
   assertTiles(shots, frames);
 
   const sounds = walk.sounds
+    .flatMap((piece) => ("kind" in piece ? hostSounds(episode, piece, edges, videos) : [piece]))
     .map((sound) => ({ ...sound, out: intersect(sound.out, { start: 0, end: frames }) }))
     .flatMap((sound) => (sound.out === null ? [] : [{ ...sound, out: sound.out }]));
   const markers = [...walk.markers, ...pictureMarkers(sorted, stretches)].toSorted(

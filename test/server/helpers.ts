@@ -1,5 +1,6 @@
 // Stand-ins for the modules the server is given, and a server on an ephemeral
 // port to ask through real HTTP.
+import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -82,6 +83,7 @@ export function cut(id: string, start: Frame, end: Frame): Decision {
     range: { start, end },
     cover: null,
     certainty: "certain",
+    audio: defaultCutAudio(),
   };
 }
 

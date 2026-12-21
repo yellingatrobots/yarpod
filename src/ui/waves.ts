@@ -17,7 +17,7 @@ export interface HostBlock extends Pick<Sound, "out" | "decision"> {
   row: number;
 }
 
-function visible(state: State, view: Viewport, blocks: HostBlock[]) {
+export function visible(state: State, view: Viewport, blocks: HostBlock[]) {
   const window = { start: Math.floor(view.left), end: Math.ceil(view.left + view.span) };
   return blocks.flatMap((block) => {
     const out = intersect(window, block.out);
@@ -30,6 +30,33 @@ function visible(state: State, view: Viewport, blocks: HostBlock[]) {
 }
 
 const tileAt = (frame: number) => frame - (frame % tileFrames);
+
+/** Half the height of each bar. A quiet microphone still has a baseline;
+ * where there is no sound the canvas stays empty. */
+export function waveHeights(
+  parts: ReturnType<typeof visible>,
+  { view, width, height }: { view: Viewport; width: number; height: number },
+  { host, peaks, tiles }: { host: HostId; peaks: Peaks; tiles: ReadonlyMap<number, Fine> },
+) {
+  const bars = new Float32Array(width);
+  for (const { out, source } of parts) {
+    for (let frame = out.start; frame < out.end; frame++) {
+      const at = source + frame - out.start;
+      const tile = tiles.get(tileAt(at));
+      const count = tile?.peaksPerFrame ?? 1;
+      for (let i = 0; i < count; i++) {
+        const value = tile
+          ? tile.hosts[host][(at % tileFrames) * count + i]!
+          : (peaks.hosts[host][Math.floor(at / peaks.framesPerPeak)] ?? 0);
+        const half = Math.max(1, Math.round((value * height) / 2));
+        const first = Math.max(0, Math.floor(position(view, frame + i / count) * width));
+        const end = Math.min(width, Math.ceil(position(view, frame + (i + 1) / count) * width));
+        for (let x = first; x < end; x++) bars[x] = Math.max(bars[x]!, half);
+      }
+    }
+  }
+  return bars;
+}
 
 export function waves(peaks: Peaks, notify: (message: string) => void) {
   const tiles = new Map<number, Fine>();
@@ -84,30 +111,10 @@ export function waves(peaks: Peaks, notify: (message: string) => void) {
         if (!context) throw Error("No canvas context for waveforms");
         const { width, height } = canvas;
         context.clearRect(0, 0, width, height);
-        const levels = new Float32Array(width);
-        for (const { out, source } of parts) {
-          for (let frame = out.start; frame < out.end; frame++) {
-            const at = source + frame - out.start;
-            const tile = tiles.get(tileAt(at));
-            const count = tile?.peaksPerFrame ?? 1;
-            for (let i = 0; i < count; i++) {
-              const value = tile
-                ? tile.hosts[host][(at % tileFrames) * count + i]!
-                : (peaks.hosts[host][Math.floor(at / peaks.framesPerPeak)] ?? 0);
-              const first = Math.max(0, Math.floor(position(view, frame + i / count) * width));
-              const end = Math.min(
-                width,
-                Math.ceil(position(view, frame + (i + 1) / count) * width),
-              );
-              for (let x = first; x < end; x++) levels[x] = Math.max(levels[x]!, value);
-            }
-          }
-        }
+        const bars = waveHeights(parts, { view, width, height }, { host, peaks, tiles });
         context.fillStyle = getComputedStyle(document.body).getPropertyValue(`--${host}`);
-        const middle = height / 2;
-        levels.forEach((v, x) => {
-          const half = Math.max(1, Math.round(v * middle));
-          context.fillRect(x, middle - half, 1, half * 2);
+        bars.forEach((half, x) => {
+          if (half) context.fillRect(x, height / 2 - half, 1, half * 2);
         });
       }
     };

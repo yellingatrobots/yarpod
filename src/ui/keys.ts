@@ -7,7 +7,25 @@ export const trimSteps: Readonly<Record<string, number>> = {
   "trim-forward-five": 5,
 };
 
+export const picks = {
+  start: { key: "1", other: "end" },
+  end: { key: "2", other: "start" },
+  "josh-in": { key: "3", other: "josh-out", host: "josh", side: "in" },
+  "josh-out": { key: "4", other: "josh-in", host: "josh", side: "out" },
+  "ian-in": { key: "5", other: "ian-out", host: "ian", side: "in" },
+  "ian-out": { key: "6", other: "ian-in", host: "ian", side: "out" },
+} as const;
+export type Edge = keyof typeof picks;
+export function isEdge(action: string): action is Edge {
+  return Object.hasOwn(picks, action);
+}
+export function pickEdge(current: Edge, action: string): Edge | undefined {
+  if (action === "edge") return picks[current].other;
+  return isEdge(action) ? action : undefined;
+}
+
 export function trimTarget(action: string, decision: Decision, busy: boolean) {
+  if (isEdge(action) || action === "reset-audio") return busy ? "busy" : "cut";
   if (action !== "edge" && action !== "extend" && !Object.hasOwn(trimSteps, action)) return null;
   if (busy) return "busy";
   return "slot" in decision ? "voice" : "cut";
@@ -18,6 +36,12 @@ export function trimTarget(action: string, decision: Decision, busy: boolean) {
  * their own meaning. Keys are named as `KeyboardEvent.key` in lower case.
  */
 export const KEYS: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(
+    Object.entries(picks).flatMap(([field, pick]) => [
+      [pick.key, field],
+      [`alt+${pick.key}`, field],
+    ]),
+  ),
   "=": "zoom-in",
   "-": "zoom-out",
   "\\": "fit",
@@ -92,9 +116,9 @@ export function holding() {
   };
 }
 
-/** Alt with ← or → is the browser's Back and Forward. The editor always keeps it. */
+/** Alt+arrow navigates history and Alt+digit can switch tabs, even inside a control. */
 export function leavesPage(key: string, modifiers: Modifiers): boolean {
-  return !!modifiers.altKey && (key === "arrowleft" || key === "arrowright");
+  return !!modifiers.altKey && /^(arrowleft|arrowright|\d)$/.test(key);
 }
 
 /** Where the keyboard is: in text being typed, in another form control, or on the page. */
@@ -120,8 +144,7 @@ export function focusOf(tag: string, type: string, editable: boolean): Focus {
 
 /**
  * The action of a key for where the keyboard is. A control or a text box
- * keeps its own keys, but Alt with an arrow means nothing to a control, so
- * there it still trims.
+ * keeps its own keys, but Alt with an arrow or digit still trims in a control.
  */
 export function focusedAction(key: string, modifiers: Modifiers, focus: Focus): string | null {
   if (focus === "text") return null;

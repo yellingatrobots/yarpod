@@ -1,6 +1,7 @@
 // Goal: a lesson is drafted from the corrections, the notes and the standing instructions, is
 // refused when it is about one episode, and reaches the instruction file only on --accept.
 // Method: a Claude executable stand-in on PATH; scratch folders for the state and the file.
+import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { appendFile, mkdir, mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -226,6 +227,7 @@ it("uses the last application event even when a newer unapplied proposal has ide
       range: { start: 960, end: 1200 },
       reason: "Pause",
       certainty: "certain",
+      audio: defaultCutAudio(),
       cover: null,
     },
   ];

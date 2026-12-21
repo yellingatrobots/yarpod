@@ -1,4 +1,5 @@
 // Exercise the browser's timing, comparison and job logic without model calls or media writes.
+import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { fc, test } from "@fast-check/vitest";
 import { expect, it } from "vitest";
 import { emptySlot } from "../../src/core/index.ts";
@@ -24,6 +25,7 @@ function cut(start: number, end: number): CutDecision {
     range: range(start, end),
     cover: null,
     certainty: "certain",
+    audio: defaultCutAudio(),
   };
 }
 

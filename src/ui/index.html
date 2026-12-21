@@ -261,10 +261,12 @@
         ><button data-act="close" data-icon="close" aria-label="Close"></button>
       </div>
       <p>
-        The clock and waveforms follow the monitor. Marks and In / Out refer to the recording.
-        Position is how far into the slot the voice-over starts. All timings use 24 frames per
-        second. Use Tracks to show or hide picture and sound without changing playback. Click a
-        block to seek and inspect its decision.
+        The clock and waveforms follow the monitor. Marks and the cut’s In / Out refer to the
+        recording. For each host, audio stops at In and starts again at Out. The numbers are frames
+        from the cut: negative is earlier, positive is later. To run on, move Out later first. To
+        come in early, move In earlier first. Position is how far into the slot the voice-over
+        starts. All timings use 24 frames per second. Use Tracks to show or hide picture and sound
+        without changing playback. Click a block to seek and inspect its decision.
       </p>
       <dl>
         <dt>Space</dt>
@@ -287,8 +289,14 @@
         <dd>Previous / next decision</dd>
         <dt>U C A Shift+K</dt>
         <dd>Uncut / cut only / around the join (A or Shift+K)</dd>
+        <dt>1 2 Alt+1 Alt+2</dt>
+        <dd>Pick the cut’s In / Out</dd>
+        <dt>3 4 Alt+3 Alt+4</dt>
+        <dd>Pick Josh audio · In / Out</dd>
+        <dt>5 6 Alt+5 Alt+6</dt>
+        <dd>Pick Ian audio · In / Out. For a later start, press 6 then Alt+→.</dd>
         <dt>T</dt>
-        <dd>Pick In / Out on a cut, or In / Out / Position on a voice-over</dd>
+        <dd>Switch In / Out for the cut or picked host, or In / Out / Position on a voice-over</dd>
         <dt>Alt+← Alt+→</dt>
         <dd>Move In, Out or the position one frame earlier / later; release to save and replay</dd>
         <dt>Alt+Shift+← Alt+Shift+→</dt>

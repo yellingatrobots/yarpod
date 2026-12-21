@@ -9,10 +9,12 @@ import { join } from "node:path";
 import { fc, test } from "@fast-check/vitest";
 import { afterEach, describe, expect, it } from "vitest";
 import { DecisionError, parseDecisions } from "../../src/core/index.ts";
-import type { Bleep, Episode } from "../../src/core/types.ts";
+import { HOSTS } from "../../src/core/types.ts";
+import type { Bleep, CutDecision, Episode } from "../../src/core/types.ts";
 import { episodeViewOf } from "../../src/server/api.ts";
-import { fitSaved, trimToEpisode } from "../../src/server/fit.ts";
+import { fitSaved, trimLine, trimToEpisode } from "../../src/server/fit.ts";
 import { openStore } from "../../src/server/store.ts";
+import { fitCutAudio } from "../core/scenario.ts";
 import {
   EPISODE_FRAMES,
   cut,
@@ -149,6 +151,149 @@ describe("decisions that no longer fit the recording", () => {
     const unchanged = await openStore({ dir: pointDir, now, secret });
     expect(await fitSaved({ ...options, store: unchanged })).toBe(unchanged);
   });
+
+  it("pulls a shortened cut's audio inside it, so the episode opens, and says so", async () => {
+    const END = EPISODE_FRAMES;
+    const lines: string[] = [];
+    const options = {
+      episode,
+      parseDecisions,
+      DecisionError,
+      log: (line: string) => lines.push(line),
+    };
+    const withAudio = (start: number, end: number, audio: CutDecision["audio"]) => {
+      return { ...cut("tail", start, end), audio };
+    };
+    // Ten frames, and each host's audio as far from the cut as ten frames allow.
+    const audio = { josh: { in: -10, out: -10 }, ian: { in: 10, out: 12 } };
+    const dir = await saved([show(0, END + 1), withAudio(END - 9, END + 1, audio)]);
+    const opened = await openStore({ dir, now: () => new Date(0), secret: async () => null });
+    const store = await fitSaved({ ...options, store: opened });
+    // Only what the cut's length bounds is pulled: an Out before the cut, an In after it.
+    const pulled = { josh: { in: -10, out: -9 }, ian: { in: 9, out: 12 } };
+    expect(store.saved).toEqual({
+      revision: 4,
+      decisions: [show(0, END), withAudio(END - 9, END, pulled)],
+    });
+    expect(lines[1]).toBe(
+      `yarpod: cut "tail" (frames 991..1001) reached 1 frame(s) past the end of the episode at 1000: trimmed to 991..1000, its audio pulled inside it: josh out -10 to -9, ian in 10 to 9`,
+    );
+    expect((await eventsOf(dir))[1].trimmed[1].audio).toEqual([
+      { host: "josh", edge: "out", from: -10, to: -9 },
+      { host: "ian", edge: "in", from: 10, to: 9 },
+    ]);
+  });
+
+  it("leaves audio that was wrong before the cut was shortened, and the server stops", async () => {
+    const END = EPISODE_FRAMES;
+    const still = { in: 0, out: 0 };
+    // A cut of ten frames, shortened to nine. Pulled inside nine frames each would read:
+    // { in: -9, out: -9 }, { in: 9, out: 12 } and { in: -12, out: -9 }.
+    const wrong = [
+      {
+        audio: { josh: { in: -9, out: -10 }, ian: still },
+        named: "decisions[1].audio.josh.in is -9, later than its out of -10",
+      },
+      {
+        audio: { josh: still, ian: { in: 11, out: 12 } },
+        named: "decisions[1].audio.ian.in is 11, past the 10 frames of the cut",
+      },
+      {
+        audio: { josh: { in: -12, out: -11 }, ian: still },
+        named: "decisions[1].audio.josh.out is -11, before the 10 frames of the cut",
+      },
+    ];
+    for (const { audio, named } of wrong) {
+      const stored = [show(0, END + 1), { ...cut("tail", END - 9, END + 1), audio }];
+      const dir = await saved(stored);
+      const before = await readFile(join(dir, "decisions.json"), "utf8");
+      const lines: string[] = [];
+      const opened = await openStore({ dir, now: () => new Date(0), secret: async () => null });
+      const store = await fitSaved({
+        episode,
+        parseDecisions,
+        DecisionError,
+        log: (line: string) => lines.push(line),
+        store: opened,
+      });
+      expect(store, JSON.stringify(audio)).toBe(opened);
+      expect(lines).toEqual([]);
+      await expect(
+        startServer({ stateDir: dir, overrides: { parseDecisions, DecisionError } }),
+        JSON.stringify(audio),
+      ).rejects.toThrow(`the decisions saved in ${dir} do not fit the episode: ${named}`);
+      expect(await readFile(join(dir, "decisions.json"), "utf8")).toBe(before);
+      expect(await readdir(dir)).toEqual(["decisions.json"]);
+    }
+  });
+
+  it("leaves audio that still fits, audio that is absent and audio that is not audio as they are", () => {
+    const base = cut("tail", 40, 60);
+    const fits = { josh: { in: -5, out: 5 }, ian: { in: 0, out: 0 } };
+    const { audio: _, ...bare } = base as CutDecision;
+    const odd = [{ ...base, audio: fits }, bare, { ...base, audio: { josh: "loud", ian: null } }];
+    for (const item of odd) {
+      const { decisions, trims } = trimToEpisode([item], 50);
+      expect(decisions).toEqual([{ ...item, range: { start: 40, end: 50 } }]);
+      expect(trims).toEqual([
+        {
+          id: "tail",
+          kind: "cut",
+          from: { start: 40, end: 60 },
+          to: { start: 40, end: 50 },
+          audio: [],
+        },
+      ]);
+      expect(trimLine(trims[0]!, 50)).toMatch(/trimmed to 40\.\.50$/);
+    }
+  });
+
+  const anOffset = fc.integer({ min: -80, max: 80 });
+  test.prop([
+    fc.integer({ min: 0, max: EPISODE_FRAMES - 1 }),
+    fc.integer({ min: 1, max: 60 }),
+    fc.record({ in: anOffset, out: anOffset }),
+    fc.record({ in: anOffset, out: anOffset }),
+  ])(
+    "a cut shortened to the episode is one core's parser accepts, whatever valid audio it had",
+    (start, over, josh, ian) => {
+      const end = EPISODE_FRAMES + over;
+      const audio = { josh: fitCutAudio(josh, end - start), ian: fitCutAudio(ian, end - start) };
+      const stored = [show(0, end), { ...cut("tail", start, end), audio }];
+      const { decisions } = trimToEpisode(stored, EPISODE_FRAMES);
+      const tail = parseDecisions(decisions, episode).find((decision) => decision.kind === "cut")!;
+      const frames = EPISODE_FRAMES - start;
+      expect(tail.audio).toEqual({
+        josh: { in: Math.min(audio.josh.in, frames), out: Math.max(audio.josh.out, -frames) },
+        ian: { in: Math.min(audio.ian.in, frames), out: Math.max(audio.ian.out, -frames) },
+      });
+    },
+  );
+
+  test.prop([
+    fc.integer({ min: 0, max: EPISODE_FRAMES - 1 }),
+    fc.integer({ min: 1, max: 60 }),
+    fc.record({ in: anOffset, out: anOffset }),
+    fc.record({ in: anOffset, out: anOffset }),
+  ])(
+    "audio core refused for the cut as it was stored is left as it was, and is refused still",
+    (start, over, josh, ian) => {
+      const end = EPISODE_FRAMES + over;
+      const was = end - start;
+      const audio = { josh, ian };
+      const wrong = HOSTS.filter(
+        (host) =>
+          audio[host].in > audio[host].out || audio[host].in > was || audio[host].out < -was,
+      );
+      fc.pre(wrong.length > 0);
+      const stored = [show(0, end), { ...cut("tail", start, end), audio }];
+      const { decisions, trims } = trimToEpisode(stored, EPISODE_FRAMES);
+      const tail = (decisions as { audio: CutDecision["audio"] }[])[1]!;
+      for (const host of wrong) expect(tail.audio[host]).toEqual(audio[host]);
+      expect(trims[1]!.audio.filter((pull) => wrong.includes(pull.host))).toEqual([]);
+      expect(() => parseDecisions(decisions, episode)).toThrow(DecisionError);
+    },
+  );
 
   const stored = fc.oneof(
     fc.record({

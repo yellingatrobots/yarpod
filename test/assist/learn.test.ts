@@ -12,7 +12,7 @@ import {
   scoreOf,
   type EpisodeState,
 } from "../../src/assist/learn.ts";
-import { emptyArt } from "../../src/core/defaults.ts";
+import { defaultCutAudio, emptyArt } from "../../src/core/defaults.ts";
 import type {
   ColdOpenDecision,
   CutDecision,
@@ -45,6 +45,7 @@ const cut = (start: number, end: number, id = `cut-${start}`): CutDecision => ({
   range: { start: start * 24, end: end * 24 },
   cover: null,
   certainty: "certain",
+  audio: defaultCutAudio(),
 });
 const segment = (at: number, title: string, id = `segment-${at}`): SegmentDecision => ({
   ...base,

@@ -1,11 +1,13 @@
 // The restored show includes a bumper exactly at Out. Neither the bumper nor
 // the frames after it belong to the cut-only pass.
+import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { fc, test } from "@fast-check/vitest";
 import { expect, it } from "vitest";
 import { range } from "../../src/core/time.ts";
 import type { CutDecision, Shot } from "../../src/core/types.ts";
 import type { State } from "../../src/ui/timeline.ts";
-import { audition } from "../../src/ui/view.ts";
+import { audioFrame, audition } from "../../src/ui/view.ts";
+import { media, segment } from "../core/scenario.ts";
 
 const cut: CutDecision = {
   id: "removed",
@@ -13,6 +15,7 @@ const cut: CutDecision = {
   origin: "user",
   reason: "",
   certainty: "certain",
+  audio: defaultCutAudio(),
   cover: { before: { host: "josh", frames: 110 }, after: { host: "ian", frames: 96 } },
   range: range(1000, 1150),
 };
@@ -66,6 +69,30 @@ test.prop([fc.integer({ min: 1, max: 100 }), fc.integer({ min: 1, max: 150 })])(
     expect(audition(restored, cut, "only", roll)).toEqual(range(100, 250));
   },
 );
+it("measures audio offsets from the displayed edge, not the source frame across the join", () => {
+  expect(audioFrame(show, cut, "in")).toBe(100);
+  expect(audioFrame(show, cut, "out")).toBe(100);
+  const uncut = { ...restored, without: cut.id };
+  expect(audioFrame(uncut, cut, "in")).toBe(100);
+  expect(audioFrame(uncut, cut, "out")).toBe(250);
+  const video = media("/clip.mp4", 50);
+  const bumper: Shot = {
+    out: range(100, 150),
+    decision: "s",
+    source: { kind: "clip", start: 0, media: video },
+  };
+  const withBumper = {
+    ...show,
+    decisions: [cut, segment("s", cut.range.end, { video })],
+    timeline: { ...show.timeline, shots: [bumper] },
+  };
+  expect(audioFrame(withBumper, cut, "out")).toBe(150);
+});
+
+it("selecting a cut outside the show has no join to preview", () => {
+  expect(audition(restored, cut, "around")).toBeNull();
+});
+
 it("defaults to two seconds each side, independent of the cover", () => {
   expect(audition(show, cut)).toEqual(range(52, 148));
   expect(audition(restored, cut, "uncut")).toEqual(range(52, 298));

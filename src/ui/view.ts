@@ -1,5 +1,5 @@
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode } from "../core/time.ts";
-import type { CutDecision, Decision, Layout } from "../core/types.ts";
+import { HOSTS, type CutDecision, type Decision, type Layout } from "../core/types.ts";
 import { outAtOrAfter, type State } from "./timeline.ts";
 
 export function el<T extends HTMLElement = HTMLElement>(selector: string) {
@@ -113,7 +113,10 @@ export function description(d: Decision) {
     const order = d.cover
       ? `${hostName[d.cover.before.host]} → ${hostName[d.cover.after.host]}`
       : "No cover";
-    return `${order} · −${frameToSeconds(lengthOf(d.range)).toFixed(1)}s`;
+    const audio = HOSTS.filter((host) => d.audio[host].in || d.audio[host].out)
+      .map((host) => ` · ${hostName[host]} audio`)
+      .join("");
+    return `${order} · −${frameToSeconds(lengthOf(d.range)).toFixed(1)}s${audio}`;
   }
   if ("slot" in d) {
     if (d.slot.voiceOver) return d.slot.video ? "Video + voice-over" : "Voice-over ready";
@@ -138,6 +141,28 @@ export const modeNames = { uncut: "Uncut", only: "Cut only", around: "Around joi
 export type Mode = keyof typeof modeNames;
 export const defaultRoll = { before: 2 * FRAME_RATE, after: 2 * FRAME_RATE };
 
+export function signedFrames(frames: number) {
+  return frames < 0 ? `−${-frames}` : frames > 0 ? `+${frames}` : "0";
+}
+
+/** A bumper at Out delays the returning conversation, including its silence. */
+export function resumeAt(state: State, join: number) {
+  const clip = state.timeline.shots.find((s) => s.out.start === join && s.source.kind === "clip");
+  if (!clip || !state.decisions.some((d) => d.kind === "segment" && d.id === clip.decision))
+    return join;
+  return clip.out.end;
+}
+
+/** The playhead can cross the join without crossing the removed source frames. */
+export function audioFrame(
+  state: State & { without?: string },
+  cut: CutDecision,
+  side: "in" | "out",
+) {
+  const edges = cutEdges(state, cut, state.without === cut.id ? "uncut" : "around");
+  return side === "in" ? edges.start : resumeAt(state, edges.end);
+}
+
 export function cutEdges(state: State, cut: CutDecision, mode: Mode) {
   if (mode === "around") {
     const join = marker(state, cut);
@@ -149,15 +174,18 @@ export function cutEdges(state: State, cut: CutDecision, mode: Mode) {
   return { start, end: start + lengthOf(cut.range) };
 }
 
+function cutAudition(state: State, cut: CutDecision, mode: Mode, roll: typeof defaultRoll) {
+  if (mode === "around" && marker(state, cut) === undefined) return null;
+  const edges = cutEdges(state, cut, mode);
+  if (mode === "only") return edges;
+  return {
+    start: Math.max(0, edges.start - roll.before),
+    end: Math.min(state.timeline.frames, edges.end + roll.after),
+  };
+}
+
 export function audition(state: State, d: Decision, mode: Mode = "around", roll = defaultRoll) {
-  if (d.kind === "cut") {
-    const edges = cutEdges(state, d, mode);
-    if (mode === "only") return edges;
-    return {
-      start: Math.max(0, edges.start - roll.before),
-      end: Math.min(state.timeline.frames, edges.end + roll.after),
-    };
-  }
+  if (d.kind === "cut") return cutAudition(state, d, mode, roll);
   const out = marker(state, d);
   if (out === undefined) return null;
   if ("slot" in d && d.slot.voiceOver) {

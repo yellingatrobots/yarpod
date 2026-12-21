@@ -7,6 +7,10 @@
  * a turn of its own and the holder's turn carries on around it. Otherwise the
  * holder has stopped: his turn ends and the other's begins. A turn never
  * crosses from one part into the next.
+ *
+ * A take can run on after its part ends, and its words with it. Such a word is
+ * held inside the part, so that every word has a place; a caller that wants
+ * only words placed where they were said asks for them to be left out.
  */
 import { FRAME_RATE, type Range } from "../core/time.ts";
 import {
@@ -28,15 +32,25 @@ interface Spoken {
   readonly word: TurnWord;
 }
 
+/**
+ * What becomes of a word the recognizer timed past the end of its part: it starts in the
+ * last frames of the part and ends after them, or all of it is after them. Held, it is
+ * given the frames up to the part's end, or just the last one; it is then not where it
+ * was said.
+ */
+type PastPart = "held" | "left-out";
+
 /** One host's words of one part on the source clock, each at least a frame long, inside the part. */
-function spokenOf(part: Part, host: HostId): Spoken[] {
+function spokenOf(part: Part, host: HostId, pastPart: PastPart): Spoken[] {
   if (part.frames === 0) return [];
   const spoken: Spoken[] = [];
   let startMin = 0;
   for (const word of part.takes[host].words) {
-    const lastFrame = part.frames - 1;
-    const start = Math.min(lastFrame, Math.max(startMin, Math.round(word.start * FRAME_RATE)));
-    const end = Math.min(part.frames, Math.max(start + 1, Math.round(word.end * FRAME_RATE)));
+    const said = Math.max(startMin, Math.round(word.start * FRAME_RATE));
+    const saidEnd = Math.max(said + 1, Math.round(word.end * FRAME_RATE));
+    if (saidEnd > part.frames && pastPart === "left-out") continue;
+    const start = Math.min(part.frames - 1, said);
+    const end = Math.min(part.frames, saidEnd);
     startMin = start;
     const range: Range = { start: part.offset + start, end: part.offset + end };
     spoken.push({ host, word: { text: word.text, range } });
@@ -49,8 +63,8 @@ function turnOf(host: HostId, words: readonly TurnWord[]): Turn {
   return { host, range: { start: words[0]!.range.start, end }, words };
 }
 
-function turnsOfPart(part: Part): Turn[] {
-  const spoken = HOSTS.flatMap((host) => spokenOf(part, host)).toSorted(
+function turnsOfPart(part: Part, pastPart: PastPart): Turn[] {
+  const spoken = HOSTS.flatMap((host) => spokenOf(part, host, pastPart)).toSorted(
     (a, b) => a.word.range.start - b.word.range.start,
   );
   const turns: Turn[] = [];
@@ -94,7 +108,12 @@ function turnsOfPart(part: Part): Turn[] {
   return turns;
 }
 
-/** The two transcripts as speaker turns on the source clock, in the order they start. */
-export function turnsOf(episode: Episode): Turn[] {
-  return episode.parts.flatMap(turnsOfPart);
+/**
+ * The two transcripts as speaker turns on the source clock, in the order they start.
+ * `pastPart` says what becomes of a word timed past the end of its part: held, unless
+ * the caller asks for it to be left out.
+ */
+export function turnsOf(episode: Episode, options: { readonly pastPart?: PastPart } = {}): Turn[] {
+  const pastPart = options.pastPart ?? "held";
+  return episode.parts.flatMap((part) => turnsOfPart(part, pastPart));
 }

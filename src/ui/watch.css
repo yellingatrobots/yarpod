@@ -532,6 +532,7 @@ footer .soft svg {
 #timeline {
   --ruler-height: 66px;
   --host-height: 30px;
+  --audio-label-height: 14px;
   gap: 10px;
   min-width: 0;
   border-block: 1px solid var(--line);
@@ -696,6 +697,49 @@ footer .soft svg {
   width: 100%;
   height: 100%;
 }
+/* Keep a strip above the waveform for the labels, including coincident In and Out. */
+#timeline:has(.track-josh .audio-edge:not(:empty)) .track-josh,
+#timeline:has(.track-ian .audio-edge:not(:empty)) .track-ian {
+  height: calc(var(--host-height) + var(--audio-label-height));
+}
+.track:has(.audio-edge:not(:empty)) > canvas {
+  height: var(--host-height);
+  align-self: flex-end;
+}
+.audio-edge {
+  position: absolute;
+  top: 0;
+  height: var(--audio-label-height);
+  border-inline-start: 2px solid currentColor;
+  padding-inline: 5px 2px;
+  font: 650 11px / var(--audio-label-height) var(--mono);
+}
+.audio-edge:not(:empty)::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  height: var(--host-height);
+  width: 2px;
+  background: currentColor;
+}
+.audio-edge.out::after {
+  left: -2px;
+}
+.audio-edge.in::after {
+  right: -2px;
+}
+.audio-edge.in {
+  transform: translateX(-100%);
+  border-inline: 0 solid currentColor;
+  border-inline-end-width: 2px;
+  padding-inline: 2px 5px;
+}
+.audio-edge:empty {
+  height: 70%;
+  top: 15%;
+  border-block: 2px solid currentColor;
+  padding: 0 2px;
+}
 #ticks {
   position: absolute;
   inset: auto 0 0;
@@ -846,6 +890,12 @@ aside {
   display: block;
   margin-top: 3px;
 }
+.cut .item small,
+.card.cut small {
+  white-space: normal;
+  text-wrap: balance;
+  line-height: 1.4;
+}
 .item > svg {
   margin-left: auto;
   color: var(--muted);
@@ -959,6 +1009,44 @@ aside {
 .timing .pick-edge {
   min-width: 35px;
   color: var(--muted);
+}
+.trim-controls .pick-edge {
+  justify-content: flex-start;
+  min-width: 62px;
+  gap: 5px;
+  padding: 4px;
+}
+.trim-controls .pick-edge kbd {
+  color: inherit;
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+.audio-heading {
+  border-top: 1px solid var(--line);
+  padding-block: 4px;
+}
+.audio-heading button {
+  font-size: 13px;
+  padding: 4px 6px;
+}
+.audio-pair {
+  display: grid;
+  gap: 3px;
+  margin-bottom: 8px;
+}
+.audio-pair .timing {
+  display: grid;
+  grid-template-columns: minmax(114px, 1fr) 9% 8% minmax(42px, auto) 8% 9% 8%;
+}
+.audio-pair button {
+  padding: 5px 2px;
+}
+.audio-pair .pick-edge {
+  font-family: "Adwaita Sans", "Liberation Sans", sans-serif;
+  color: inherit;
+}
+.audio-pair .tc {
+  color: var(--ink);
+  font-size: 13px;
 }
 .timing .pick-edge[aria-pressed="true"] {
   color: var(--on);

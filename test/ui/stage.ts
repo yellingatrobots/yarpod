@@ -2,6 +2,7 @@
 // that goes where it is told, a Media Source that accepts every chunk, and a
 // server that answers chunk and without-cut requests. Playback is advanced by
 // hand: set the playhead, then tick.
+import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { vi } from "vitest";
 import { frameToSeconds, range, type Frame } from "../../src/core/time.ts";
 import type { CutDecision, Decision, Shot } from "../../src/core/types.ts";
@@ -15,6 +16,7 @@ export const cut: CutDecision = {
   origin: "user",
   reason: "",
   certainty: "certain",
+  audio: defaultCutAudio(),
   cover: { before: { host: "josh", frames: 110 }, after: { host: "ian", frames: 96 } },
   range: range(1000, 1150),
 };

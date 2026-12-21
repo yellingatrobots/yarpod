@@ -161,7 +161,7 @@ bumpers inserted, closing.
   file from frame 7 for `musicHeadFrames`, then its ending (128 frames from
   frame 5322), starting with the picture, so it runs on under the hosts.
   The voice-over starts 8 frames in unless the owner slid it, and plays from its In to its Out (`docs/design/bumper-audio.md`). Both play at their own level: the music file as it is was measured 10 dB under the voice.
-- **Cut** [04]: the range is removed from picture and sound. With a cover,
+- **Cut** [04]: the range is removed from picture and sound. Each host's sound can stop and start at frames of its own, in sync on both sides (`docs/design/cut-audio.md`). With a cover,
   the last frames before it show one host alone and the first frames after
   it the other. A cover leg never crosses another cut, a bumper or the edge
   of the show; it is shortened to fit. The frames between two cuts that are close are shared between their legs, never shown twice. Cuts that touch are one join: the first one's host before it, the last one's after it, and never the same host on both sides.

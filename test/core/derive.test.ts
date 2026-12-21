@@ -5,6 +5,7 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect, it } from "vitest";
 import { outToSource, sourceToOut } from "../../src/core/clock.ts";
+import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { derive } from "../../src/core/derive.ts";
 import { parseDecisions } from "../../src/core/parse.ts";
 import { contains, lengthOf, overlaps } from "../../src/core/time.ts";
@@ -278,33 +279,41 @@ describe("derive, for any episode and valid decisions", () => {
     );
   });
 
-  test.prop([aScenario])("each host is heard once, in sync, exactly where shown", (given) => {
-    const timeline = derive(given.episode, given.decisions);
-    for (const shot of timeline.shots) {
-      for (const host of HOSTS) {
-        const under = timeline.sounds.filter(
-          (sound) =>
-            sound.source.kind === "host" &&
-            sound.source.host === host &&
-            overlaps(sound.out, shot.out),
-        );
-        if (shot.source.kind !== "hosts") {
-          expect(under).toEqual([]);
-          continue;
+  // Where a cut's audio is not 0 a host may be silent under the picture, or heard twice
+  // under one shot: test/core/derive.audio.test.ts has what holds then.
+  test.prop([aScenario])(
+    "with every cut's audio at 0, each host is heard once, in sync, exactly where shown",
+    (given) => {
+      const zeroed = given.decisions.map((decision) =>
+        decision.kind === "cut" ? { ...decision, audio: defaultCutAudio() } : decision,
+      );
+      const timeline = derive(given.episode, zeroed);
+      for (const shot of timeline.shots) {
+        for (const host of HOSTS) {
+          const under = timeline.sounds.filter(
+            (sound) =>
+              sound.source.kind === "host" &&
+              sound.source.host === host &&
+              overlaps(sound.out, shot.out),
+          );
+          if (shot.source.kind !== "hosts") {
+            expect(under).toEqual([]);
+            continue;
+          }
+          expect(under).toHaveLength(1);
+          const sound = under[0]!;
+          expect(inside(shot.out, sound.out)).toBe(true);
+          expect(sound.gainDb).toBe(0);
+          expect(sound.source).toEqual({
+            kind: "host",
+            host,
+            part: shot.source.part,
+            start: shot.source.start - (shot.out.start - sound.out.start),
+          });
         }
-        expect(under).toHaveLength(1);
-        const sound = under[0]!;
-        expect(inside(shot.out, sound.out)).toBe(true);
-        expect(sound.gainDb).toBe(0);
-        expect(sound.source).toEqual({
-          kind: "host",
-          host,
-          part: shot.source.part,
-          start: shot.source.start - (shot.out.start - sound.out.start),
-        });
       }
-    }
-  });
+    },
+  );
 
   test.prop([aScenario])("the show without its cuts plays once, in order", (given) => {
     const { episode, decisions } = given;

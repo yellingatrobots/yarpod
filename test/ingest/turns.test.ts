@@ -99,6 +99,29 @@ describe("turnsOf", () => {
     }
   });
 
+  test.prop([episode])(
+    "leaving out the words timed past their part takes just those, and moves no other",
+    (ep) => {
+      const held = turnsOf(ep);
+      const whole = turnsOf(ep, { pastPart: "left-out" });
+      for (const host of ["josh", "ian"] as const) {
+        const told = held.filter((turn) => turn.host === host).flatMap((turn) => turn.words);
+        const inside = ep.parts.flatMap((p) =>
+          p.frames === 0
+            ? []
+            : p.takes[host].words.map(
+                ({ start, end }) =>
+                  Math.round(start * 24) < p.frames && Math.round(end * 24) <= p.frames,
+              ),
+        );
+        expect(inside).toHaveLength(told.length);
+        expect(whole.filter((turn) => turn.host === host).flatMap((turn) => turn.words)).toEqual(
+          told.filter((_, index) => inside[index]),
+        );
+      }
+    },
+  );
+
   const word = (text: string, start: number, end: number): Word => ({
     text,
     start,
@@ -152,6 +175,29 @@ describe("turnsOf", () => {
       { start: 124, end: 148 },
       // Spoken after the part's shortest take ended: held to its last frame.
       { start: 199, end: 200 },
+    ]);
+  });
+
+  it("leaves out, when asked, a word that ends or is said past the end of its part", () => {
+    const ep = episodeOf([
+      {
+        frames: 100,
+        josh: [word("ends", 4, 100 / 24), word("over", 4.1, 101 / 24)],
+        ian: [word("after", 50, 51)],
+      },
+      { frames: 100, josh: [], ian: [word("next", 0, 1)] },
+    ]);
+    const texts = (turns: ReturnType<typeof turnsOf>) =>
+      turns.map((turn) => [turn.host, turn.words.map((w) => w.text).join(" ")]);
+    expect(texts(turnsOf(ep, { pastPart: "left-out" }))).toEqual([
+      ["josh", "ends"],
+      ["ian", "next"],
+    ]);
+    expect(texts(turnsOf(ep, { pastPart: "held" }))).toEqual(texts(turnsOf(ep)));
+    expect(texts(turnsOf(ep))).toEqual([
+      ["josh", "ends over"],
+      ["ian", "after"],
+      ["ian", "next"],
     ]);
   });
 });

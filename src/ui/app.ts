@@ -1,3 +1,4 @@
+import { defaultCutAudio } from "../core/defaults.ts";
 import { MUSIC_HEAD_FRAMES_DEFAULT } from "../core/rules.ts";
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
 import type { Decision, Slot } from "../core/types.ts";
@@ -217,24 +218,15 @@ async function start() {
   const slot = slots(work, { state: () => state, selected: () => current, put, history, notify });
   const trim = trimming({
     selected: () => current,
-    decisions: () => state.decisions,
+    state: () => state,
     turns,
     source: atPlayhead,
     jump,
+    preview,
+    hearing,
+    saving: () => saving,
+    put,
     notify,
-    current(id) {
-      const now = state.decisions.find((d) => d.id === id);
-      return now?.kind === "cut" ? now : undefined;
-    },
-    async save(base, range) {
-      if (saving) return "busy";
-      const mode = hearing.mode ?? "around";
-      const repeat = preview.looping;
-      const accepted = await put({ ...base, range });
-      if (accepted?.kind !== "cut") return;
-      if (current === accepted && trim.replay) void hearing.play(mode, repeat);
-      return accepted;
-    },
   });
   function bindEditor() {
     hearing.bind();
@@ -304,11 +296,13 @@ async function start() {
           replacement.setSelectionRange(input.selectionStart, input.selectionEnd);
       }
     }
-    if (center)
+    if (center) {
       el(board ? "#strip .active" : "#stack .active").scrollIntoView({
         block: !board && "slot" in current ? "start" : "nearest",
         inline: "nearest",
       });
+      trim.reveal();
+    }
     el("#rail .count").textContent = String(ordered(state).length);
     el("#total").textContent = `/ ${clock(preview.state.timeline.frames)}`;
     lastFrame = -1;
@@ -411,7 +405,8 @@ async function start() {
       const range = marked();
       if (!range) return notify("Mark a range with I and O, or drag across words in the script.");
       const cover = coverFor(turns, range.start);
-      if (kind === "cut") decision = { ...base, kind, range, cover, certainty: "certain" };
+      if (kind === "cut")
+        decision = { ...base, kind, range, cover, certainty: "certain", audio: defaultCutAudio() };
       else if (kind === "picture")
         decision = { ...base, kind, range, layout: { kind: "single", host: cover.before.host } };
       else if (kind === "coldOpen") {

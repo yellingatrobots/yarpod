@@ -335,6 +335,67 @@ describe("parseDecisions", () => {
     }
   });
 
+  it("reads a cut stored without its audio as cut where the picture is, for both hosts", () => {
+    const { audio, ...stored } = cut("c", 300, 400);
+    expect(audio).toEqual({ josh: { in: 0, out: 0 }, ian: { in: 0, out: 0 } });
+    const parsed = parseDecisions(throughJson([show(0, 2000), stored]), episode);
+    expect(parsed).toEqual([show(0, 2000), { ...stored, audio }]);
+  });
+
+  const zero = { in: 0, out: 0 };
+  it("accepts a cut's audio at the edge of each rule", () => {
+    for (const josh of [
+      { in: 100, out: 100 },
+      { in: -100, out: -100 },
+      { in: -2_073_600, out: 2_073_600 },
+    ]) {
+      const decisions = [show(0, 2000), cut("c", 300, 400, null, { josh, ian: zero })];
+      expect(parseDecisions(throughJson(decisions), episode)).toEqual(decisions);
+    }
+  });
+
+  // Each for a cut of 100 frames.
+  const audioRefusals: [string, unknown, RegExp][] = [
+    [
+      "an in that is not whole",
+      { josh: { in: 1.5, out: 2 }, ian: zero },
+      /decisions\[1\]\.audio\.josh\.in is not a whole number/,
+    ],
+    [
+      "an out that is not a number",
+      { josh: zero, ian: { in: 0, out: "3" } },
+      /audio\.ian\.out is not a whole number/,
+    ],
+    ["an out that is missing", { josh: { in: 0 }, ian: zero }, /audio\.josh\.out is not a whole/],
+    [
+      "an in after its out",
+      { josh: { in: 3, out: 2 }, ian: zero },
+      /audio\.josh\.in is 3, later than its out of 2/,
+    ],
+    [
+      "an in past the cut's own frames",
+      { josh: zero, ian: { in: 101, out: 101 } },
+      /audio\.ian\.in is 101, past the 100 frames of the cut/,
+    ],
+    [
+      "an out before the cut's own frames",
+      { josh: { in: -101, out: -101 }, ian: zero },
+      /audio\.josh\.out is -101, before the 100 frames of the cut/,
+    ],
+    [
+      "an offset of more than 24 hours",
+      { josh: { in: -2_073_601, out: 0 }, ian: zero },
+      /audio\.josh\.in is more than 24 hours/,
+    ],
+    ["one host only", { josh: zero }, /audio\.ian is not an object/],
+    ["nothing in it", null, /decisions\[1\]\.audio is not an object/],
+  ];
+  it.each(audioRefusals)("refuses a cut's audio with %s", (_name, audio, message) => {
+    const decisions = [show(0, 2000), { ...cut("c", 300, 400), audio }];
+    expect(() => parseDecisions(throughJson(decisions), episode)).toThrow(DecisionError);
+    expect(() => parseDecisions(throughJson(decisions), episode)).toThrow(message);
+  });
+
   it("refuses what is not a list of decisions, naming the place", () => {
     expect(() => parseDecisions({}, episode)).toThrow(DecisionError);
     expect(() => parseDecisions([{ ...show(0, 10), kind: "fade" }], episode)).toThrow(

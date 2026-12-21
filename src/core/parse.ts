@@ -2,7 +2,7 @@
  * The boundary of the core: untrusted JSON becomes an Episode or a set of
  * Decisions that `derive` can rely on, or an error that names what is wrong.
  */
-import { ART_ID } from "./defaults.ts";
+import { ART_ID, defaultCutAudio } from "./defaults.ts";
 import {
   MUSIC_HEAD_FRAMES_MIN,
   MUSIC_HEAD_START,
@@ -10,7 +10,7 @@ import {
   MUSIC_STING_START,
   OPENING_PICTURE_FRAMES,
 } from "./rules.ts";
-import { contains, FRAME_RATE, isFrame, overlaps } from "./time.ts";
+import { contains, FRAME_RATE, isFrame, lengthOf, overlaps } from "./time.ts";
 import type { Frame, Range } from "./time.ts";
 import { HOSTS } from "./types.ts";
 import type {
@@ -18,6 +18,8 @@ import type {
   Corner,
   Cover,
   CoverLeg,
+  CutAudio,
+  CutDecision,
   Decision,
   Episode,
   HostId,
@@ -349,6 +351,60 @@ function coverOf(value: unknown, where: string, fail: Fail): Cover | null {
   };
 }
 
+/** Frames from a cut's In or Out: earlier or later. */
+function framesFromOf(value: unknown, where: string, fail: Fail): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    return fail(where, "is not a whole number of frames");
+  }
+  if (Math.abs(value) > FRAMES_MAX) return fail(where, TOO_LONG);
+  // JSON has no minus zero: what is read back must equal what was written.
+  return value === 0 ? 0 : value;
+}
+
+/** One host's audio at a cut of `frames` frames: what he runs on or comes in early with is the cut's own. */
+function cutAudioOf(value: unknown, frames: Frame, where: string, fail: Fail): CutAudio {
+  const fields = fieldsOf(value, where, fail);
+  const audio = {
+    in: framesFromOf(fields["in"], `${where}.in`, fail),
+    out: framesFromOf(fields["out"], `${where}.out`, fail),
+  };
+  if (audio.in > audio.out) {
+    return fail(`${where}.in`, `is ${audio.in}, later than its out of ${audio.out}`);
+  }
+  if (audio.in > frames) {
+    return fail(`${where}.in`, `is ${audio.in}, past the ${frames} frames of the cut`);
+  }
+  if (audio.out < -frames) {
+    return fail(`${where}.out`, `is ${audio.out}, before the ${frames} frames of the cut`);
+  }
+  return audio;
+}
+
+/**
+ * One host's audio at a cut that is now `frames` frames long: what cutAudioOf would refuse
+ * for the cut's length is pulled to the nearest value it accepts. An `in` that was not
+ * later than its `out` stays so.
+ */
+export function cutAudioInside(audio: CutAudio, frames: Frame): CutAudio {
+  return { in: Math.min(audio.in, frames), out: Math.max(audio.out, -frames) };
+}
+
+/** A cut stored before its audio could be set has no `audio`: it is read as cut where the picture is. */
+function cutAudiosOf(
+  value: unknown,
+  range: Range,
+  where: string,
+  fail: Fail,
+): CutDecision["audio"] {
+  if (value === undefined) return defaultCutAudio();
+  const fields = fieldsOf(value, where, fail);
+  const frames = lengthOf(range);
+  return {
+    josh: cutAudioOf(fields["josh"], frames, `${where}.josh`, fail),
+    ian: cutAudioOf(fields["ian"], frames, `${where}.ian`, fail),
+  };
+}
+
 /**
  * A voice-over stored before it had an In, an Out and an offset is a bare Media: it has a
  * `path` and no `recorded`. It is read as that recording, whole, at the measured offset.
@@ -408,14 +464,17 @@ function decisionOf(value: unknown, where: string, fail: Fail): Decision {
         title: textOf(fields["title"], `${where}.title`, fail),
         slot: slotOf(fields["slot"], `${where}.slot`, fail),
       };
-    case "cut":
+    case "cut": {
+      const range = rangeOf(fields["range"], `${where}.range`, fail);
       return {
         ...base,
         kind,
-        range: rangeOf(fields["range"], `${where}.range`, fail),
+        range,
         cover: coverOf(fields["cover"], `${where}.cover`, fail),
         certainty: oneOf(fields["certainty"], CERTAINTIES, `${where}.certainty`, fail),
+        audio: cutAudiosOf(fields["audio"], range, `${where}.audio`, fail),
       };
+    }
     case "picture":
       return {
         ...base,
@@ -632,18 +691,4 @@ export function parseDecisions(value: unknown, episode: Episode): Decision[] {
   const problem = rulesProblem(episode, decisions);
   if (problem !== null) throw new DecisionError(problem);
   return decisions;
-}
-
-/**
- * What `parseDecisions` would refuse these decisions for, or null when it would accept
- * them. `derive` asserts there is nothing, so the two cannot disagree about what is valid.
- */
-export function decisionsProblem(episode: Episode, decisions: readonly Decision[]): string | null {
-  try {
-    parseDecisions(decisions, episode);
-    return null;
-  } catch (error) {
-    if (error instanceof DecisionError) return error.message;
-    throw error;
-  }
 }

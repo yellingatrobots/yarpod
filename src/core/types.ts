@@ -168,12 +168,25 @@ export type SegmentDecision = DecisionBase & {
   readonly slot: Slot;
 };
 
+/**
+ * Where one host's audio is cut, in frames from the cut's own In and Out.
+ * Negative is earlier, positive is later, 0 is the cut's own frame.
+ */
+export interface CutAudio {
+  /** His audio from before the cut stops this many frames after the cut's In. */
+  readonly in: number;
+  /** His audio from after the cut starts this many frames after the cut's Out. */
+  readonly out: number;
+}
+
 /** A stretch removed. `certain` cuts need no review; `judgment` cuts are shown for it. */
 export type CutDecision = DecisionBase & {
   readonly kind: "cut";
   readonly range: Range;
   readonly cover: Cover | null;
   readonly certainty: "certain" | "judgment";
+  /** Each host's audio at this cut. Both 0 for both hosts: the audio is cut where the picture is. */
+  readonly audio: Readonly<Record<HostId, CutAudio>>;
 };
 
 /** For this stretch the picture is as stated, whatever the rules would choose. */

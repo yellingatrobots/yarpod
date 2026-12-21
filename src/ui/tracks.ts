@@ -1,12 +1,12 @@
 import { assert } from "../core/assert.ts";
-import { timecode, type Range } from "../core/time.ts";
-import type { HostId, Layout, Peaks, Sound, SoundSource } from "../core/types.ts";
+import { FRAME_RATE, timecode, type Range } from "../core/time.ts";
+import type { CutDecision, HostId, Layout, Peaks, Sound, SoundSource } from "../core/types.ts";
 import { get } from "./api.ts";
 import { bleepMarker, type Tone } from "./bleeps.ts";
 import type { State } from "./timeline.ts";
-import { el, errorText, hostName, icon, layoutName, nameOf } from "./view.ts";
-import { waves, type HostBlock } from "./waves.ts";
-import { position, type Viewport } from "./zoom.ts";
+import { el, errorText, hostName, icon, layoutName, nameOf, resumeAt } from "./view.ts";
+import { visible, waves, type HostBlock } from "./waves.ts";
+import { fit, position, type Viewport } from "./zoom.ts";
 
 const picture = ["joshCamera", "ianCamera", "share", "video"] as const;
 const sound = ["josh", "ian", "music", "voice"] as const;
@@ -78,6 +78,50 @@ function stackOverlaps(track: Block[]) {
   }
 }
 
+interface AudioMark {
+  edge: "in" | "out";
+  at: number;
+}
+
+/** Touching cuts share a marker. Only the outside edges can be heard. */
+function joins(state: State) {
+  const cuts = new Map(
+    state.decisions.flatMap((d) => (d.kind === "cut" ? [[d.id, d] as const] : [])),
+  );
+  const result = new Map<number, { first: CutDecision; last: CutDecision }>();
+  for (const { decision, out } of state.timeline.markers) {
+    const cut = cuts.get(decision);
+    if (!cut) continue;
+    const join = result.get(out);
+    if (!join) result.set(out, { first: cut, last: cut });
+    else if (cut.range.start < join.first.range.start) join.first = cut;
+    else if (cut.range.end > join.last.range.end) join.last = cut;
+  }
+  return result;
+}
+
+/** Each side stays in sync with its own picture. Look for actual sound ends on
+ * that clock: derive can shorten a move or leave a side with no sound at all. */
+export function audioMarks(state: State, host: HostId, blocks: HostBlock[]) {
+  const marks: AudioMark[] = [];
+  const sounds = visible(state, fit(state.timeline.frames), blocks);
+  const synced = Map.groupBy(sounds, ({ source, out }) => source - out.start);
+  for (const [join, { first, last }] of joins(state)) {
+    const stop = first.audio[host].in;
+    const start = last.audio[host].out;
+    if (!stop && !start) continue;
+    const before = synced.get(first.range.start - join);
+    const end = before?.findLast(({ out }) => out.end <= join + Math.max(0, stop))?.out.end;
+    if (end !== undefined && end >= join + Math.min(0, stop)) marks.push({ edge: "in", at: end });
+    const resume = resumeAt(state, join);
+    const after = synced.get(last.range.end - resume);
+    const begin = after?.find(({ out }) => out.start >= resume + Math.min(0, start))?.out.start;
+    if (begin !== undefined && begin <= resume + Math.max(0, start))
+      marks.push({ edge: "out", at: begin });
+  }
+  return marks;
+}
+
 export function tracks(state: State) {
   const result: Record<Exclude<TrackId, HostId>, Block[]> & Record<HostId, HostBlock[]> = {
     joshCamera: [],
@@ -104,6 +148,7 @@ export function tracks(state: State) {
   for (const item of sounds) {
     const { source, decision, out, role } = item;
     if (source.kind === "host") {
+      assert(role === "host", "a microphone sound belongs on its host's track");
       result[source.host].push({ out, decision, source, row: 0 });
     } else {
       const track = role === "voiceOver" ? result.voice : result.music;
@@ -256,6 +301,17 @@ export function drawTracks(peaks: Peaks, notify: (message: string) => void) {
     canvas.width = 1800;
     canvas.height = 60;
     track.append(canvas);
+    for (const { edge, at } of audioMarks(state, host, blocks[host])) {
+      const x = position(view, at);
+      if (x < 0 || x > 1) continue;
+      const mark = document.createElement("span");
+      mark.className = `audio-edge ${edge}`;
+      mark.style.left = `${100 * x}%`;
+      const label = edge === "in" ? "In" : "Out";
+      mark.title = `${hostName[host]} audio · ${label} · ${timecode(at)}`;
+      if (view.span <= 10 * FRAME_RATE) mark.textContent = label;
+      track.append(mark);
+    }
     tones.forEach((tone, index) => {
       if (tone.host === host)
         track.insertAdjacentHTML("beforeend", bleepMarker(tone, index, view.span, view.left));

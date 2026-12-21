@@ -2,7 +2,7 @@
 import { COVER_LEG_FRAMES_DEFAULT, MUSIC_HEAD_FRAMES_DEFAULT } from "./rules.ts";
 import { FRAME_RATE, intersect } from "./time.ts";
 import type { Range } from "./time.ts";
-import type { ArtDecision, Cover, Decision, Episode, HostId, Slot } from "./types.ts";
+import type { ArtDecision, Cover, CutDecision, Decision, Episode, HostId, Slot } from "./types.ts";
 
 /** The id of the art decision, and of no other. */
 export const ART_ID = "art";
@@ -41,6 +41,11 @@ export function emptySlot(): Slot {
     stillPrompt: "",
     motionPrompt: "",
   };
+}
+
+/** A cut's audio when nobody has moved it: each host's is cut where the picture is. */
+export function defaultCutAudio(): CutDecision["audio"] {
+  return { josh: { in: 0, out: 0 }, ian: { in: 0, out: 0 } };
 }
 
 /** How many of a host's words are heard, in whole or in part, in a stretch of the source clock. */

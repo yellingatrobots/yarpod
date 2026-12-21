@@ -1,5 +1,6 @@
 // Small episodes and valid decision sets for the property tests, and builders for the examples.
 import { fc } from "@fast-check/vitest";
+import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { contains } from "../../src/core/time.ts";
 import type { Frame, Range } from "../../src/core/time.ts";
 import type {
@@ -8,6 +9,7 @@ import type {
   ColdOpenDecision,
   Corner,
   Cover,
+  CutAudio,
   CutDecision,
   Decision,
   Episode,
@@ -108,8 +110,9 @@ export const cut = (
   start: Frame,
   end: Frame,
   cover: Cover | null = null,
+  audio: CutDecision["audio"] = defaultCutAudio(),
 ): CutDecision => {
-  return { ...base, id, kind: "cut", range: { start, end }, cover, certainty: "certain" };
+  return { ...base, id, kind: "cut", range: { start, end }, cover, certainty: "certain", audio };
 };
 export const picture = (id: string, start: Frame, end: Frame, layout: Layout): PictureDecision => {
   return { ...base, id, kind: "picture", range: { start, end }, layout };
@@ -239,6 +242,32 @@ const aLeg = fc.record({
 });
 const aCover = fc.option(fc.record({ before: aLeg, after: aLeg }), { nil: null });
 
+/** Further than any generated episode is long: the most parseDecisions allows, once fitted. */
+const OFFSET_FAR = 20_000;
+// A few frames, as an editor sets them; or as far as it goes, to be shortened.
+const anOffset = fc.oneof(
+  fc.integer({ min: -30, max: 30 }),
+  fc.integer({ min: -400, max: 400 }),
+  fc.constantFrom(-OFFSET_FAR, OFFSET_FAR),
+);
+const aHostAudio: fc.Arbitrary<CutAudio> = fc.oneof(
+  fc.constant({ in: 0, out: 0 }),
+  fc.record({ in: anOffset, out: anOffset }),
+);
+/** Offsets for both hosts, often 0, drawn without regard to the cut: `fitCutAudio` makes them valid. */
+export const aCutAudio: fc.Arbitrary<CutDecision["audio"]> = fc.oneof(
+  fc.constant({ josh: { in: 0, out: 0 }, ian: { in: 0, out: 0 } }),
+  fc.record({ josh: aHostAudio, ian: aHostAudio }),
+);
+
+/** The nearest offsets parseDecisions accepts for a cut of `frames` frames. */
+export function fitCutAudio(seed: CutAudio, frames: Frame): CutAudio {
+  return {
+    in: Math.min(seed.in, seed.out, frames),
+    out: Math.max(seed.in, seed.out, -frames),
+  };
+}
+
 interface LayoutSeed {
   readonly kind: "twoUp" | "single" | "share";
   readonly host: HostId;
@@ -293,7 +322,7 @@ export function decisionsFor(episode: Episode): fc.Arbitrary<Decision[]> {
         fc.record({ pick: fc.nat(), frames: fc.integer({ min: 1, max: 3 }) }),
         { maxLength: 4 },
       ),
-      cuts: fc.array(fc.record({ on: oneIn(3), cover: aCover }), {
+      cuts: fc.array(fc.record({ on: oneIn(3), cover: aCover, audio: aCutAudio }), {
         minLength: 20,
         maxLength: 20,
       }),
@@ -334,7 +363,12 @@ export function decisionsFor(episode: Episode): fc.Arbitrary<Decision[]> {
         const flags = seed.cuts[index];
         if (flags === undefined || !flags.on) continue;
         if (!containers.some((container) => inside(gap, container))) continue;
-        cuts.push(cut(`cut${index}`, gap.start, gap.end, flags.cover));
+        const frames = gap.end - gap.start;
+        const audio = {
+          josh: fitCutAudio(flags.audio.josh, frames),
+          ian: fitCutAudio(flags.audio.ian, frames),
+        };
+        cuts.push(cut(`cut${index}`, gap.start, gap.end, flags.cover, audio));
       }
       decisions.push(...cuts);
 

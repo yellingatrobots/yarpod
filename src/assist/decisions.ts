@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { defaultCutAudio } from "../core/defaults.ts";
 import {
   COVER_LEG_FRAMES_DEFAULT,
   MUSIC_HEAD_FRAMES_DEFAULT,
@@ -148,6 +149,7 @@ function cutsOf(talk: Conversation, draft: Draft, spans: Range[], log: Repairs):
         range: cut,
         cover: defaultCover(talk, cut),
         certainty: item.certainty,
+        audio: defaultCutAudio(),
         reason: line(item.reason),
       });
     }

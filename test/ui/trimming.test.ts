@@ -1,0 +1,126 @@
+// Exercise the cut controls on the player's stage. Record which steppers light up.
+import { afterEach, expect, it, vi } from "vitest";
+import { focusedAction, trimTarget } from "../../src/ui/keys.ts";
+import { trimming } from "../../src/ui/trim.ts";
+import { cut as anotherCut, show } from "../core/scenario.ts";
+import { cut, stage } from "./stage.ts";
+
+async function editor() {
+  const { world, preview, hearing, change } = await stage();
+  const other = anotherCut("second", 1200, 1220);
+  world.state = { ...world.state, decisions: [show(900, 1300), cut, other] };
+  const picked = new Set<string>();
+  const page = new EventTarget();
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal(
+    "document",
+    Object.assign(page, {
+      querySelectorAll: () => [],
+      querySelector: (selector: string) => ({
+        classList: { toggle() {}, contains: (name: string) => selector.endsWith(`.${name}`) },
+        scrollIntoView() {},
+        setAttribute(name: string, value: string) {
+          expect(name).toBe("aria-pressed");
+          if (value === "true") picked.add(selector);
+          else picked.delete(selector);
+        },
+      }),
+    }),
+  );
+  const trim = trimming({
+    selected: () => world.selected,
+    state: () => world.state,
+    turns: [],
+    source: () => null,
+    jump: vi.fn(),
+    preview,
+    hearing,
+    saving: () => false,
+    notify: (message) => world.notes.push(message),
+    async put(next) {
+      const decisions = world.state.decisions;
+      const accepted = change(next);
+      world.state = {
+        ...world.state,
+        decisions: decisions.map((d) => (d.id === next.id ? accepted : d)),
+      };
+      hearing.revise(true);
+      return accepted;
+    },
+  });
+  trim.draw();
+  return { trim, world, picked, other, preview, hearing, page };
+}
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it("picks with Alt down, holds through the repeat delay, saves once and plays around the join", async () => {
+  const { trim, world, picked, preview, hearing, page } = await editor();
+  await hearing.play("uncut");
+  expect(hearing.mode).toBe("uncut");
+  vi.useFakeTimers();
+  function down(key: string) {
+    const action = focusedAction(key, { altKey: true }, "page")!;
+    expect(trimTarget(action, world.selected, false)).toBe("cut");
+    trim.key(action, key);
+  }
+  down("6");
+  down("arrowright");
+  await vi.advanceTimersByTimeAsync(1000);
+  down("arrowright");
+  expect(world.state.revision).toBe(1);
+  expect([...picked]).toEqual(['.trim-controls [data-field="ian-out"] .pick-edge']);
+  page.dispatchEvent(Object.assign(new Event("keyup"), { key: "ArrowRight" }));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(world.selected).toEqual({ ...cut, audio: { ...cut.audio, ian: { in: 0, out: 2 } } });
+  expect(world.state.revision).toBe(2);
+  expect(hearing.mode).toBe("around");
+  expect(preview.frame()).toBe(52);
+  expect(world.notes).toEqual([]);
+});
+
+it("keeps the picked stepper highlighted on the next cut", async () => {
+  const { trim, world, picked, other } = await editor();
+  trim.key("ian-out");
+  const row = '.trim-controls [data-field="ian-out"] .pick-edge';
+  expect([...picked]).toEqual([row]);
+  world.selected = other;
+  trim.draw();
+  expect([...picked]).toEqual([row]);
+});
+
+it.each(["E", "click"])(
+  "explains %s on a missing join without moving, seeking or picking",
+  async (action) => {
+    const { trim, world, picked, other, preview } = await editor();
+    vi.useFakeTimers();
+    world.selected = other;
+    trim.draw();
+    trim.key("ian-out");
+    const before = [...picked];
+    const frame = preview.frame();
+    if (action === "E") trim.key("extend");
+    else trim.button("josh-in", document.querySelector<HTMLButtonElement>(".tc")!);
+    expect(world.notes).toEqual(["This cut is not in the show."]);
+    expect([...picked]).toEqual(before);
+    expect(preview.frame()).toBe(frame);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(world.state.revision).toBe(1);
+  },
+);
+
+it("reports all four previous values when the button puts the audio back", async () => {
+  const { trim, world } = await editor();
+  vi.useFakeTimers();
+  world.selected = { ...cut, audio: { josh: { in: -8, out: -1 }, ian: { in: 3, out: 9 } } };
+  world.state = { ...world.state, decisions: [show(900, 1300), world.selected] };
+  trim.key("ian-out");
+  trim.key("trim-forward");
+  trim.key("reset-audio");
+  expect(world.notes).toEqual(["Before: Josh In −8, Out −1 · Ian In +3, Out +10 frames."]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(world.selected).toEqual(cut);
+});

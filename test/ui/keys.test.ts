@@ -9,6 +9,7 @@ import {
   KEYS,
   keyAction,
   leavesPage,
+  pickEdge,
   repeatsWhileHeld,
   trimTarget,
 } from "../../src/ui/keys.ts";
@@ -72,6 +73,40 @@ it("switches edges and extends the active edit without stealing browser shortcut
   expect(keyAction("u", { altKey: true })).toBeNull();
   expect(keyAction("t", { ctrlKey: true })).toBeNull();
   expect(keyAction("arrowright", { metaKey: true, altKey: true })).toBeNull();
+});
+
+it("picks any cut edge directly, with T switching only that pair", () => {
+  const d = cut("join", 20, 40);
+  const edges = ["start", "end", "josh-in", "josh-out", "ian-in", "ian-out"] as const;
+  for (const [index, edge] of edges.entries()) {
+    const action = keyAction(String(index + 1))!;
+    expect(trimTarget(action, d, false)).toBe("cut");
+    expect(trimTarget(action, d, true)).toBe("busy");
+    expect(trimTarget(action, closing(), false)).not.toBe("voice");
+    for (const previous of edges) expect(pickEdge(previous, action)).toBe(edge);
+    expect(pickEdge(edge, keyAction("t")!)).toBe(edges[index ^ 1]);
+  }
+  expect(trimTarget("reset-audio", d, false)).toBe("cut");
+});
+
+it("has no key that puts the audio back at the cut", () => {
+  expect(keyAction("0")).toBeNull();
+  expect(keyAction("0", { altKey: true })).toBeNull();
+  expect(Object.values(KEYS)).not.toContain("reset-audio");
+});
+
+it("keeps every Alt+digit from the browser and picks with Alt still held", () => {
+  const alt = { altKey: true };
+  for (const key of "0123456789") {
+    expect(leavesPage(key, alt)).toBe(true);
+    expect(leavesPage(key, {})).toBe(false);
+    expect(focusedAction(key, alt, "text")).toBeNull();
+  }
+  for (const key of "123456") {
+    expect(focusedAction(key, alt, "page")).toBe(keyAction(key));
+    expect(focusedAction(key, alt, "control")).toBe(keyAction(key));
+    expect(keyAction(key, { ...alt, ctrlKey: true })).toBeNull();
+  }
 });
 
 it("repeats only transport and trim steps while a key is held", () => {
