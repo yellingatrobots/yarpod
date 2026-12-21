@@ -17,8 +17,8 @@ export const CLOSING_FRAMES: Frame = 295;
 export const MUSIC_HEAD_START: Frame = 7;
 export const MUSIC_HEAD_FRAMES_DEFAULT: Frame = 149;
 export const MUSIC_HEAD_FRAMES_MIN: Frame = 96;
-export const MUSIC_TAIL_START: Frame = 5322;
-export const MUSIC_TAIL_FRAMES: Frame = 128;
+export const MUSIC_STING_START: Frame = 5322;
+export const MUSIC_STING_FRAMES: Frame = 128;
 /** After the voice-over stops, the head runs this much longer before the splice. */
 export const MUSIC_SPLICE_AFTER_VOICE_FRAMES: Frame = 11;
 

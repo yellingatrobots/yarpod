@@ -6,7 +6,11 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
-import { MUSIC_TAIL_FRAMES, MUSIC_TAIL_START, OPENING_SOUND_FRAMES } from "../../src/core/rules.ts";
+import {
+  MUSIC_STING_FRAMES,
+  MUSIC_STING_START,
+  OPENING_SOUND_FRAMES,
+} from "../../src/core/rules.ts";
 import { range, SAMPLES_PER_FRAME } from "../../src/core/time.ts";
 import type { Media, Timeline } from "../../src/core/types.ts";
 import { renderChunk } from "../../src/render/index.ts";
@@ -107,7 +111,7 @@ it(
     }
     const dir = await scratch();
     await expectShort(dir, opening, 0, OPENING_SOUND_FRAMES);
-    await expectShort(dir, transitionMusic, MUSIC_TAIL_START, MUSIC_TAIL_FRAMES);
+    await expectShort(dir, transitionMusic, MUSIC_STING_START, MUSIC_STING_FRAMES);
   },
 );
 

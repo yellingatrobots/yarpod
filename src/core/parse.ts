@@ -6,8 +6,8 @@ import { ART_ID } from "./defaults.ts";
 import {
   MUSIC_HEAD_FRAMES_MIN,
   MUSIC_HEAD_START,
-  MUSIC_TAIL_FRAMES,
-  MUSIC_TAIL_START,
+  MUSIC_STING_FRAMES,
+  MUSIC_STING_START,
   OPENING_PICTURE_FRAMES,
 } from "./rules.ts";
 import { contains, FRAME_RATE, isFrame, overlaps } from "./time.ts";
@@ -43,12 +43,12 @@ export const DECISIONS_MAX = 2000;
 const TOO_LONG = `is more than 24 hours of frames (${FRAMES_MAX})`;
 
 /**
- * The music's ending is read to frame MUSIC_TAIL_START + MUSIC_TAIL_FRAMES. A sound's length
+ * The music's ending is read to frame MUSIC_STING_START + MUSIC_STING_FRAMES. A sound's length
  * is rounded down to whole frames, so a file measured one frame short of that may hold part
  * of the last frame: the show's own music measures 5449. derive stops the ending where the
  * measured length does.
  */
-const MUSIC_FRAMES_MIN: Frame = MUSIC_TAIL_START + MUSIC_TAIL_FRAMES - 1;
+const MUSIC_FRAMES_MIN: Frame = MUSIC_STING_START + MUSIC_STING_FRAMES - 1;
 
 /** POSIX paths: the editor runs on Linux and macOS. */
 function isAbsolute(path: string): boolean {

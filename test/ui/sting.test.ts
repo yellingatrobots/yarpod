@@ -6,8 +6,8 @@ import {
   MUSIC_HEAD_FRAMES_DEFAULT,
   MUSIC_HEAD_FRAMES_MIN,
   MUSIC_HEAD_START,
-  MUSIC_TAIL_FRAMES,
-  MUSIC_TAIL_START,
+  MUSIC_STING_FRAMES,
+  MUSIC_STING_START,
 } from "../../src/core/rules.ts";
 import { timecode } from "../../src/core/time.ts";
 import type { Decision, SegmentDecision } from "../../src/core/types.ts";
@@ -75,7 +75,7 @@ test.prop([
     if (typeof next === "string") throw Error(next);
     const after = derive(episode, [main, join, next]);
     const sting = after.sounds.find((s) => s.role === "sting");
-    expect(sting?.source.start).toBe(MUSIC_TAIL_START);
+    expect(sting?.source.start).toBe(MUSIC_STING_START);
     expect(sting?.out.start).toBe(frame);
     expect({
       ...next,
@@ -110,7 +110,7 @@ it("reaches the last frame of the selected sting but not the voice beyond it or 
     voiceOver: voiceOver(media("/take.wav", 600, "audio")),
   });
   const screenWithTake = screen(main, join, first, longTake);
-  const end = MUSIC_HEAD_FRAMES_DEFAULT + MUSIC_TAIL_FRAMES;
+  const end = MUSIC_HEAD_FRAMES_DEFAULT + MUSIC_STING_FRAMES;
   expect(stingAt(screenWithTake, longTake, start + end - 1)).toMatchObject({
     slot: { musicHeadFrames: end - 1 },
   });
@@ -207,7 +207,7 @@ it("saves the bumper in view once and stops on the last frame of its revised sti
   expect(world.notes).toEqual(["Sting at 00:07:12 into the bumper."]);
   expect(actions.preview.frame()).toBe(start - defaultRoll.before);
   expect(actions.preview.rate).toBe(1);
-  const end = start + 180 + MUSIC_TAIL_FRAMES;
+  const end = start + 180 + MUSIC_STING_FRAMES;
   await reach(end - 1);
   expect(actions.preview.rate).toBe(1);
   await reach(end);
@@ -264,7 +264,7 @@ it("replaySting replaces a looping transition with a loop through the full sting
   await settle();
   expect(world.ended).toBe(1);
   expect(preview.frame()).toBe(start - 24);
-  const end = start + 300 + MUSIC_TAIL_FRAMES;
+  const end = start + 300 + MUSIC_STING_FRAMES;
   await reach(end - 1);
   expect(preview.frame()).toBe(end - 1);
   await reach(end);

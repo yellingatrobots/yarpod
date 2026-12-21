@@ -16,8 +16,8 @@ import { decisionsProblem } from "./parse.ts";
 import {
   CLOSING_FRAMES,
   MUSIC_HEAD_START,
-  MUSIC_TAIL_FRAMES,
-  MUSIC_TAIL_START,
+  MUSIC_STING_FRAMES,
+  MUSIC_STING_START,
   OPENING_PICTURE_FRAMES,
   OPENING_SOUND_FRAMES,
   SHARE_FRAMES_MIN,
@@ -188,12 +188,15 @@ function playVideo(walk: Walk, episode: Episode, segment: SegmentDecision, video
   const start = walk.out;
   const music = episode.assets.transitionMusic;
   const head = segment.slot.musicHeadFrames;
-  const tail = Math.min(MUSIC_TAIL_FRAMES, music.frames - MUSIC_TAIL_START);
-  assert(tail > 0, `the music reaches its ending: ${music.frames} frames`);
+  const sting = Math.min(MUSIC_STING_FRAMES, music.frames - MUSIC_STING_START);
+  assert(sting > 0, `the music reaches its sting: ${music.frames} frames`);
   walk.pieces.push(clip(video, { start, end: start + video.frames }, segment.id));
   walk.sounds.push(
     fileSound(music, MUSIC_HEAD_START, start, head, { role: "music", decision: segment.id }),
-    fileSound(music, MUSIC_TAIL_START, start + head, tail, { role: "sting", decision: segment.id }),
+    fileSound(music, MUSIC_STING_START, start + head, sting, {
+      role: "sting",
+      decision: segment.id,
+    }),
     ...voiceOverSounds(segment.slot, start, segment.id),
   );
   walk.out = start + video.frames;
