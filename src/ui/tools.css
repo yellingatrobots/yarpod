@@ -343,7 +343,7 @@ meter::-moz-meter-bar {
   font-size: 12px;
 }
 #voice-trim .pick-edge {
-  min-width: 46px;
+  min-width: 68px;
 }
 #voice-trim .tc {
   font-size: 13px;

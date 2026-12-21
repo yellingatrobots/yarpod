@@ -223,8 +223,8 @@ bumpers inserted, closing.
 ## Queued by the owner
 
 Asked for on 2026-12-20 and built by 2026-12-21: eight tracks on the
-timeline, a voice-over with an In, an Out and a slide, Finalize, a key for
-the music's hit, and the microphone in a settings file. Its record, with
+timeline, a voice-over with an In, an Out and a position, Finalize, a key for
+the music's sting, and the microphone in a settings file. Its record, with
 what the reviews left, is `docs/design/bumper-audio.md`.
 
 Asked for on 2026-12-17. Designed with the owner on 2026-12-19, in

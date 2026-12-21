@@ -367,16 +367,16 @@ describe("voice-over", () => {
     expect((await getJson(`${harness.url}/api/state`)).body).toEqual(removed.body);
   });
 
-  it("lands a slot recorded again 8 frames in, whole, whatever the last recording's slide was", async () => {
+  it("lands a slot recorded again 8 frames in, whole, whatever the last recording's position was", async () => {
     const { harness } = await rig();
     const first = await recorded(harness);
-    const slid = await putVoiceOver(harness, first, {
+    const positioned = await putVoiceOver(harness, first, {
       ...voiceOverOf(first),
       range: { start: 2, end: 9 },
       offset: 20,
     });
     const again = await recorded(harness);
-    expect(again.revision).toBe(slid.revision + 1);
+    expect(again.revision).toBe(positioned.revision + 1);
     const voiceOver = voiceOverOf(again);
     expect(voiceOver.recorded.path).not.toBe(voiceOverOf(first).recorded.path);
     expect(voiceOver).toMatchObject({ finalized: null, range: { start: 0, end: 12 }, offset: 8 });

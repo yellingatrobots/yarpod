@@ -1,4 +1,4 @@
-// Re-derive the show after a hit move: the music file's ending must start at the playhead.
+// Re-derive the show after moving the sting: the music file's ending must start at the playhead.
 import { fc, test } from "@fast-check/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import { derive } from "../../src/core/derive.ts";
@@ -11,8 +11,8 @@ import {
 } from "../../src/core/rules.ts";
 import { timecode } from "../../src/core/time.ts";
 import type { Decision, SegmentDecision } from "../../src/core/types.ts";
-import { hitAt, hitReplay, moveHit } from "../../src/ui/hit.ts";
 import { inspector } from "../../src/ui/inspector.ts";
+import { moveSting, stingAt, stingReplay } from "../../src/ui/sting.ts";
 import { tracks } from "../../src/ui/tracks.ts";
 import { defaultRoll } from "../../src/ui/view.ts";
 import { closing, cut, episodeOf, media, segment, show, voiceOver } from "../core/scenario.ts";
@@ -58,7 +58,7 @@ test.prop([
   fc.string(),
   fc.boolean(),
 ])(
-  "every legal hit lands exactly at the playhead without editing anything else",
+  "every legal sting lands exactly at the playhead without editing anything else",
   (by, at, prompt, recorded) => {
     const bumper = segment("Topic", at, {
       video: { ...video, frames: max + 1 },
@@ -71,12 +71,12 @@ test.prop([
     const before = structuredClone(bumper);
     const state = screen(main, join, bumper);
     const frame = state.timeline.shots.find((s) => s.decision === bumper.id)!.out.start + by;
-    const next = hitAt(state, bumper, frame);
+    const next = stingAt(state, bumper, frame);
     if (typeof next === "string") throw Error(next);
     const after = derive(episode, [main, join, next]);
-    const hit = after.sounds.find((s) => s.role === "hit");
-    expect(hit?.source.start).toBe(MUSIC_TAIL_START);
-    expect(hit?.out.start).toBe(frame);
+    const sting = after.sounds.find((s) => s.role === "sting");
+    expect(sting?.source.start).toBe(MUSIC_TAIL_START);
+    expect(sting?.out.start).toBe(frame);
     expect({
       ...next,
       slot: { ...next.slot, musicHeadFrames: before.slot.musicHeadFrames },
@@ -88,91 +88,91 @@ test.prop([
 const state = screen(main, join, first, second, empty, last);
 const start = state.timeline.shots.find((s) => s.decision === second.id)!.out.start;
 it("prefers the bumper under the playhead to the selected bumper", () => {
-  expect(hitAt(state, first, start + 140)).toEqual({
+  expect(stingAt(state, first, start + 140)).toEqual({
     ...second,
     slot: { ...second.slot, musicHeadFrames: 140 },
   });
 });
-it("on the first frame refuses an early hit rather than moving the selected bumper's hit", () => {
-  expect(hitAt(state, first, start)).toMatch(/hit.*00:04:00/i);
+it("on the first frame refuses an early sting rather than moving the selected bumper's sting", () => {
+  expect(stingAt(state, first, start)).toMatch(/sting.*00:04:00/i);
 });
 it("uses the selection past the picture, with the first frame after it outside the bumper", () => {
   const end = start + video.frames;
-  expect(hitAt(state, second, end + 50)).toMatchObject({
+  expect(stingAt(state, second, end + 50)).toMatchObject({
     id: second.id,
     slot: { musicHeadFrames: 242 },
   });
-  expect(hitAt(state, main, end)).toMatch(/bumper/i);
+  expect(stingAt(state, main, end)).toMatch(/bumper/i);
 });
-it("reaches the last frame of the selected hit but not the voice beyond it or an earlier gap", () => {
+it("reaches the last frame of the selected sting but not the voice beyond it or an earlier gap", () => {
   const longTake = segment(second.id, second.at, {
     video,
     voiceOver: voiceOver(media("/take.wav", 600, "audio")),
   });
   const screenWithTake = screen(main, join, first, longTake);
   const end = MUSIC_HEAD_FRAMES_DEFAULT + MUSIC_TAIL_FRAMES;
-  expect(hitAt(screenWithTake, longTake, start + end - 1)).toMatchObject({
+  expect(stingAt(screenWithTake, longTake, start + end - 1)).toMatchObject({
     slot: { musicHeadFrames: end - 1 },
   });
   for (const by of [end, 2 * 60 * 24, -1])
     expect
-      .soft(hitAt(screenWithTake, longTake, start + by))
+      .soft(stingAt(screenWithTake, longTake, start + by))
       .toMatch(/move the playhead into the bumper/i);
 });
 it("accepts the minimum and explains the time limit one frame earlier", () => {
-  expect(hitAt(state, main, start + MUSIC_HEAD_FRAMES_MIN)).toMatchObject({
+  expect(stingAt(state, main, start + MUSIC_HEAD_FRAMES_MIN)).toMatchObject({
     slot: { musicHeadFrames: MUSIC_HEAD_FRAMES_MIN },
   });
-  expect(hitAt(state, main, start + MUSIC_HEAD_FRAMES_MIN - 1)).toMatch(/hit.*00:04:00/i);
+  expect(stingAt(state, main, start + MUSIC_HEAD_FRAMES_MIN - 1)).toMatch(/sting.*00:04:00/i);
 });
 it("can use the last frame in the file but not one more", () => {
   const late = segment(second.id, second.at, { video, musicHeadFrames: max - 1 });
-  const screenWithLateHit = screen(main, join, first, late);
-  expect(hitAt(screenWithLateHit, late, start + max)).toMatchObject({
+  const screenWithLateSting = screen(main, join, first, late);
+  expect(stingAt(screenWithLateSting, late, start + max)).toMatchObject({
     slot: { musicHeadFrames: max },
   });
-  const why = hitAt(screenWithLateHit, late, start + max + 1);
+  const why = stingAt(screenWithLateSting, late, start + max + 1);
   expect(why).toMatch(/first part/i);
   expect(why).toContain(timecode(max));
 });
-it("does not submit a second change for a hit already here", () => {
-  expect(hitAt(state, first, start + second.slot.musicHeadFrames)).toMatch(/already/i);
+it("does not submit a second change for a sting already here", () => {
+  expect(stingAt(state, first, start + second.slot.musicHeadFrames)).toMatch(/already/i);
 });
-it("names the first part, the hit and its position in frames", () => {
+it("names the first part, the sting and its position in frames", () => {
   const blocks = tracks(state).music.filter((b) => b.decision === first.id);
-  expect(blocks.map((b) => b.label)).toEqual(["First part", "Hit"]);
-  expect(inspector(state, first)).toContain("Hit · frames into bumper");
+  expect(blocks.map((b) => b.label)).toEqual(["First part", "Sting"]);
+  expect(inspector(state, first)).toContain("Sting · frames into bumper");
 });
-it("replays through the hit even when it comes well after a bumper without a voice-over", () => {
+it("replays through the sting even when it comes well after a bumper without a voice-over", () => {
   const late = segment("Late", 450, { video, musicHeadFrames: 500 });
-  const screenWithHit = screen(main, late);
-  const head = screenWithHit.timeline.sounds.find((s) => s.role === "music");
-  const hit = screenWithHit.timeline.sounds.find((s) => s.role === "hit");
-  const replay = hitReplay(screenWithHit, late, defaultRoll);
+  const screenWithSting = screen(main, late);
+  const head = screenWithSting.timeline.sounds.find((s) => s.role === "music");
+  const sting = screenWithSting.timeline.sounds.find((s) => s.role === "sting");
+  const replay = stingReplay(screenWithSting, late, defaultRoll);
   expect(replay.start).toBe(head!.out.start - defaultRoll.before);
-  expect(replay.end).toBeGreaterThanOrEqual(hit!.out.end);
+  expect(replay.end).toBeGreaterThanOrEqual(sting!.out.end);
 });
 it("labels, moves and replays the two music roles independently of file offsets", () => {
   const late = segment("Late", 450, { video, musicHeadFrames: 500 });
-  const screenWithHit = screen(main, late);
-  const sounds = screenWithHit.timeline.sounds.map((s) =>
+  const screenWithSting = screen(main, late);
+  const sounds = screenWithSting.timeline.sounds.map((s) =>
     s.decision === late.id ? { ...s, source: { ...s.source, start: 0 } } : s,
   );
-  const moved = { ...screenWithHit, timeline: { ...screenWithHit.timeline, sounds } };
+  const moved = { ...screenWithSting, timeline: { ...screenWithSting.timeline, sounds } };
   const blocks = tracks(moved).music.filter((b) => b.decision === late.id);
-  expect(blocks.map((b) => b.label)).toEqual(["First part", "Hit"]);
+  expect(blocks.map((b) => b.label)).toEqual(["First part", "Sting"]);
   const at = blocks[0]!.out.start + 400;
-  expect(hitAt(moved, late, at)).toMatchObject({ slot: { musicHeadFrames: 400 } });
-  expect(hitReplay(moved, late, defaultRoll).end).toBe(blocks[1]!.out.end);
+  expect(stingAt(moved, late, at)).toMatchObject({ slot: { musicHeadFrames: 400 } });
+  expect(stingReplay(moved, late, defaultRoll).end).toBe(blocks[1]!.out.end);
 });
 it("requires a bumper, not an empty slot, a closing video or the opening", () => {
-  expect(hitAt(state, empty, 0)).toMatch(/bumper/i);
-  expect(hitAt(state, last, state.timeline.frames - 1)).toMatch(/bumper/i);
-  expect(hitAt(state, main, start - 1)).toMatch(/bumper/i);
+  expect(stingAt(state, empty, 0)).toMatch(/bumper/i);
+  expect(stingAt(state, last, state.timeline.frames - 1)).toMatch(/bumper/i);
+  expect(stingAt(state, main, start - 1)).toMatch(/bumper/i);
 });
 
 // Drive the save callback and play the revised timeline, not a reconstruction of its span.
-async function hitDesk() {
+async function stingDesk() {
   const { preview, hearing, world, reach, settle } = await stage();
   world.state = state;
   world.selected = first;
@@ -191,20 +191,20 @@ async function hitDesk() {
     busy: () => false,
     save,
     notify: (message: string) => world.notes.push(message),
-    replay: hearing.replayHit,
+    replay: hearing.replaySting,
   };
   return { actions, world, reach, settle };
 }
 
-it("saves the bumper in view once and stops on the last frame of its revised hit", async () => {
-  const { actions, world, reach, settle } = await hitDesk();
-  await moveHit(actions);
+it("saves the bumper in view once and stops on the last frame of its revised sting", async () => {
+  const { actions, world, reach, settle } = await stingDesk();
+  await moveSting(actions);
   await settle();
   expect(actions.save).toHaveBeenCalledExactlyOnceWith({
     ...second,
     slot: { ...second.slot, musicHeadFrames: 180 },
   });
-  expect(world.notes).toEqual(["Hit at 00:07:12 into the bumper."]);
+  expect(world.notes).toEqual(["Sting at 00:07:12 into the bumper."]);
   expect(actions.preview.frame()).toBe(start - defaultRoll.before);
   expect(actions.preview.rate).toBe(1);
   const end = start + 180 + MUSIC_TAIL_FRAMES;
@@ -216,20 +216,20 @@ it("saves the bumper in view once and stops on the last frame of its revised hit
 });
 
 it("explains an out-of-reach H without saving or starting playback", async () => {
-  const { actions, world } = await hitDesk();
+  const { actions, world } = await stingDesk();
   actions.preview.seek(start + 300);
-  await moveHit(actions);
+  await moveSting(actions);
   expect(actions.save).not.toHaveBeenCalled();
   expect(world.notes).toEqual(["Move the playhead into the bumper."]);
   expect(actions.preview.rate).toBe(0);
 });
 
 it.each(["refusal", "recording", "selection", "revision"])(
-  "does not replay a hit after a change during save: %s",
+  "does not replay a sting after a change during save: %s",
   async (change) => {
-    const { actions, world } = await hitDesk();
+    const { actions, world } = await stingDesk();
     let busy = false;
-    await moveHit({
+    await moveSting({
       ...actions,
       busy: () => busy,
       async save(next) {
@@ -246,7 +246,7 @@ it.each(["refusal", "recording", "selection", "revision"])(
   },
 );
 
-it("replayHit replaces a looping transition with a loop through the full hit", async () => {
+it("replaySting replaces a looping transition with a loop through the full sting", async () => {
   const { preview, hearing, world, reach, settle } = await stage({
     "yarpod.transition.before": "1",
   });
@@ -260,7 +260,7 @@ it("replayHit replaces a looping transition with a loop through the full hit", a
   hearing.revise(false);
   hearing.transition(true);
   await settle();
-  hearing.replayHit(bumper);
+  hearing.replaySting(bumper);
   await settle();
   expect(world.ended).toBe(1);
   expect(preview.frame()).toBe(start - 24);

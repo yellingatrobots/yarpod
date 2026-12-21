@@ -14,13 +14,13 @@ function bumperAt({ timeline, decisions }: State, selected: Decision, frame: Fra
   const playing = timeline.sounds.some(
     (s) =>
       s.decision === selected.id &&
-      (s.role === "music" || s.role === "hit") &&
+      (s.role === "music" || s.role === "sting") &&
       contains(s.out, frame),
   );
   return playing ? selected : undefined;
 }
 
-export function hitAt(state: State, selected: Decision, frame: Frame): SegmentDecision | string {
+export function stingAt(state: State, selected: Decision, frame: Frame): SegmentDecision | string {
   const bumper = bumperAt(state, selected, frame);
   if (!bumper) return "Move the playhead into the bumper.";
 
@@ -29,15 +29,16 @@ export function hitAt(state: State, selected: Decision, frame: Frame): SegmentDe
   const musicHeadFrames = frame - music.out.start;
   const max = music.source.media.frames - music.source.start;
   if (musicHeadFrames < MUSIC_HEAD_FRAMES_MIN)
-    return `The hit must land at least ${timecode(MUSIC_HEAD_FRAMES_MIN)} into the bumper.`;
+    return `The sting must land at least ${timecode(MUSIC_HEAD_FRAMES_MIN)} into the bumper.`;
   if (musicHeadFrames > max)
-    return `The first part can play for only ${timecode(max)}. Move the hit earlier.`;
-  if (musicHeadFrames === bumper.slot.musicHeadFrames) return "The hit is already at the playhead.";
+    return `The first part can play for only ${timecode(max)}. Move the sting earlier.`;
+  if (musicHeadFrames === bumper.slot.musicHeadFrames)
+    return "The sting is already at the playhead.";
   return { ...bumper, slot: { ...bumper.slot, musicHeadFrames } };
 }
 
 /** Place on the preview clock, then replay only if the save still owns the edit. */
-export async function moveHit(actions: {
+export async function moveSting(actions: {
   preview: { readonly state: State; frame: () => Frame };
   selected: () => Decision;
   state: () => State;
@@ -47,21 +48,21 @@ export async function moveHit(actions: {
   replay: (segment: SegmentDecision) => void;
 }) {
   const selected = actions.selected();
-  const next = hitAt(actions.preview.state, selected, actions.preview.frame());
+  const next = stingAt(actions.preview.state, selected, actions.preview.frame());
   if (typeof next === "string") return actions.notify(next);
   const accepted = await actions.save(next);
   if (accepted?.kind !== "segment" || actions.busy() || actions.selected().id !== selected.id)
     return;
   if (!actions.state().decisions.includes(accepted)) return;
-  actions.notify(`Hit at ${timecode(accepted.slot.musicHeadFrames)} into the bumper.`);
+  actions.notify(`Sting at ${timecode(accepted.slot.musicHeadFrames)} into the bumper.`);
   actions.replay(accepted);
 }
 
-/** Even a hit placed past the picture and voice must play on replay. */
-export function hitReplay(state: State, segment: SegmentDecision, roll: typeof defaultRoll) {
+/** Even a sting placed past the picture and voice must play on replay. */
+export function stingReplay(state: State, segment: SegmentDecision, roll: typeof defaultRoll) {
   const span = audition(state, segment, "around", roll);
-  const hit = state.timeline.sounds.find((s) => s.decision === segment.id && s.role === "hit");
+  const sting = state.timeline.sounds.find((s) => s.decision === segment.id && s.role === "sting");
   assert(span, "a bumper has a preview span");
-  assert(hit, "the hit was placed inside the show");
-  return { start: span.start, end: Math.max(span.end, hit.out.end) };
+  assert(sting, "the sting was placed inside the show");
+  return { start: span.start, end: Math.max(span.end, sting.out.end) };
 }

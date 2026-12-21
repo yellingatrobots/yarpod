@@ -6,7 +6,7 @@ import { bursts } from "./trim.ts";
 import { icon, marker } from "./view.ts";
 
 export type Slotted = Extract<Decision, { slot: Slot }>;
-const parts = ["In", "Out", "Slide"] as const;
+const parts = ["In", "Out", "Position"] as const;
 type Part = (typeof parts)[number];
 type Recorded = Slotted & { readonly slot: Slot & { readonly voiceOver: VoiceOver } };
 export function hasRecording(d: Decision): d is Recorded {
@@ -38,7 +38,7 @@ export function moveVoice(take: VoiceOver, { part, by }: { part: Part; by: numbe
         ...take,
         range: { start, end: Math.max(start + 1, Math.min(end + by, recorded.frames)) },
       };
-    case "Slide":
+    case "Position":
       return { ...take, offset: Math.max(0, offset + by) };
   }
 }
@@ -50,7 +50,7 @@ function at(take: VoiceOver, part: Part) {
   return take.offset + (part === "Out" ? lengthOf(take.range) : 0);
 }
 function value(take: VoiceOver, part: Part) {
-  if (part === "Slide") return take.offset;
+  if (part === "Position") return take.offset;
   return part === "In" ? take.range.start : take.range.end;
 }
 

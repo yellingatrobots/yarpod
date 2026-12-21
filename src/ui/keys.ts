@@ -40,7 +40,7 @@ export const KEYS: Readonly<Record<string, string>> = {
   "shift+k": "around",
   t: "edge",
   e: "extend",
-  h: "hit",
+  h: "sting",
   "alt+arrowleft": "trim-back",
   "alt+arrowright": "trim-forward",
   "alt+shift+arrowleft": "trim-back-five",

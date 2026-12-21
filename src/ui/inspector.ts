@@ -62,7 +62,7 @@ function slotEditor(slot: Slot) {
     <button class="soft" data-slot="models"></button>
     <div class="generation"><button class="primary" data-slot="video"></button><button data-slot="bakeoff" class="soft">Bake-off…</button></div>
     <div id="outcome"></div>
-    ${numberField("musicHeadFrames", "Hit · frames into bumper", slot.musicHeadFrames, MUSIC_HEAD_FRAMES_MIN)}</section>`;
+    ${numberField("musicHeadFrames", "Sting · frames into bumper", slot.musicHeadFrames, MUSIC_HEAD_FRAMES_MIN)}</section>`;
 }
 const presets = ["overlay", "rail", "shelf", "loupe"] as const;
 const corners = ["topLeft", "topRight", "bottomLeft", "bottomRight"] as const;

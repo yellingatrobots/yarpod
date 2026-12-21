@@ -72,7 +72,7 @@ test.prop([aScenario])(
       josh: sounds.filter((s) => s.source.kind === "host" && s.source.host === "josh"),
       ian: sounds.filter((s) => s.source.kind === "host" && s.source.host === "ian"),
       video: shots.filter((s) => s.source.kind === "clip"),
-      music: sounds.filter((s) => ["music", "hit", "opening", "closing"].includes(s.role)),
+      music: sounds.filter((s) => ["music", "sting", "opening", "closing"].includes(s.role)),
       voice: sounds.filter((s) => s.role === "voiceOver"),
     };
     for (const key of ["video", "josh", "ian", "music", "voice"] as const) {

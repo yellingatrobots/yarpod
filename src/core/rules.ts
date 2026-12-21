@@ -13,7 +13,7 @@ export const OPENING_SOUND_FRAMES: Frame = 529;
 /** The stock closing's sound; the closing picture is held or blacked to this length. */
 export const CLOSING_FRAMES: Frame = 295;
 
-/** Transition music: a head from this frame of the file, then its ending. */
+/** Transition music: its first part from this frame of the file, then its ending, the sting. */
 export const MUSIC_HEAD_START: Frame = 7;
 export const MUSIC_HEAD_FRAMES_DEFAULT: Frame = 149;
 export const MUSIC_HEAD_FRAMES_MIN: Frame = 96;

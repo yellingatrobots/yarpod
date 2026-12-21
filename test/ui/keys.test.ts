@@ -38,9 +38,9 @@ it("plays uncut, the cut only, or around the join and preserves Loop", () => {
   expect(keyAction("r")).toBe("loop");
 });
 
-it("puts the hit at the playhead once per press of H", () => {
-  expect(keyAction("h")).toBe("hit");
-  expect(repeatsWhileHeld("hit")).toBe(false);
+it("puts the sting at the playhead once per press of H", () => {
+  expect(keyAction("h")).toBe("sting");
+  expect(repeatsWhileHeld("sting")).toBe(false);
 });
 
 it("zooms in, out and to fit", () => {

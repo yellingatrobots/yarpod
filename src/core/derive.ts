@@ -193,7 +193,7 @@ function playVideo(walk: Walk, episode: Episode, segment: SegmentDecision, video
   walk.pieces.push(clip(video, { start, end: start + video.frames }, segment.id));
   walk.sounds.push(
     fileSound(music, MUSIC_HEAD_START, start, head, { role: "music", decision: segment.id }),
-    fileSound(music, MUSIC_TAIL_START, start + head, tail, { role: "hit", decision: segment.id }),
+    fileSound(music, MUSIC_TAIL_START, start + head, tail, { role: "sting", decision: segment.id }),
     ...voiceOverSounds(segment.slot, start, segment.id),
   );
   walk.out = start + video.frames;

@@ -25,8 +25,8 @@ to be known.
 1. A track's toggle shows or hides its track on the screen. Preview and
    render do not change.
 2. While a voice-over records, nothing plays, as before. The recording lands
-   8 frames into its bumper. In, Out and the slide come after.
-3. In, Out and the slide are set with keys and steppers, as in cut tuning.
+   8 frames into its bumper. In, Out and the position come after.
+3. In, Out and the position are set with keys and steppers, as in cut tuning.
    No dragging, for now.
 
 Reviewed with him on 2026-12-20 and 21, from what was first assumed:
@@ -34,7 +34,7 @@ Reviewed with him on 2026-12-20 and 21, from what was first assumed:
 4. A voice-over cannot start before the first frame of its bumper. It can
    run on past its end, over the hosts, as before.
 5. Finalize works on the whole recording, not on In to Out. In, Out and the
-   slide stay free after it, and nothing has to be finalized twice.
+   position stay free after it, and nothing has to be finalized twice.
 6. Between Stop and Finalize the recording is cleaned and levelled, as it
    was before this work: it costs under a second, and a raw recording is at
    another loudness. Finalize adds the bleep.
@@ -65,14 +65,19 @@ Settled with him on 2026-12-21, in place of what the interface first built:
     The panel says how many words were bleeped; podio's list is kept beside
     the file.
 16. The closing's voice-over has the same tools as a bumper's.
-17. The music under a bumper is two parts: the first part, then the hit (its
-    ending). He moves the playhead and presses one key, `H`, and the hit
-    lands there; the first part runs on to it. The hit does not follow the
+17. The music under a bumper is two parts: the first part, then the sting (its
+    ending). He moves the playhead and presses one key, `H`, and the sting
+    lands there; the first part runs on to it. The sting does not follow the
     voice-over by itself. It is the slot's `musicHeadFrames`, which is how
-    many frames into the bumper the hit lands.
+    many frames into the bumper the sting lands.
 
 18. A step of one frame with the arrows plays that frame's sound, as
-    Premiere does, so that a hit or an edge can be placed by ear.
+    Premiere does, so that a sting or an edge can be placed by ear.
+
+19. The words are his: the second part of the music is the **sting**, not
+    the "hit"; where a voice-over sits in its bumper is its **position**,
+    since "slide" as a thing means nothing to him. `GLOSSARY.md` has Track,
+    Voice-over, Sting and Finalize.
 
 ## Measured
 
@@ -111,7 +116,7 @@ export interface Slot {
 }
 
 /** What a sound is in the show. The interface gives each its track. */
-export type SoundRole = "host" | "opening" | "closing" | "music" | "voiceOver";
+export type SoundRole = "host" | "opening" | "closing" | "music" | "sting" | "voiceOver";
 
 export interface Sound {
   readonly out: Range;
@@ -138,8 +143,8 @@ Rules that go with it:
   cut off there.
 - Every sound says what it is: the hosts `host`, the opening's sound
   `opening`, the stock closing sound `closing` (its `decision` the closing
-  decision when there is one), the music `music` and the voice-over
-  `voiceOver` (their `decision` the slot's).
+  decision when there is one), the music's first part `music`, its sting
+  `sting` and the voice-over `voiceOver` (their `decision` the slot's).
 
 ## The server (`docs/design/api.md` has the routes)
 
@@ -167,7 +172,7 @@ Rules that go with it:
   points show whatever is hidden. A block names what it is, and a click on
   it selects its decision. The tracks are for seeing: nothing is edited on
   them.
-- With a slot's voice-over selected: `T` picks In, Out or the slide;
+- With a slot's voice-over selected: `T` picks In, Out or the position;
   `Alt+←/→` moves the picked one a frame, with `Shift` five; `E` puts it at
   the playhead; steppers do the same. Each accepted move plays the
   transition again. In and Out are shown on the voice-over's block.

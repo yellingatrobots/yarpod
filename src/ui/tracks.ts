@@ -44,8 +44,8 @@ function soundName(state: State, sound: Sound) {
       return "Closing";
     case "music":
       return "First part";
-    case "hit":
-      return "Hit";
+    case "sting":
+      return "Sting";
     case "voiceOver": {
       const d = state.decisions.find((item) => item.id === sound.decision);
       assert(d && "slot" in d && d.slot.voiceOver, "a voice-over sound belongs to a recorded slot");

@@ -8,8 +8,8 @@ import {
 } from "../core/time.ts";
 import type { CutDecision, Decision, SegmentDecision } from "../core/types.ts";
 import { withoutCut } from "./api.ts";
-import { hitReplay } from "./hit.ts";
 import type { player } from "./player.ts";
+import { stingReplay } from "./sting.ts";
 import type { State } from "./timeline.ts";
 import {
   audition,
@@ -214,16 +214,16 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
     leave();
     preview.audition(span, false);
   }
-  function replayHit(segment: SegmentDecision) {
+  function replaySting(segment: SegmentDecision) {
     const repeat = preview.looping;
     leave();
-    preview.audition(hitReplay(actions.show(), segment, rolls.transition), repeat, true);
+    preview.audition(stingReplay(actions.show(), segment, rolls.transition), repeat, true);
   }
   return {
     bind,
     draw,
     transition,
-    replayHit,
+    replaySting,
     play,
     seek,
     step(by: -1 | 1) {

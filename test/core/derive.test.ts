@@ -229,7 +229,7 @@ describe("derive, for any episode and valid decisions", () => {
       .toSorted((a, b) => a.at - b.at);
     const music = bumpers.map((made) => [transitionMusic, made.id]);
     expect(billed("music")).toEqual(music);
-    expect(billed("hit")).toEqual(music);
+    expect(billed("sting")).toEqual(music);
     for (const sound of sounds) {
       expect(sound.role === "host").toBe(sound.source.kind === "host");
       if (sound.role === "host") expect(sound.decision).toBeNull();
@@ -702,7 +702,7 @@ describe("derive, with the show's numbers", () => {
     };
     expect(timeline.sounds.filter((sound) => sound.source.kind === "file").slice(1, 4)).toEqual([
       file(917, 1057, music, 7, "music"),
-      file(1057, 1185, music, 5322, "hit"),
+      file(1057, 1185, music, 5322, "sting"),
       file(925, 1045, recorded, 0, "voiceOver"),
     ]);
     expect(timeline.markers).toEqual([

@@ -139,7 +139,7 @@ export interface Slot {
   readonly video: Media | null;
   /** Null while nothing has been recorded. */
   readonly voiceOver: VoiceOver | null;
-  /** How much of the music's head plays before the splice to its ending. */
+  /** How many frames of the first part play before the sting. */
   readonly musicHeadFrames: Frame;
   /** The prompts as last written, kept with the decision they belong to. */
   readonly stillPrompt: string;
@@ -235,8 +235,8 @@ export type SoundSource =
     }
   | { readonly kind: "file"; readonly media: Media; readonly start: Frame };
 
-/** Under a bumper, `music` is the first part and `hit` is its ending. */
-export type SoundRole = "host" | "opening" | "closing" | "music" | "hit" | "voiceOver";
+/** Under a bumper, `music` is the first part and `sting` is its ending. */
+export type SoundRole = "host" | "opening" | "closing" | "music" | "sting" | "voiceOver";
 
 export interface Sound {
   readonly out: Range;

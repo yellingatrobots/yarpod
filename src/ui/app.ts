@@ -4,7 +4,6 @@ import type { Decision, Slot } from "../core/types.ts";
 import { getPeaks, getState, getTurns, listen, save } from "./api.ts";
 import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
-import { moveHit } from "./hit.ts";
 import { bindInspector, type History } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
 import { focusOf, focusedAction, holding, leavesPage, trimTarget } from "./keys.ts";
@@ -15,6 +14,7 @@ import { slots } from "./slots.ts";
 import { player } from "./player.ts";
 import { review } from "./review.ts";
 import { script } from "./script.ts";
+import { moveSting } from "./sting.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
 import { trimming } from "./trim.ts";
 import {
@@ -570,14 +570,14 @@ async function start() {
         throw Error(`Unknown action: ${action}`);
     }
   }
-  const hit = {
+  const sting = {
     preview,
     selected: () => current,
     state: () => state,
     busy: () => voice.busy,
     save: put,
     notify,
-    replay: hearing.replayHit,
+    replay: hearing.replaySting,
   };
   function playEdit(loop: boolean) {
     if (current.kind === "cut" && loop) {
@@ -602,7 +602,7 @@ async function start() {
     "preview",
     "loop",
     "bleep",
-    "hit",
+    "sting",
     "uncut",
     "only",
     "around",
@@ -613,7 +613,7 @@ async function start() {
     if (target === "busy") return notify("Finish the recording before trimming.");
     if (target === "voice") return voice.key(action, key);
     if (target === "cut") return trim.key(action, key);
-    if (action === "hit") return void moveHit(hit);
+    if (action === "sting") return void moveSting(sting);
     if (["zoom-in", "zoom-out", "fit"].includes(action)) return track.zoom(action);
     if (action === "uncut" || action === "only" || action === "around")
       return void hearing.play(action);

@@ -13,7 +13,7 @@ const take = voiceOver(media("/raw.wav", 120, "audio"), { range: range(20, 100) 
 const bumper = segment("topic", 300, { video: media("/clip.mp4", 48), voiceOver: take });
 const edits = fc.array(
   fc.record({
-    part: fc.constantFrom("In", "Out", "Slide"),
+    part: fc.constantFrom("In", "Out", "Position"),
     by: fc.integer({ min: -240, max: 240 }),
   }),
   { minLength: 1, maxLength: 50 },
@@ -32,7 +32,7 @@ test.prop([edits])(
   },
 );
 test.prop([edits])(
-  "In leaves each retained frame in place and Slide changes nothing but offset",
+  "In leaves each retained frame in place and Position changes nothing but offset",
   (steps) => {
     let now = take;
     for (const step of steps) {
@@ -46,7 +46,7 @@ test.prop([edits])(
         )
           expect(next.offset + frame - next.range.start).toBe(now.offset + frame - now.range.start);
       }
-      if (step.part === "Slide")
+      if (step.part === "Position")
         expect(next).toEqual({ ...now, offset: Math.max(0, now.offset + step.by) });
       now = next;
     }
@@ -181,7 +181,7 @@ it("gathers real trim actions through the repeat delay, keeping the latest Final
   ]);
   expect(accepted).toEqual([bumper.id]);
 });
-it("E sets In, Out and Slide to the playhead with T, and Alt+Left steps back", async () => {
+it("E sets In, Out and Position to the playhead with T, and Alt+Left steps back", async () => {
   const { world, writes, moves } = desk();
   const place = async () => {
     moves.key(keyAction("e")!);
@@ -206,7 +206,7 @@ it("E sets In, Out and Slide to the playhead with T, and Alt+Left steps back", a
 });
 it("reports full and partial clamps at the slot, the recording and the other edge", () => {
   const { moves, messages } = desk();
-  moves.pick("Slide");
+  moves.pick("Position");
   moves.key("trim-back-five");
   expect(messages).toEqual([]);
   moves.key("trim-back-five");

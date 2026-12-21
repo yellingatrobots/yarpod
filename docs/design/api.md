@@ -108,7 +108,7 @@ interface Turn {
   wait; 503 when more than 32 are waiting.
 - `GET /api/peaks/file?path=P`: `{ framesPerPeak: number; peaks: number[] }`,
   one loudness value from 0 to 1 per `framesPerPeak` (1) frames of the
-  sound file at the absolute path `P`, from its first frame. For the lanes
+  sound file at the absolute path `P`, from its first frame. For the tracks
   that draw a voice-over, the music and the credits' sound. `P` must be the
   file of a sound on the current timeline whose role is not `host`: 404
   otherwise. A file is measured once and kept while it does not change.
