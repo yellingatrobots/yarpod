@@ -93,7 +93,13 @@ async function heard(episode: Episode, cacheDir: string): Promise<number[]> {
     shots: [],
     markers: [],
     sounds: [
-      { out: whole, source: { kind: "host", part: "pt1", host: "josh", start: 0 }, gainDb: 0 },
+      {
+        out: whole,
+        source: { kind: "host", part: "pt1", host: "josh", start: 0 },
+        gainDb: 0,
+        role: "host",
+        decision: null,
+      },
     ],
   };
   const request = { kind: "audio", quality: "preview", range: whole } as const;

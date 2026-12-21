@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { pathToFileURL } from "node:url";
 import { loadSetupAndEnhance } from "../../src/server/deps.ts";
-import { listen, parseArguments } from "../../src/server/main.ts";
+import { configDirOf, listen, parseArguments } from "../../src/server/main.ts";
 import { getJson, startServer, tempDir } from "./helpers.ts";
 
 let servers: Server[] = [];
@@ -29,6 +29,16 @@ function aServer(): Server {
 }
 
 describe("main", () => {
+  it("uses an absolute XDG config home only, otherwise the owner's .config", () => {
+    const HOME = "/scratch/home";
+    expect(configDirOf({ HOME, XDG_CONFIG_HOME: "/scratch/config" })).toBe(
+      "/scratch/config/yarpod",
+    );
+    for (const XDG_CONFIG_HOME of [undefined, "", "relative/config"]) {
+      expect(configDirOf({ HOME, XDG_CONFIG_HOME })).toBe("/scratch/home/.config/yarpod");
+    }
+  });
+
   it("reads the episode folder, the port, --no-open and --no-propose", () => {
     expect(parseArguments(["ep29"])).toEqual({
       episodeDir: resolve("ep29"),
@@ -88,6 +98,7 @@ describe("the real core folder", () => {
         dirs: {
           ui: resolve("src/core"),
           core: resolve("src/core"),
+          config: await tempDir("config"),
           cache: await tempDir("cache"),
           final: await tempDir("final"),
           generated: await tempDir("generated"),

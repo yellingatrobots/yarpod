@@ -4,6 +4,7 @@ import { el, errorText, esc, panel } from "./view.ts";
 const labels: Record<Kind, string> = {
   "starting-point": "Starting point",
   "voice-over": "Voice-over",
+  finalize: "Finalize voice-over",
   learn: "Learn",
   stills: "Still candidates",
   bakeoff: "Bake-off",
@@ -58,6 +59,8 @@ function detail(event: Job) {
       return `Proposal ${event.result.proposal}`;
     case "voice-over":
       return "Take prepared";
+    case "finalize":
+      return `${bleepCount(event.result.bleeps)}${line(event.result.media.path)}`;
     case "learn":
       return event.result.lesson ? `Draft ${esc(event.result.lesson)}` : "Nothing to learn.";
     case "video":
@@ -69,6 +72,10 @@ function detail(event: Job) {
     case "bakeoff":
       return `${event.result.filter((c) => "media" in c).length} of ${event.result.length} videos ready`;
   }
+}
+
+export function bleepCount(count: number) {
+  return `${count} ${count === 1 ? "word" : "words"} bleeped`;
 }
 
 export function dollars(credits: number, ledger: Ledger) {
@@ -84,6 +91,7 @@ export function jobs(
   const owners = new Map<string, Owner>();
   const tray = el("#tray");
   const render = el<HTMLButtonElement>("#render");
+  const refusal = el("#render-error");
   const propose = el<HTMLButtonElement>("#propose");
   let ledger: Ledger | undefined;
   let requestNumber = 0;
@@ -124,9 +132,10 @@ export function jobs(
     count.classList.toggle("busy", active.length > 0);
     const final = active.find((job) => job.kind === "render");
     render.disabled = !!final;
-    render.textContent = final
-      ? (final.message ?? `Rendering ${Math.round((final.progress ?? 0) * 100)}%`)
-      : "Render & master";
+    if (final) {
+      refusal.hidden = true;
+      render.textContent = final.message ?? `Rendering ${Math.round((final.progress ?? 0) * 100)}%`;
+    } else render.textContent = "Render & master";
     propose.disabled = active.some((job) => job.kind === "starting-point");
     propose.textContent = propose.disabled ? "Running…" : "Run again";
     el("#starting").classList.toggle("busy", propose.disabled);
@@ -172,24 +181,34 @@ export function jobs(
     panel(tray.hidden ? "tray" : undefined);
     void balance();
   };
+  el("#render-error button").onclick = () => {
+    refusal.hidden = true;
+  };
   render.onclick = async () => {
     render.disabled = true;
     try {
       await start("render", "/api/render", { master: true });
+      // A completion can reach the job book before the POST returns.
+      refusal.hidden = true;
       panel("tray");
     } catch (error) {
-      notify(errorText(error));
+      el("#render-error span").textContent = errorText(error);
+      refusal.hidden = false;
       draw();
     }
   };
-  void balance();
-  get<Job[]>("/api/jobs")
-    .then((snapshot) => {
+  async function refresh() {
+    try {
+      const snapshot = await get<Job[]>("/api/jobs");
       for (const event of snapshot) receive(event, true);
       draw();
-    })
-    .catch((error) => notify(errorText(error)));
+    } catch (error) {
+      notify(errorText(error));
+    }
+  }
+  void balance();
   return {
+    refresh,
     receive,
     start,
     balance,

@@ -10,7 +10,9 @@ import {
   keyAction,
   leavesPage,
   repeatsWhileHeld,
+  trimTarget,
 } from "../../src/ui/keys.ts";
+import { closing, cut, segment } from "../core/scenario.ts";
 
 const page = readFileSync(new URL("../../src/ui/index.html", import.meta.url), "utf8");
 
@@ -34,6 +36,11 @@ it("plays uncut, the cut only, or around the join and preserves Loop", () => {
   expect(keyAction("a")).toBe("around");
   expect(keyAction("shift+k")).toBe("around");
   expect(keyAction("r")).toBe("loop");
+});
+
+it("puts the hit at the playhead once per press of H", () => {
+  expect(keyAction("h")).toBe("hit");
+  expect(repeatsWhileHeld("hit")).toBe(false);
 });
 
 it("zooms in, out and to fit", () => {
@@ -133,6 +140,21 @@ const chords = [
   ["arrowleft", { shiftKey: true }, "trim-back-five"],
   ["arrowright", { shiftKey: true }, "trim-forward-five"],
 ] as const;
+it("routes only editing keys to slots or cuts, never to either during recording", () => {
+  const actions = [
+    keyAction("t"),
+    keyAction("e"),
+    ...chords.map(([key, modifiers]) => keyAction(key, { ...modifiers, altKey: true })),
+  ];
+  for (const decision of [closing(), segment("first", 0), cut("join", 20, 40)]) {
+    for (const action of actions) {
+      expect(trimTarget(action!, decision, false)).toBe(decision.kind === "cut" ? "cut" : "voice");
+      expect(trimTarget(action!, decision, true)).toBe("busy");
+    }
+    expect(trimTarget("forward", decision, false)).toBeNull();
+  }
+});
+
 it("never leaves Alt with an arrow to the browser, whose Back and Forward it is", () => {
   for (const [key, shift] of chords) {
     expect(leavesPage(key, { ...shift, altKey: true })).toBe(true);

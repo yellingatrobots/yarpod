@@ -20,6 +20,7 @@ import type {
   SharePreset,
   ShowDecision,
   Slot,
+  VoiceOver,
   Word,
 } from "../../src/core/types.ts";
 
@@ -123,6 +124,16 @@ export const slot = (parts: Partial<Slot> = {}): Slot => {
     ...parts,
   };
 };
+/** A recording as a voice-over: whole, 8 frames into its slot, not finalized, unless `parts` say otherwise. */
+export const voiceOver = (recorded: Media, parts: Partial<VoiceOver> = {}): VoiceOver => {
+  return {
+    recorded,
+    finalized: null,
+    range: { start: 0, end: recorded.frames },
+    offset: 8,
+    ...parts,
+  };
+};
 export const segment = (id: string, at: Frame, parts: Partial<Slot> = {}): SegmentDecision => {
   return { ...base, id, kind: "segment", at, title: id, slot: slot(parts) };
 };
@@ -165,25 +176,59 @@ const aPartSpec: fc.Arbitrary<PartSpec> = fc.record({
 
 export const anEpisode = fc.array(aPartSpec, { minLength: 1, maxLength: 2 }).map(episodeOf);
 
+/** `start` and `length` pick the In and the Out inside the recording, whatever its length. */
+interface VoiceOverSeed {
+  readonly frames: Frame;
+  readonly start: number;
+  readonly length: number;
+  readonly offset: Frame;
+  readonly finalized: boolean;
+}
+
 interface SlotSeed {
   readonly video: Frame | null;
-  readonly voiceOver: Frame | null;
+  readonly voiceOver: VoiceOverSeed | null;
   readonly musicHeadFrames: Frame;
 }
 
+const aVoiceOver: fc.Arbitrary<VoiceOverSeed> = fc.record({
+  frames: fc.integer({ min: 1, max: 500 }),
+  // Often the whole recording, as it is before anyone trims it.
+  start: fc.oneof(fc.constant(0), fc.nat()),
+  length: fc.oneof(fc.constant(-1), fc.nat()),
+  // The measured 8, near the start of the slot, or far enough to pass the end of the show.
+  offset: fc.oneof(
+    fc.constant(8),
+    fc.integer({ min: 0, max: 48 }),
+    fc.integer({ min: 0, max: 700 }),
+  ),
+  finalized: fc.boolean(),
+});
+
 const aSlot: fc.Arbitrary<SlotSeed> = fc.record({
   video: fc.option(fc.integer({ min: 1, max: 400 }), { nil: null }),
-  voiceOver: fc.option(fc.integer({ min: 1, max: 500 }), { nil: null }),
+  voiceOver: fc.option(aVoiceOver, { nil: null }),
   musicHeadFrames: fc.integer({ min: 96, max: 220 }),
 });
+
+function voiceOverOf(seed: VoiceOverSeed, name: string): VoiceOver {
+  const start = seed.start % seed.frames;
+  const room = seed.frames - start;
+  const length = seed.length === -1 ? room : 1 + (seed.length % room);
+  return {
+    recorded: media(`/episode/yarpod/${name}_prepped.wav`, seed.frames, "audio"),
+    finalized: seed.finalized
+      ? media(`/episode/yarpod/${name}_final.wav`, seed.frames, "audio")
+      : null,
+    range: { start, end: start + length },
+    offset: seed.offset,
+  };
+}
 
 function slotOf(seed: SlotSeed, name: string): Slot {
   return slot({
     video: seed.video === null ? null : media(`/episode/yarpod/${name}.mp4`, seed.video),
-    voiceOver:
-      seed.voiceOver === null
-        ? null
-        : media(`/episode/yarpod/${name}.wav`, seed.voiceOver, "audio"),
+    voiceOver: seed.voiceOver === null ? null : voiceOverOf(seed.voiceOver, name),
     musicHeadFrames: seed.musicHeadFrames,
   });
 }

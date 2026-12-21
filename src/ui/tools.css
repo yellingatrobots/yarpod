@@ -334,6 +334,35 @@ meter::-moz-meter-bar {
 #voice button {
   font-size: 13px;
 }
+#voice-trim {
+  display: grid;
+  gap: 5px;
+}
+#voice-trim button {
+  padding: 5px 4px;
+  font-size: 12px;
+}
+#voice-trim .pick-edge {
+  min-width: 46px;
+}
+#voice-trim .tc {
+  font-size: 13px;
+}
+#final-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--accent);
+  font-size: 13px;
+}
+#final-status p {
+  flex-basis: 100%;
+}
+#finalize {
+  margin-left: auto;
+  padding: 7px 14px;
+}
 #record {
   margin-left: auto;
   color: var(--coral);
@@ -709,7 +738,7 @@ meter::-moz-meter-bar {
   color: #ffd269;
   padding: 0;
 }
-#flags .bleep {
+#tracks .bleep {
   position: absolute;
   z-index: 2;
   transform: translateX(-50%);
@@ -717,13 +746,7 @@ meter::-moz-meter-bar {
   width: max(9px, var(--length));
   height: 15px;
 }
-#flags .bleep.josh {
-  bottom: 30px;
-}
-.board #flags .bleep.josh {
-  bottom: 50%;
-}
-#flags .bleep::before {
+#tracks .bleep::before {
   content: "";
   flex: none;
   width: max(5px, var(--length));
@@ -732,7 +755,7 @@ meter::-moz-meter-bar {
   background: currentColor;
   box-shadow: 0 0 0 1px #17191f;
 }
-#flags .bleep:hover {
+#tracks .bleep:hover {
   color: white;
   z-index: 3;
 }

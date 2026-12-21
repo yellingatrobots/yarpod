@@ -17,6 +17,8 @@ import type {
   Episode,
   HostId,
   Shot,
+  Sound,
+  SoundRole,
   Timeline,
 } from "../../src/core/types.ts";
 import {
@@ -33,7 +35,10 @@ import {
   picture,
   segment,
   show,
+  voiceOver,
 } from "./scenario.ts";
+
+type VoiceOverOf = ReturnType<typeof voiceOver>;
 
 type Kind<K extends Decision["kind"]> = Extract<Decision, { kind: K }>;
 
@@ -148,7 +153,89 @@ function hostAfter(join: Join): HostId | null {
   return join.before?.host === join.after.host ? otherHost(join.after.host) : join.after.host;
 }
 
+/**
+ * The first output frame of every slot that plays, by the id of its decision, and the
+ * length of the show: arithmetic on the decisions, without the timeline.
+ */
+function slotStartsOf(decisions: readonly Decision[]): {
+  readonly starts: ReadonlyMap<string, Frame>;
+  readonly frames: Frame;
+} {
+  const cuts = ofKind(decisions, "cut");
+  const showRange = ofKind(decisions, "show")[0]!.range;
+  const showStart = played(ofKind(decisions, "coldOpen")[0]?.range, cuts) + 417;
+  const starts = new Map<string, Frame>();
+  let videoFrames = 0;
+  for (const made of ofKind(decisions, "segment").toSorted((a, b) => a.at - b.at)) {
+    if (made.slot.video === null) continue;
+    const before = played({ start: showRange.start, end: made.at }, cuts);
+    starts.set(made.id, showStart + before + videoFrames);
+    videoFrames += made.slot.video.frames;
+  }
+  const closingStart = showStart + played(showRange, cuts) + videoFrames;
+  const closingId = ofKind(decisions, "closing")[0]?.id;
+  if (closingId !== undefined) starts.set(closingId, closingStart);
+  return { starts, frames: closingStart + 295 };
+}
+
+const byDecision = (a: Sound, b: Sound): number => (a.decision! < b.decision! ? -1 : 1);
+
 describe("derive, for any episode and valid decisions", () => {
+  test.prop([aScenario])(
+    "a voice-over that plays is one sound: its In to its Out, at its offset into its slot",
+    (given) => {
+      const { episode, decisions } = given;
+      const { starts, frames } = slotStartsOf(decisions);
+      const expected: Sound[] = [];
+      for (const made of [...ofKind(decisions, "segment"), ...ofKind(decisions, "closing")]) {
+        const { voiceOver: voice } = made.slot;
+        const slotStart = starts.get(made.id);
+        // A segment without a video does not stop the show: its voice-over is not heard.
+        if (voice === null || slotStart === undefined) continue;
+        const start = slotStart + voice.offset;
+        // What reaches past the end of the show is cut off there.
+        if (start >= frames) continue;
+        const end = Math.min(start + (voice.range.end - voice.range.start), frames);
+        expected.push({
+          out: { start, end },
+          source: {
+            kind: "file",
+            media: voice.finalized === null ? voice.recorded : voice.finalized,
+            start: voice.range.start,
+          },
+          gainDb: 0,
+          role: "voiceOver",
+          decision: made.id,
+        });
+      }
+      const heard = derive(episode, decisions).sounds.filter((sound) => sound.role === "voiceOver");
+      expect(heard.toSorted(byDecision)).toEqual(expected.toSorted(byDecision));
+    },
+  );
+
+  test.prop([aScenario])("every sound says what it is and which decision is behind it", (given) => {
+    const { episode, decisions } = given;
+    const { sounds } = derive(episode, decisions);
+    const { opening, closing: stock, transitionMusic } = episode.assets;
+    const billed = (role: SoundRole) =>
+      sounds
+        .filter((sound) => sound.role === role)
+        .map((sound) => [sound.source.kind === "file" ? sound.source.media : null, sound.decision]);
+    expect(billed("opening")).toEqual([[opening, null]]);
+    expect(billed("closing")).toEqual([[stock, ofKind(decisions, "closing")[0]?.id ?? null]]);
+    // The head and the ending, for each bumper in the order they play.
+    const bumpers = ofKind(decisions, "segment")
+      .filter((made) => made.slot.video !== null)
+      .toSorted((a, b) => a.at - b.at);
+    const music = bumpers.map((made) => [transitionMusic, made.id]);
+    expect(billed("music")).toEqual(music);
+    expect(billed("hit")).toEqual(music);
+    for (const sound of sounds) {
+      expect(sound.role === "host").toBe(sound.source.kind === "host");
+      if (sound.role === "host") expect(sound.decision).toBeNull();
+    }
+  });
+
   test.prop([aScenario])("the shots tile the timeline and no shot or sound is empty", (given) => {
     const timeline = derive(given.episode, given.decisions);
     let end = 0;
@@ -495,6 +582,8 @@ describe("derive, with the show's numbers", () => {
       out: { start: 328, end: 857 },
       source: { kind: "file", media: episode.assets.opening, start: 0 },
       gainDb: 0,
+      role: "opening",
+      decision: null,
     });
     expect(timeline.markers).toEqual([
       { decision: "cold", kind: "coldOpen", out: 0 },
@@ -520,7 +609,13 @@ describe("derive, with the show's numbers", () => {
         [{ start: 417, end: 1317 }, "pt1", 0] as const,
         [{ start: 1317, end: 2017 }, "pt2", 100] as const,
       ].flatMap(([out, part, start]) =>
-        HOSTS.map((host) => ({ out, source: { kind: "host", part, host, start }, gainDb: 0 })),
+        HOSTS.map((host) => ({
+          out,
+          source: { kind: "host", part, host, start },
+          gainDb: 0,
+          role: "host",
+          decision: null,
+        })),
       ),
     );
     expect(timeline.markers).toContainEqual({ decision: "c", kind: "cut", out: 1317 });
@@ -583,10 +678,10 @@ describe("derive, with the show's numbers", () => {
   it("stops the conversation for a bumper, with its music and voice-over", () => {
     const episode = episodeOf([{ frames: 2000 }]);
     const video = media("/bumper.mp4", 193);
-    const voiceOver = media("/voice.wav", 120, "audio");
+    const recorded = media("/voice.wav", 120, "audio");
     const timeline = derive(episode, [
       show(0, 2000),
-      segment("news", 500, { video, voiceOver, musicHeadFrames: 140 }),
+      segment("news", 500, { video, voiceOver: voiceOver(recorded), musicHeadFrames: 140 }),
       segment("mail", 900),
     ]);
     expect(timeline.shots[2]).toEqual({
@@ -596,19 +691,70 @@ describe("derive, with the show's numbers", () => {
     });
     expect(outToSource(episode, timeline, 1110)).toBe(500);
     const music = episode.assets.transitionMusic;
-    const file = (start: Frame, end: Frame, from: unknown, at: Frame) => {
-      return { out: { start, end }, source: { kind: "file", media: from, start: at }, gainDb: 0 };
+    const file = (start: Frame, end: Frame, from: unknown, at: Frame, role: SoundRole) => {
+      return {
+        out: { start, end },
+        source: { kind: "file", media: from, start: at },
+        gainDb: 0,
+        role,
+        decision: "news",
+      };
     };
     expect(timeline.sounds.filter((sound) => sound.source.kind === "file").slice(1, 4)).toEqual([
-      file(917, 1057, music, 7),
-      file(1057, 1185, music, 5322),
-      file(925, 1045, voiceOver, 0),
+      file(917, 1057, music, 7, "music"),
+      file(1057, 1185, music, 5322, "hit"),
+      file(925, 1045, recorded, 0, "voiceOver"),
     ]);
     expect(timeline.markers).toEqual([
       { decision: "show", kind: "show", out: 417 },
       { decision: "news", kind: "segment", out: 917 },
       { decision: "mail", kind: "segment", out: 1510 },
     ]);
+  });
+
+  it("plays the finalized file in place of the recorded one, at the same place", () => {
+    const episode = episodeOf([{ frames: 2000 }]);
+    const video = media("/bumper.mp4", 193);
+    const recorded = media("/voice_prepped.wav", 120, "audio");
+    const finalized = media("/voice_final.wav", 120, "audio");
+    const heard = (voice: VoiceOverOf) =>
+      derive(episode, [show(0, 2000), segment("news", 500, { video, voiceOver: voice })])
+        .sounds.filter((sound) => sound.role === "voiceOver")
+        .map((sound) => [sound.out, sound.source]);
+    expect(heard(voiceOver(recorded))).toEqual([
+      [
+        { start: 925, end: 1045 },
+        { kind: "file", media: recorded, start: 0 },
+      ],
+    ]);
+    expect(heard(voiceOver(recorded, { finalized }))).toEqual([
+      [
+        { start: 925, end: 1045 },
+        { kind: "file", media: finalized, start: 0 },
+      ],
+    ]);
+  });
+
+  it("moves a voice-over with its In, its Out and its offset", () => {
+    const episode = episodeOf([{ frames: 2000 }]);
+    const video = media("/bumper.mp4", 193);
+    const recorded = media("/voice.wav", 120, "audio");
+    const heard = (parts: Partial<VoiceOverOf>) =>
+      derive(episode, [
+        show(0, 2000),
+        segment("news", 500, { video, voiceOver: voiceOver(recorded, parts) }),
+      ])
+        .sounds.filter((sound) => sound.role === "voiceOver")
+        .map((sound) => [sound.out.start, sound.out.end, (sound.source as { start: Frame }).start]);
+    // The bumper starts at 917. Whole, 8 frames in.
+    expect(heard({})).toEqual([[925, 1045, 0]]);
+    // A later In reads later and plays shorter; it does not start later.
+    expect(heard({ range: { start: 30, end: 120 } })).toEqual([[925, 1015, 30]]);
+    // An earlier Out stops earlier.
+    expect(heard({ range: { start: 0, end: 90 } })).toEqual([[925, 1015, 0]]);
+    // The offset slides it: at the first frame of the bumper, and on past its end at 1110.
+    expect(heard({ offset: 0 })).toEqual([[917, 1037, 0]]);
+    expect(heard({ range: { start: 30, end: 90 }, offset: 150 })).toEqual([[1067, 1127, 30]]);
   });
 
   it("ends a cover leg where a bumper starts", () => {
@@ -761,8 +907,11 @@ describe("derive, with the show's numbers", () => {
   it("plays the closing slot's video, then black, under the stock sound", () => {
     const episode = episodeOf([{ frames: 1000 }]);
     const video = media("/closing.mp4", 200);
-    const voiceOver = media("/closing.wav", 400, "audio");
-    const timeline = derive(episode, [show(0, 1000), closing({ video, voiceOver })]);
+    const recorded = media("/closing.wav", 400, "audio");
+    const timeline = derive(episode, [
+      show(0, 1000),
+      closing({ video, voiceOver: voiceOver(recorded) }),
+    ]);
     expect(timeline.shots.slice(-2)).toEqual([
       {
         out: { start: 1417, end: 1617 },
@@ -776,11 +925,15 @@ describe("derive, with the show's numbers", () => {
         out: { start: 1417, end: 1712 },
         source: { kind: "file", media: episode.assets.closing, start: 0 },
         gainDb: 0,
+        role: "closing",
+        decision: "closing",
       },
       {
         out: { start: 1425, end: 1712 },
-        source: { kind: "file", media: voiceOver, start: 0 },
+        source: { kind: "file", media: recorded, start: 0 },
         gainDb: 0,
+        role: "voiceOver",
+        decision: "closing",
       },
     ]);
     expect(timeline.markers.at(-1)).toEqual({ decision: "closing", kind: "closing", out: 1417 });
@@ -922,9 +1075,8 @@ describe("derive, with the show's numbers", () => {
     const relative = segment("s", 10, { video: media("bumper.mp4", 100) });
     expect(() => derive(episode, [show(0, 1000), relative])).toThrow(/assertion failed.*absolute/);
     const silent = { ...media("/voice.wav", 100, "audio"), hasAudio: false };
-    expect(() => derive(episode, [show(0, 1000), segment("s", 10, { voiceOver: silent })])).toThrow(
-      /assertion failed.*sound/,
-    );
+    const mute = segment("s", 10, { voiceOver: voiceOver(silent) });
+    expect(() => derive(episode, [show(0, 1000), mute])).toThrow(/assertion failed.*sound/);
     const negative = segment("s", 10, { video: { ...media("/bumper.mp4", 100), width: -1 } });
     expect(() => derive(episode, [show(0, 1000), negative])).toThrow(
       /assertion failed.*slot\.video\.width/,

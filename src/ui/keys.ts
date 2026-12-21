@@ -1,9 +1,17 @@
+import type { Decision } from "../core/types.ts";
+
 export const trimSteps: Readonly<Record<string, number>> = {
   "trim-back": -1,
   "trim-forward": 1,
   "trim-back-five": -5,
   "trim-forward-five": 5,
 };
+
+export function trimTarget(action: string, decision: Decision, busy: boolean) {
+  if (action !== "edge" && action !== "extend" && !Object.hasOwn(trimSteps, action)) return null;
+  if (busy) return "busy";
+  return "slot" in decision ? "voice" : "cut";
+}
 
 /**
  * What each key does outside a text box, a select or a slider, where keys keep
@@ -32,6 +40,7 @@ export const KEYS: Readonly<Record<string, string>> = {
   "shift+k": "around",
   t: "edge",
   e: "extend",
+  h: "hit",
   "alt+arrowleft": "trim-back",
   "alt+arrowright": "trim-forward",
   "alt+shift+arrowleft": "trim-back-five",

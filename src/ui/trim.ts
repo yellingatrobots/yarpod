@@ -27,10 +27,14 @@ const pauseMs = 180;
 // Outlasts the 90 s deadline of the save being waited for.
 const waitsMax = Math.ceil(100_000 / pauseMs);
 
-export function gather(actions: Changes) {
-  let draft: Draft | undefined;
+/** Serialize bursts. A move during a save builds on the draft, then on the accepted revision. */
+export function bursts<Base extends Decision, Edit extends { base: Base }>(actions: {
+  save: (draft: Edit) => Promise<Base | "busy" | undefined>;
+  changed: () => void;
+  notify: (message: string) => void;
+}) {
+  let draft: Edit | undefined;
   let saving = false;
-  let replay = false;
   let waits = 0;
   const held = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -40,76 +44,86 @@ export function gather(actions: Changes) {
     // Merge successive taps, but never start the timer during keyboard auto-repeat.
     if (draft && !saving && !held.size) timer = setTimeout(flush, pauseMs);
   }
-  function giveUp(reason: string) {
-    draft = undefined;
-    waits = 0;
-    actions.notify(`${reason} The move was given up.`);
-    actions.changed();
-  }
-  /** Every accepted change replaces the cut. The move is what was gathered, not where it began. */
-  function rebased(gathered: Draft, now: CutDecision): Draft {
-    if (gathered.base === now) return gathered;
-    const at = (edge: Edge) =>
-      gathered.placed.has(edge)
-        ? gathered.range[edge]
-        : now.range[edge] + gathered.range[edge] - gathered.base.range[edge];
-    return { base: now, range: { start: at("start"), end: at("end") }, placed: gathered.placed };
-  }
   async function flush() {
     if (!draft || saving) return;
-    const now = actions.current(draft.base.id);
-    if (!now) return giveUp("The cut was removed while trimming.");
-    draft = rebased(draft, now);
-    const { base, range } = draft;
-    if (range.start === base.range.start && range.end === base.range.end) {
-      draft = undefined;
-      actions.changed();
-      return;
-    }
+    const sent = draft;
     saving = true;
-    let accepted: Awaited<ReturnType<Changes["save"]>>;
     try {
-      accepted = await actions.save(base, range);
+      const accepted = await actions.save(sent);
+      if (accepted === "busy") {
+        if (++waits > waitsMax)
+          throw Error("Another change is still saving. The move was given up.");
+      } else {
+        waits = 0;
+        if (!accepted || draft === sent) draft = undefined;
+        else draft.base = accepted;
+      }
     } catch (error) {
       draft = undefined;
       waits = 0;
       actions.notify(errorText(error));
-      actions.changed();
-      return;
     } finally {
       saving = false;
+      actions.changed();
+      schedule();
     }
-    if (accepted === "busy") {
-      if (++waits > waitsMax) return giveUp("Another change is still saving.");
-    } else {
-      waits = 0;
-      if (!accepted || draft.range === range) draft = undefined;
-      else draft.base = accepted;
-    }
-    actions.changed();
-    schedule();
-  }
-  function move(cut: CutDecision, edit: Move) {
-    if (draft && draft.base.id !== cut.id) return actions.notify("Still saving the previous cut.");
-    const range = draft?.range ?? cut.range;
-    const value = "by" in edit ? range[edit.edge] + edit.by : edit.to;
-    if (value < 0) return actions.notify("Outside the recording");
-    replay = true;
-    draft ??= { base: cut, range, placed: new Set() };
-    draft.range = { ...range, [edit.edge]: value };
-    if ("to" in edit) draft.placed.add(edit.edge);
-    if (edit.held) held.add(edit.held);
-    actions.changed();
-    schedule();
   }
   return {
-    move,
+    set(next: Edit, key?: string) {
+      draft = next;
+      if (key) held.add(key);
+      actions.changed();
+      schedule();
+    },
+    get draft() {
+      return draft;
+    },
     /** Every trim key is a chord with Alt: letting go of Alt lets go of them all. */
-    release(key?: string) {
+    release: (key?: string) => {
       if (key === undefined || key === "alt") held.clear();
       else if (!held.delete(key)) return;
       schedule();
     },
+  };
+}
+
+export function gather(actions: Changes) {
+  let replay = false;
+  const batch = bursts<CutDecision, Draft>({
+    ...actions,
+    async save(draft) {
+      const now = actions.current(draft.base.id);
+      if (!now) throw Error("The cut was removed while trimming. The move was given up.");
+      // A revision replaces the cut. Preserve relative moves but keep explicitly placed edges fixed.
+      if (draft.base !== now) {
+        const at = (edge: Edge) =>
+          draft.placed.has(edge)
+            ? draft.range[edge]
+            : now.range[edge] + draft.range[edge] - draft.base.range[edge];
+        draft.range = { start: at("start"), end: at("end") };
+        draft.base = now;
+      }
+      if (draft.range.start === now.range.start && draft.range.end === now.range.end) return;
+      return actions.save(now, draft.range);
+    },
+  });
+  return {
+    move(cut: CutDecision, edit: Move) {
+      const draft = batch.draft;
+      if (draft && draft.base.id !== cut.id)
+        return actions.notify("Still saving the previous cut.");
+      const range = draft?.range ?? cut.range;
+      const value = "by" in edit ? range[edit.edge] + edit.by : edit.to;
+      if (value < 0) return actions.notify("Outside the recording");
+      replay = true;
+      const placed = new Set(draft?.placed);
+      if ("to" in edit) placed.add(edit.edge);
+      batch.set(
+        { base: draft?.base ?? cut, range: { ...range, [edit.edge]: value }, placed },
+        edit.held,
+      );
+    },
+    release: batch.release,
     silence() {
       replay = false;
     },
@@ -117,7 +131,7 @@ export function gather(actions: Changes) {
       return replay;
     },
     get draft() {
-      return draft;
+      return batch.draft;
     },
   };
 }
@@ -198,7 +212,7 @@ export function trimming(actions: Actions) {
   }
   function key(action: string, held?: string) {
     const cut = actions.selected();
-    if (cut.kind !== "cut") return actions.notify("Select a cut first.");
+    if (cut.kind !== "cut") return actions.notify("Select a cut or a recorded slot first.");
     if (action === "edge") {
       edge = edge === "start" ? "end" : "start";
       draw();

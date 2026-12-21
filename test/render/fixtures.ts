@@ -78,6 +78,8 @@ export function edit(episode: Episode, clip: Media): Timeline {
       out,
       source: { kind: "host", part, host, start } as const,
       gainDb: 0,
+      role: "host" as const,
+      decision,
     }));
   }
   return {
@@ -103,12 +105,20 @@ export function edit(episode: Episode, clip: Media): Timeline {
       ...mics(range(0, 48), 14400),
       ...mics(range(48, 96), 15601),
       // Only 528 complete audio frames: the stock rule's 529th is tested as an overrun.
-      { out: range(96, 624), source: { kind: "file", media: opening, start: 0 }, gainDb: 0 },
+      {
+        out: range(96, 624),
+        source: { kind: "file", media: opening, start: 0 },
+        gainDb: 0,
+        role: "opening",
+        decision,
+      },
       ...mics(range(513, 624), 15649),
       {
         out: range(624, 720),
         source: { kind: "file", media: transitionMusic, start: 7 },
         gainDb: -10,
+        role: "music",
+        decision,
       },
     ],
   };

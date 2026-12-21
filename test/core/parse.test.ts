@@ -6,7 +6,7 @@ import { fc, test } from "@fast-check/vitest";
 import { describe, expect, it } from "vitest";
 import { derive } from "../../src/core/derive.ts";
 import { DecisionError, parseDecisions, parseEpisode } from "../../src/core/parse.ts";
-import type { Decision, Episode, Media } from "../../src/core/types.ts";
+import type { Decision, Episode, Media, VoiceOver } from "../../src/core/types.ts";
 import {
   aScenario,
   anEpisode,
@@ -20,6 +20,7 @@ import {
   picture,
   segment,
   show,
+  voiceOver,
 } from "./scenario.ts";
 
 const throughJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
@@ -31,6 +32,131 @@ describe("parseDecisions", () => {
     expect(derive(given.episode, parsed).frames).toBeGreaterThan(0);
   });
 
+  test.prop([aScenario])("what it returns parses to itself", (given) => {
+    const parsed = parseDecisions(throughJson(given.decisions), given.episode);
+    expect(parseDecisions(throughJson(parsed), given.episode)).toEqual(parsed);
+  });
+
+  test.prop([aScenario])(
+    "reads a voice-over stored as a bare file as that recording: whole, 8 frames in, not finalized",
+    (given) => {
+      const slotted = (decision: Decision) =>
+        (decision.kind === "segment" || decision.kind === "closing") &&
+        decision.slot.voiceOver !== null
+          ? { decision, slot: decision.slot, recorded: decision.slot.voiceOver.recorded }
+          : null;
+      const stored = given.decisions.map((decision) => {
+        const found = slotted(decision);
+        if (found === null) return decision;
+        return { ...decision, slot: { ...found.slot, voiceOver: found.recorded } };
+      });
+      const expected = given.decisions.map((decision) => {
+        const found = slotted(decision);
+        if (found === null) return decision;
+        const { recorded } = found;
+        const range = { start: 0, end: recorded.frames };
+        const read: VoiceOver = { recorded, finalized: null, range, offset: 8 };
+        return { ...decision, slot: { ...found.slot, voiceOver: read } };
+      });
+      const parsed = parseDecisions(throughJson(stored), given.episode);
+      expect(parsed).toEqual(expected);
+      expect(parseDecisions(throughJson(parsed), given.episode)).toEqual(parsed);
+    },
+  );
+
+  /** One way to break each rule about a voice-over, and the field the refusal names. */
+  const breakages: [string, (voice: VoiceOver) => unknown, RegExp][] = [
+    [
+      "a recording without a frame",
+      (voice) => ({ ...voice, recorded: { ...voice.recorded, frames: 0 } }),
+      /has a voice-over whose recorded has no frame/,
+    ],
+    [
+      "a recording without sound",
+      (voice) => ({ ...voice, recorded: { ...voice.recorded, hasAudio: false } }),
+      /has a voice-over whose recorded has no sound/,
+    ],
+    [
+      "a finalized file without sound",
+      (voice) => ({ ...voice, finalized: { ...voice.recorded, hasAudio: false } }),
+      /has a voice-over whose finalized has no sound/,
+    ],
+    [
+      "a finalized file a frame longer than the recording",
+      (voice) => {
+        const frames = voice.recorded.frames + 1;
+        return { ...voice, finalized: { ...voice.recorded, frames } };
+      },
+      /has a voice-over whose finalized has \d+ frames, not the \d+ of its recorded/,
+    ],
+    [
+      "a finalized file a frame shorter than the recording",
+      (voice) => {
+        const frames = voice.recorded.frames - 1;
+        return { ...voice, finalized: { ...voice.recorded, frames } };
+      },
+      /has a voice-over whose finalized has \d+ frames, not the \d+ of its recorded/,
+    ],
+    [
+      "a finalized file that is the recording itself, which podio never bleeped",
+      (voice) => ({ ...voice, finalized: { ...voice.recorded } }),
+      /has a voice-over whose finalized is the same file as its recorded/,
+    ],
+    [
+      "a finalized file that is missing",
+      (voice) => ({ ...voice, finalized: undefined }),
+      /slot\.voiceOver\.finalized is not an object/,
+    ],
+    [
+      "an empty range",
+      (voice) => ({ ...voice, range: { start: voice.range.start, end: voice.range.start } }),
+      /has a voice-over whose range is empty/,
+    ],
+    [
+      "a range a frame past the recording",
+      (voice) => {
+        const end = voice.recorded.frames + 1;
+        return { ...voice, range: { start: voice.range.start, end } };
+      },
+      /has a voice-over whose range ends at frame \d+, past the \d+ frames of its recorded/,
+    ],
+    [
+      "a range that ends before it starts",
+      (voice) => ({ ...voice, range: { start: voice.range.end, end: voice.range.start } }),
+      /slot\.voiceOver\.range ends before it starts/,
+    ],
+    [
+      "an offset before the slot",
+      (voice) => ({ ...voice, offset: -1 }),
+      /slot\.voiceOver\.offset is not a whole number of frames, zero or more/,
+    ],
+    [
+      "an offset that is not whole frames",
+      (voice) => ({ ...voice, offset: voice.offset + 0.5 }),
+      /slot\.voiceOver\.offset is not a whole number of frames, zero or more/,
+    ],
+  ];
+  test.prop([aScenario, fc.nat(), fc.constantFrom(...breakages)])(
+    "refuses a voice-over that breaks one rule, naming the field",
+    (given, pick, [_name, broken, message]) => {
+      const filled = given.decisions.flatMap((decision, index) =>
+        (decision.kind === "segment" || decision.kind === "closing") &&
+        decision.slot.voiceOver !== null
+          ? [{ index, decision, voice: decision.slot.voiceOver }]
+          : [],
+      );
+      fc.pre(filled.length > 0);
+      const { index, decision, voice } = filled[pick % filled.length]!;
+      const changed = given.decisions.map((other, at) =>
+        at === index
+          ? { ...decision, slot: { ...decision.slot, voiceOver: broken(voice) } }
+          : other,
+      );
+      expect(() => parseDecisions(throughJson(changed), given.episode)).toThrow(DecisionError);
+      expect(() => parseDecisions(throughJson(changed), given.episode)).toThrow(message);
+    },
+  );
+
   const active = [{ start: 0, end: 200 }];
   const whole = episodeOf([{ frames: 1000, shares: [active] }, { frames: 1000 }]);
   // The share stopped recording after 200 frames.
@@ -41,6 +167,7 @@ describe("parseDecisions", () => {
     return { kind: "share", share: id, preset: "overlay", corner: "bottomRight" } as const;
   };
   const twoUp = { kind: "twoUp" } as const;
+  const mute: Media = { ...media("/mute.mp4", 100), hasAudio: false };
   const valid: Decision[] = [
     coldOpen(0, 100),
     show(100, 2000),
@@ -99,8 +226,32 @@ describe("parseDecisions", () => {
     ],
     [
       "a voice-over without sound",
-      [...valid, segment("t", 600, { voiceOver: { ...media("/mute.mp4", 100), hasAudio: false } })],
-      /segment "t" has a voice-over without sound/,
+      [...valid, segment("t", 600, { voiceOver: voiceOver(mute) })],
+      /segment "t" has a voice-over whose recorded has no sound/,
+    ],
+    [
+      "a voice-over whose finalized file has another length than its recording",
+      [
+        ...valid,
+        segment("t", 600, {
+          voiceOver: voiceOver(media("/voice.wav", 100, "audio"), {
+            finalized: media("/final.wav", 99, "audio"),
+          }),
+        }),
+      ],
+      /segment "t" has a voice-over whose finalized has 99 frames, not the 100 of its recorded/,
+    ],
+    [
+      "a voice-over whose Out is past its recording",
+      [
+        ...valid,
+        segment("t", 600, {
+          voiceOver: voiceOver(media("/voice.wav", 100, "audio"), {
+            range: { start: 0, end: 101 },
+          }),
+        }),
+      ],
+      /segment "t" has a voice-over whose range ends at frame 101, past the 100 frames of its recorded/,
     ],
     [
       "a music head that runs past the music",
@@ -119,8 +270,8 @@ describe("parseDecisions", () => {
     ],
     [
       "a voice-over whose path has a line break in it",
-      [...valid, segment("t", 600, { voiceOver: media("/voice\n.wav", 100, "audio") })],
-      /slot\.voiceOver\.path has a control character at 6/,
+      [...valid, segment("t", 600, { voiceOver: voiceOver(media("/voice\n.wav", 100, "audio")) })],
+      /slot\.voiceOver\.recorded\.path has a control character at 6/,
     ],
     [
       "a slot video longer than 24 hours",

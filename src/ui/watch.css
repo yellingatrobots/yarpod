@@ -57,7 +57,6 @@ body:not(.script) #script,
     .actions [data-act="loop"],
     #captions,
     .transport .upcoming,
-    .tracks,
     .flag span,
     #total
   ) {
@@ -160,7 +159,6 @@ kbd,
 #ticks,
 .number,
 .stamp,
-.tracks,
 dt,
 #selection span {
   font-family: var(--mono);
@@ -280,7 +278,7 @@ main {
 }
 #program {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) 44px 62px auto 149px 53px;
+  grid-template-rows: minmax(0, 1fr) 44px 62px auto auto 53px;
   min-width: 0;
   min-height: 0;
 }
@@ -500,14 +498,10 @@ footer .soft svg {
 }
 #edges {
   position: absolute;
-  inset: auto 0 0;
-  height: 60px;
+  inset: var(--ruler-height) 0 0;
   pointer-events: none;
   z-index: 3;
   color: var(--coral);
-}
-.board #edges {
-  height: calc(100% - 24px);
 }
 #edges i,
 #edges b {
@@ -536,24 +530,158 @@ footer .soft svg {
 }
 /* Output clock: inserted material takes space on the ruler but has no microphone peaks. */
 #timeline {
-  gap: 14px;
+  --ruler-height: 66px;
+  --host-height: 30px;
+  gap: 10px;
   min-width: 0;
   border-block: 1px solid var(--line);
   padding: 10px 12px 12px 4px;
   align-items: stretch;
 }
-.tracks {
+.track-heads {
   display: grid;
-  grid-template-rows: 1fr 30px 30px;
-  align-items: center;
-  font-size: 12px;
+  grid-template-columns: 137px;
 }
-.tracks b {
-  align-self: end;
+/* The open menu shares the labels' space, even with every track hidden. */
+#track-menu,
+#track-labels {
+  grid-area: 1 / 1;
+  padding-top: var(--ruler-height);
+}
+#ruler {
+  height: var(--ruler-height);
+  position: relative;
+}
+#track-menu {
+  position: relative;
+  align-self: start;
+  z-index: 5;
+  font:
+    550 13px/1.6 "Adwaita Sans",
+    sans-serif;
+}
+#track-menu summary {
+  position: absolute;
+  top: var(--ruler-height);
+  transform: translateY(-100%);
+  background: var(--raised);
+  border-radius: 4px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+#track-menu > div {
+  display: flex;
+  width: max-content;
+  background: var(--raised);
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 20px #0007;
+  padding: 6px;
+}
+#track-menu fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+#track-menu legend {
+  padding: 4px 12px;
   color: var(--muted);
-  font-weight: 500;
-  font-size: 11px;
-  margin-bottom: 8px;
+}
+#track-menu label {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  padding: 5px 10px;
+  gap: 6px;
+  accent-color: var(--accent);
+}
+#track-menu label:hover {
+  background: var(--line);
+}
+.track {
+  height: 39px;
+  margin-top: 3px;
+  color: var(--purple);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  font:
+    550 12px/1.2 "Adwaita Sans",
+    sans-serif;
+}
+#track-labels svg {
+  width: 15px;
+  opacity: 0.8;
+}
+.track-picture {
+  height: 21px;
+  color: #9bd6f9;
+}
+.track-josh,
+.track-ian {
+  height: var(--host-height);
+}
+.track-josh,
+.track-joshCamera {
+  color: var(--josh);
+}
+.track-ian,
+.track-ianCamera {
+  color: var(--ian);
+}
+.track-share {
+  color: #f1aca4;
+}
+.track-music {
+  color: #f3c383;
+}
+#tracks .track {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border-radius: 4px;
+  overflow: hidden;
+}
+#tracks .block {
+  position: absolute;
+  top: calc(100% * var(--row) / var(--rows));
+  height: calc(100% / var(--rows));
+  min-width: 2px;
+  padding: 0;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 45%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  justify-content: center;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 17%, var(--base));
+  font: inherit;
+}
+#tracks .block:is(:hover, :focus-visible) {
+  box-shadow: inset 0 0 0 1px currentColor;
+  background: color-mix(in srgb, currentColor 30%, var(--base));
+}
+.track-picture .block {
+  container-type: inline-size;
+}
+@container (width < 46px) {
+  .track-picture .block span {
+    display: none;
+  }
+}
+.block span {
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 6px;
+}
+.block canvas {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
 }
 #scrub {
   container-type: inline-size;
@@ -564,20 +692,13 @@ footer .soft svg {
   user-select: none;
   isolation: isolate;
 }
-canvas,
-#range {
-  position: absolute;
-  bottom: 0;
-  height: 60px;
-}
-canvas {
+.track > canvas {
   width: 100%;
-  background: linear-gradient(to bottom, #72cfbf11 0 49%, var(--base) 49% 52%, #91acf914 52% 100%);
-  border-radius: 4px;
+  height: 100%;
 }
 #ticks {
   position: absolute;
-  inset: auto 0 62px;
+  inset: auto 0 0;
   height: 23px;
   border-bottom: 1px solid var(--line);
 }
@@ -594,13 +715,17 @@ canvas {
   color: var(--muted);
 }
 #range {
+  position: absolute;
+  pointer-events: none;
+  top: calc(var(--ruler-height) - 5px);
+  bottom: 0;
   min-width: 2px;
   background: #f9dd7955;
   border-inline: 1px solid #ffe69a;
 }
 .flag {
   position: absolute;
-  top: calc(var(--lane) * 21px);
+  top: calc(var(--flag-row) * 21px);
   bottom: 0;
   width: 10px;
   transform: translateX(-50%);
@@ -1049,7 +1174,7 @@ aside {
   padding: 6px;
 }
 .board #program {
-  grid-template-rows: minmax(0, 1fr) 60px auto 72px 52px;
+  grid-template-rows: minmax(0, 1fr) 60px auto auto 52px;
 }
 .board #play {
   background: var(--raised);
@@ -1059,16 +1184,10 @@ aside {
   background: var(--coral);
 }
 .board #timeline {
+  --ruler-height: 34px;
+  --host-height: 20px;
   border: 0;
   padding: 4px 5px;
-}
-.board canvas,
-.board #range {
-  height: calc(100% - 24px);
-}
-.board #ticks {
-  bottom: auto;
-  top: 0;
 }
 .board .flag {
   top: 0;
@@ -1146,6 +1265,7 @@ aside {
 }
 /* Shared floating controls */
 #message,
+#render-error,
 #selection {
   position: fixed;
   left: 50%;
@@ -1164,6 +1284,25 @@ aside {
 }
 #message {
   top: 14px;
+}
+#render-error:not([hidden]) {
+  display: flex;
+  top: 70px;
+  max-height: 35vh;
+  overflow: auto;
+  border-color: var(--coral);
+}
+#render-error:not([hidden]) + #message {
+  top: 10px;
+}
+#render-error span {
+  min-width: 0;
+  margin-block: auto;
+}
+#render-error button {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
 }
 #selection {
   bottom: 70px;
@@ -1238,10 +1377,28 @@ dd {
     padding-block: 10px;
   }
   #program {
-    grid-template-rows: minmax(0, 1fr) 38px 51px auto 145px 45px;
+    grid-template-rows: minmax(0, 1fr) 38px 51px auto auto 45px;
   }
   .board #program {
-    grid-template-rows: minmax(0, 1fr) 48px auto 64px 45px;
+    grid-template-rows: minmax(0, 1fr) 48px auto auto 45px;
+  }
+  .board .editor {
+    padding: 8px 14px;
+    gap: 7px;
+  }
+  .board #voice {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+  .board #timeline {
+    --host-height: 16px;
+  }
+  .track-picture {
+    height: 18px;
+  }
+  .track-voice,
+  .track-music {
+    height: 32px;
   }
   #shelf {
     height: 49px;

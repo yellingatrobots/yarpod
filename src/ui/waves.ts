@@ -1,8 +1,8 @@
 import { FRAME_RATE, intersect } from "../core/time.ts";
-import type { Peaks } from "../core/types.ts";
+import { HOSTS, type HostId, type Peaks, type Sound, type SoundSource } from "../core/types.ts";
 import { get } from "./api.ts";
-import { shotStart, type State } from "./timeline.ts";
-import { el, errorText } from "./view.ts";
+import type { State } from "./timeline.ts";
+import { errorText } from "./view.ts";
 import { position, type Viewport } from "./zoom.ts";
 
 // Four tiles span the widest detailed view. Keep the adjoining views for loops.
@@ -12,22 +12,26 @@ interface Fine {
   hosts: Peaks["hosts"];
 }
 
-function visible(state: State, view: Viewport) {
+export interface HostBlock extends Pick<Sound, "out" | "decision"> {
+  source: Extract<SoundSource, { kind: "host" }>;
+  row: number;
+}
+
+function visible(state: State, view: Viewport, blocks: HostBlock[]) {
   const window = { start: Math.floor(view.left), end: Math.ceil(view.left + view.span) };
-  return state.timeline.shots.flatMap((shot) => {
-    const out = intersect(window, shot.out);
-    const source = shotStart(state, shot);
-    if (!out || source === null) return [];
-    return [{ out, source: source + out.start - shot.out.start }];
+  return blocks.flatMap((block) => {
+    const out = intersect(window, block.out);
+    if (!out) return [];
+    const part = state.episode.parts.find((p) => p.id === block.source.part);
+    if (!part) throw Error(`Unknown part: ${block.source.part}`);
+    const source = part.offset + block.source.start + out.start - block.out.start;
+    return [{ out, source }];
   });
 }
 
 const tileAt = (frame: number) => frame - (frame % tileFrames);
 
 export function waves(peaks: Peaks, notify: (message: string) => void) {
-  const canvas = el<HTMLCanvasElement>("#scrub canvas");
-  const context = canvas.getContext("2d");
-  if (!context) throw Error("No canvas context for waveforms");
   const tiles = new Map<number, Fine>();
   let requested = new Set<number>();
   let loading = false;
@@ -55,19 +59,31 @@ export function waves(peaks: Peaks, notify: (message: string) => void) {
     }
   }
 
-  return (state: State, view: Viewport) => {
-    const parts = visible(state, view);
+  return (
+    state: State,
+    view: Viewport,
+    blocks: Record<HostId, HostBlock[]>,
+    canvases: Partial<Record<HostId, HTMLCanvasElement>>,
+  ) => {
     requested = new Set();
-    if (view.span <= tileFrames * 4) {
-      for (const { out, source } of parts) {
-        for (let tile = tileAt(source); tile < source + out.end - out.start; tile += tileFrames)
-          requested.add(tile);
+    const tracks = HOSTS.flatMap((host) => {
+      const canvas = canvases[host];
+      if (!canvas) return [];
+      const parts = visible(state, view, blocks[host]);
+      if (view.span <= tileFrames * 4) {
+        for (const { out, source } of parts) {
+          for (let tile = tileAt(source); tile < source + out.end - out.start; tile += tileFrames)
+            requested.add(tile);
+        }
       }
-    }
+      return [{ host, canvas, parts }];
+    });
     repaint = () => {
-      const { width, height } = canvas;
-      context.clearRect(0, 0, width, height);
-      for (const host of ["josh", "ian"] as const) {
+      for (const { host, canvas, parts } of tracks) {
+        const context = canvas.getContext("2d");
+        if (!context) throw Error("No canvas context for waveforms");
+        const { width, height } = canvas;
+        context.clearRect(0, 0, width, height);
         const levels = new Float32Array(width);
         for (const { out, source } of parts) {
           for (let frame = out.start; frame < out.end; frame++) {
@@ -88,9 +104,9 @@ export function waves(peaks: Peaks, notify: (message: string) => void) {
           }
         }
         context.fillStyle = getComputedStyle(document.body).getPropertyValue(`--${host}`);
-        const middle = host === "josh" ? height / 4 : (height * 3) / 4;
+        const middle = height / 2;
         levels.forEach((v, x) => {
-          const half = Math.max(1, Math.round((v * height) / 4));
+          const half = Math.max(1, Math.round(v * middle));
           context.fillRect(x, middle - half, 1, half * 2);
         });
       }

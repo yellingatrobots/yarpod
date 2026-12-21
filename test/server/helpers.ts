@@ -341,6 +341,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
       );
       return { peaksPerFrame: 1, range: window, hosts: { josh: values, ian: values } };
     },
+    filePeaksOf: notStoodIn("filePeaksOf"),
     renderChunk: async (_episode, timeline, request, dir) => {
       calls.chunks.push({ request, timeline, cacheDir: dir });
       const path = join(dir, `${request.kind}-${request.range.start}-${request.range.end}`);
@@ -383,6 +384,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
       record: notStoodIn("voice.record"),
       prepare: notStoodIn("voice.prepare"),
       measure: notStoodIn("voice.measure"),
+      finalize: notStoodIn("voice.finalize"),
     },
     learn: {
       readState: notStoodIn("learn.readState"),
@@ -397,6 +399,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
     dirs: {
       ui: uiDir,
       core: coreDir,
+      config: join(root, "config"),
       cache: cacheDir,
       final: join(root, "final"),
       generated: join(stateDir, "generated"),

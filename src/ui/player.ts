@@ -1,6 +1,7 @@
 import { CHUNK_FRAMES } from "../core/rules.ts";
 import { FRAME_RATE, frameToSeconds, type Frame, type Range } from "../core/time.ts";
 import { request, withoutPath } from "./api.ts";
+import { frameSound, type LoadedChunk } from "./scrub.ts";
 import { chunkKey, reposition, type State, type Track } from "./timeline.ts";
 
 type Screen = State & { without?: string };
@@ -32,7 +33,8 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
   let reverseStamp = 0;
   let media: MediaSource | undefined;
   let buffers: Record<Track, SourceBuffer> | undefined;
-  const loaded = { video: new Map<number, string>(), audio: new Map<number, string>() };
+  const loaded: Record<Track, Map<number, LoadedChunk>> = { video: new Map(), audio: new Map() };
+  const sound = frameSound(video, report);
   let busy = false,
     dirty = false,
     failed = false;
@@ -46,6 +48,7 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
     return target ?? clamp(Math.floor(video.currentTime * FRAME_RATE + 0.0001));
   }
   function pause() {
+    sound.stop();
     rate = 0;
     video.pause();
   }
@@ -61,6 +64,7 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
     });
   }
   function play(speed = 1) {
+    sound.stop();
     if (failed) return;
     if (speed < 0) {
       video.pause();
@@ -92,9 +96,16 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
     position(out);
   }
 
+  function scrub() {
+    if (failed) return;
+    const out = frame();
+    const n = Math.floor(out / CHUNK_FRAMES);
+    void sound.step(chunkKey(state.timeline, "audio", n), out % CHUNK_FRAMES, loaded.audio.get(n));
+  }
+
   async function prune(track: Track, near: number, snapshot: State) {
     const buffer = buffers![track];
-    for (const [n, key] of loaded[track]) {
+    for (const [n, { key }] of loaded[track]) {
       if (
         Math.abs(n - near) <= keep &&
         n * CHUNK_FRAMES < snapshot.timeline.frames &&
@@ -104,6 +115,12 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
       await update(buffer, () => buffer.remove(n * seconds, (n + 1) * seconds));
       loaded[track].delete(n);
     }
+  }
+  function remember(track: Track, n: number, snapshot: Screen, bytes: ArrayBuffer) {
+    const key = chunkKey(snapshot.timeline, track, n);
+    const chunk = { key, audio: track === "audio" ? bytes : null };
+    loaded[track].set(n, chunk);
+    sound.ready(chunk);
   }
   async function append(track: Track, n: number, snapshot: Screen) {
     if (loaded[track].has(n)) return;
@@ -128,7 +145,7 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
       buffer.timestampOffset = start;
       buffer.appendBuffer(bytes);
     });
-    loaded[track].set(n, chunkKey(snapshot.timeline, track, n));
+    remember(track, n, snapshot, bytes);
   }
 
   // At most one pair in flight. A revision or a seek during an await schedules a fresh pass.
@@ -171,6 +188,7 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
       });
   }
   function replace(next: State, without?: string) {
+    sound.stop();
     const out = frame();
     const moved = reposition(state, next, out);
     const n = Math.floor(out / CHUNK_FRAMES);
@@ -244,6 +262,7 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
     replace,
     tick,
     seek,
+    scrub,
     pause,
     play,
     get rate() {

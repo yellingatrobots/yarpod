@@ -4,9 +4,10 @@ import type { Decision, Slot } from "../core/types.ts";
 import { getPeaks, getState, getTurns, listen, save } from "./api.ts";
 import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
+import { moveHit } from "./hit.ts";
 import { bindInspector, type History } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
-import { focusOf, focusedAction, holding, leavesPage, trimSteps } from "./keys.ts";
+import { focusOf, focusedAction, holding, leavesPage, trimTarget } from "./keys.ts";
 import { learn } from "./learn.ts";
 import { listening } from "./listening.ts";
 import { startingPoint } from "./proposals.ts";
@@ -16,7 +17,17 @@ import { review } from "./review.ts";
 import { script } from "./script.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
 import { trimming } from "./trim.ts";
-import { audition, clock, el, errorText, icon, marker, ordered, panel } from "./view.ts";
+import {
+  audition,
+  clock,
+  dismissOverlay,
+  el,
+  errorText,
+  icon,
+  marker,
+  ordered,
+  panel,
+} from "./view.ts";
 import { voiceOver } from "./voice.ts";
 import { ruler, shotLabel, showUpcoming, upcoming, watch } from "./watch.ts";
 
@@ -44,21 +55,20 @@ function shortcuts(act: (action: string, id?: string, key?: string) => void) {
       if (key === "?") dialog.close();
       return;
     }
-    const target = event.target instanceof HTMLElement ? event.target : null;
-    const focus = target
-      ? focusOf(
-          target.localName,
-          target instanceof HTMLInputElement ? target.type : "",
-          target.matches("[contenteditable]"),
-        )
-      : "page";
-    if (target && focus !== "page") {
-      if (key === "escape" || (key === "enter" && target.localName !== "textarea"))
-        return target.blur();
-    } else {
-      if (key === "escape") return act("escape");
-      if (key === " " && target?.matches("summary")) return;
+    const target = event.target instanceof HTMLElement ? event.target : document.body;
+    const focus = focusOf(
+      target.localName,
+      target instanceof HTMLInputElement ? target.type : "",
+      target.matches("[contenteditable]"),
+    );
+    if (key === "escape") {
+      if (dismissOverlay()) return;
+      if (focus === "page") return act("escape");
+      return target.blur();
     }
+    if (key === "enter" && focus !== "page" && target.localName !== "textarea")
+      return target.blur();
+    if (key === " " && target.matches("summary")) return;
     const action = focusedAction(key, event, focus);
     if (action === null) return;
     event.preventDefault();
@@ -82,7 +92,7 @@ async function start() {
   const history: History = new Map();
   const video = el<HTMLVideoElement>("#monitor video");
   const preview = player(video, state, (why) => (el("#problem").textContent = why));
-  const track = ruler(state, peaks, seek, notify);
+  const track = ruler(state, peaks, seek, (id) => select(id, false), notify);
   const hearing = listening(preview, {
     show: () => state,
     selected: () => current,
@@ -182,7 +192,26 @@ async function start() {
     () => slot.draw(),
   );
   const proposals = startingPoint(work, () => state, apply, notify);
-  const voice = voiceOver(work, { selected: () => current, apply, pause: preview.pause, notify });
+  const voice = voiceOver(work, {
+    selected: () => current,
+    state: () => state,
+    frame: preview.frame,
+    seek,
+    apply,
+    notify,
+    pause() {
+      hearing.leave();
+      preview.setLoop(null);
+      preview.pause();
+    },
+    async save(d) {
+      if (saving) return "busy";
+      return put(d);
+    },
+    replay() {
+      if (!voice.busy) hearing.transition();
+    },
+  });
   learn(work, notify, () => voice.busy);
   const artwork = art(work, { notify, decisions: () => state.decisions, put });
   const slot = slots(work, { state: () => state, selected: () => current, put, history, notify });
@@ -288,6 +317,14 @@ async function start() {
     transcript.center();
   }
   let markers: Tone[] = [];
+  function updateTrack() {
+    const screen = preview.state;
+    const transition =
+      "slot" in current && (current.slot.video || current.slot.voiceOver)
+        ? audition(screen, current, "around", hearing.roll)
+        : null;
+    track.update(screen, markers, preview.frame(), hearing.pass ?? undefined, transition);
+  }
   function timeline() {
     lastFrame = -1;
     lastNext = "";
@@ -298,7 +335,7 @@ async function start() {
     el("#bleep-help").textContent = markers.length
       ? "Click ♪ to hear a bleep."
       : "No bleeps in this episode.";
-    track.update(screen, markers, preview.frame(), hearing.pass ?? undefined);
+    updateTrack();
     transcript.render(screen.decisions, markers);
     drawSelection();
   }
@@ -402,8 +439,16 @@ async function start() {
       preview.setLoop(null);
       notify("This decision has no frames in the finished show.");
     } else if (looping && current.kind === "cut") void hearing.play("around", true);
+    else if (
+      looping &&
+      "slot" in current &&
+      current.slot.voiceOver &&
+      (current.kind === "closing" || current.slot.video)
+    )
+      hearing.transition(true);
     else if (looping) preview.audition(span, true);
     else preview.seek(current.kind === "cut" ? span.start : at);
+    if (seek) updateTrack();
     render(true);
   }
   function switchView(toBoard: boolean) {
@@ -414,7 +459,7 @@ async function start() {
     url.searchParams.set("view", board ? "review" : "watch");
     window.history.replaceState(null, "", url);
     render(true);
-    track.update(preview.state, markers, preview.frame(), hearing.pass ?? undefined);
+    updateTrack();
   }
   function act(action: string, id = "") {
     const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
@@ -479,7 +524,7 @@ async function start() {
         return preview.play(Math.min(4, Math.max(1, preview.rate * 2)));
       case "back":
       case "forward":
-        return seek(preview.frame() + (action === "back" ? -1 : 1));
+        return hearing.step(action === "back" ? -1 : 1);
       case "mute":
         video.muted = !video.muted;
         return;
@@ -521,23 +566,55 @@ async function start() {
           (list.indexOf(current) + (action === "previous" ? -1 : 1) + list.length) % list.length;
         return select(list[index]!.id, true);
       }
-      case "loop":
-      case "preview": {
-        if (action === "loop" && preview.looping) return preview.setLoop(null);
-        const span = audition(state, current);
-        if (span) preview.audition(span, action === "loop");
-        else notify("This decision has no frames in the finished show.");
-        return;
-      }
       default:
         throw Error(`Unknown action: ${action}`);
     }
   }
+  const hit = {
+    preview,
+    selected: () => current,
+    state: () => state,
+    busy: () => voice.busy,
+    save: put,
+    notify,
+    replay: hearing.replayHit,
+  };
+  function playEdit(loop: boolean) {
+    if (current.kind === "cut" && loop) {
+      if (preview.looping) return preview.stopRepeating();
+      return void hearing.play(hearing.mode ?? "around", true);
+    }
+    if ("slot" in current && current.slot.voiceOver) {
+      if (loop && preview.looping) return preview.stopRepeating();
+      return hearing.transition(loop);
+    }
+    if (loop && preview.looping) return preview.setLoop(null);
+    const span = audition(state, current);
+    if (span) preview.audition(span, loop);
+    else notify("This decision has no frames in the finished show.");
+  }
+  const playback = new Set([
+    "play",
+    "back",
+    "forward",
+    "shuttle",
+    "reverse",
+    "preview",
+    "loop",
+    "bleep",
+    "hit",
+    "uncut",
+    "only",
+    "around",
+  ]);
   shortcuts((action, id, key) => {
-    if (action === "edge" || action === "extend" || Object.hasOwn(trimSteps, action))
-      return trim.key(action, key);
-    if (action === "zoom-in" || action === "zoom-out" || action === "fit")
-      return track.zoom(action);
+    if (voice.busy && playback.has(action)) return notify("Finish the recording before playing.");
+    const target = trimTarget(action, current, voice.busy);
+    if (target === "busy") return notify("Finish the recording before trimming.");
+    if (target === "voice") return voice.key(action, key);
+    if (target === "cut") return trim.key(action, key);
+    if (action === "hit") return void moveHit(hit);
+    if (["zoom-in", "zoom-out", "fit"].includes(action)) return track.zoom(action);
     if (action === "uncut" || action === "only" || action === "around")
       return void hearing.play(action);
     if (
@@ -548,16 +625,21 @@ async function start() {
       if (hearing.leave()) return;
       if (action === "leave") return;
     }
-    if (action === "loop" && current.kind === "cut") {
-      if (preview.looping) return preview.stopRepeating();
-      return void hearing.play(hearing.mode ?? "around", true);
-    }
+    if (action === "loop" || action === "preview") return playEdit(action === "loop");
     act(action, id);
   });
   if (board) preview.seek(audition(state, current, "around", hearing.roll)?.start ?? 0);
   timeline();
   render(true);
-  listen(refresh, (text) => (el("#status").textContent = text), work.receive);
+  listen(
+    refresh,
+    (text) => (el("#status").textContent = text),
+    (job) => {
+      work.receive(job);
+      voice.observe(job);
+    },
+    work.refresh,
+  );
   function tick(stamp: number) {
     preview.tick(stamp);
     voice.tick(stamp);

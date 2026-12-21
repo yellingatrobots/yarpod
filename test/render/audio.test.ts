@@ -14,6 +14,8 @@ import { raw } from "./fixtures.ts";
 
 const episode = raw(process.env.YELLING_AT_ROBOTS_LIBRARY ?? "/home/jshlyd/sbox/yellingatrobots");
 const timeout = 30_000;
+/** What a sound is does not change how it is rendered. */
+const MUSIC = { gainDb: 0, role: "music", decision: null } as const;
 
 async function scratch() {
   const dir = await mkdtemp(join(tmpdir(), "yarpod-samples-"));
@@ -56,7 +58,7 @@ function recording(media: Media): Timeline {
     frames: 120,
     shots: [],
     markers: [],
-    sounds: [{ out: range(0, 120), source: { kind: "file", media, start: 0 }, gainDb: 0 }],
+    sounds: [{ out: range(0, 120), source: { kind: "file", media, start: 0 }, ...MUSIC }],
   };
 }
 
@@ -69,9 +71,9 @@ async function expectShort(dir: string, media: Media, start: number, frames: num
       {
         out: range(0, Math.min(120, frames)),
         source: { kind: "file", media, start: 0 },
-        gainDb: 0,
+        ...MUSIC,
       },
-      { out, source: { kind: "file", media, start }, gainDb: -6 },
+      { out, source: { kind: "file", media, start }, ...MUSIC, gainDb: -6 },
     ],
   };
   const cache = join(dir, "cache");

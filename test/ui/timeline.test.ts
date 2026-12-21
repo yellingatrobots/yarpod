@@ -108,6 +108,8 @@ it("changes audio independently for a gain change, including the short last chun
         out: range(144, 170),
         source: { kind: "host", host: "ian", part: "b", start: 124 },
         gainDb,
+        role: "host",
+        decision: null,
       },
     ],
   });

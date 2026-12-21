@@ -21,7 +21,8 @@ const media = {
   width: 0,
   height: 0,
 };
-const filled = { ...segment, slot: { ...segment.slot, voiceOver: media } };
+const voiceOver = { recorded: media, finalized: null, range: { start: 0, end: 78 }, offset: 8 };
+const filled = { ...segment, slot: { ...segment.slot, voiceOver } };
 const saved: State = {
   revision: 3,
   decisions: [filled, closing],
@@ -43,6 +44,10 @@ function session(failure?: Error) {
   const finishes: ((event: Job) => void)[] = [];
   const applied: State[] = [];
   const notices: string[] = [];
+  const devices = [
+    { id: "0", name: "Studio" },
+    { id: "4", name: "Webcam" },
+  ];
   const mic = recorder(
     {
       async start(kind, url, body, watch) {
@@ -55,6 +60,7 @@ function session(failure?: Error) {
       draw() {},
       pause() {},
       now: () => 100,
+      devices: async () => structuredClone(devices),
       apply: (next) => applied.push(next),
       notify: (message) => notices.push(message),
     },
@@ -64,8 +70,20 @@ function session(failure?: Error) {
       return method === "DELETE" ? removed : saved;
     },
   );
-  return { mic, requests, finishes, applied, notices };
+  return { mic, requests, finishes, applied, notices, devices };
 }
+
+it("resolves the selected name again on each Record and announces a missing microphone", async () => {
+  const { mic, devices, notices, requests } = session();
+  devices[0]!.id = "9";
+  await mic.start(segment, "Studio");
+  expect(requests[0]?.body).toEqual({ device: "9" });
+  await mic.stop();
+  devices.splice(0, 1);
+  await mic.start(segment, "Studio");
+  expect(requests.at(-1)?.body).toEqual({});
+  expect(notices).toEqual([expect.stringMatching(/Studio.*default/i)]);
+});
 
 test.prop([fc.integer({ min: 0, max: 300000 })])(
   "the displayed recording time round-trips to the last complete tenth, even across minutes",
@@ -78,7 +96,7 @@ test.prop([fc.integer({ min: 0, max: 300000 })])(
 );
 it("closes over the original slot, excludes concurrent requests and applies Stop and Remove revisions", async () => {
   const { mic, requests, applied } = session();
-  await Promise.all([mic.start(segment, "0"), mic.start(closing, "1")]);
+  await Promise.all([mic.start(segment, "Studio"), mic.start(closing, "Webcam")]);
   expect(mic.operation).toMatchObject({
     phase: "recording",
     owner: { id: segment.id },
@@ -98,7 +116,8 @@ it("closes over the original slot, excludes concurrent requests and applies Stop
 });
 it("an early failure cannot start the timer; a late completion cannot stop a retake", async () => {
   const { mic, finishes, requests } = session();
-  const pending = mic.start(closing, "");
+  const pending = mic.start(closing, null);
+  await Promise.resolve(); // Device list resolved, POST still pending.
   finishes[0]!(failed);
   await pending;
   expect(mic.operation).toBeUndefined();
@@ -107,9 +126,9 @@ it("an early failure cannot start the timer; a late completion cannot stop a ret
     method: "POST",
     body: {},
   });
-  await mic.start(segment, "4");
+  await mic.start(segment, "Webcam");
   await mic.stop();
-  await mic.start(filled, "4");
+  await mic.start(filled, "Webcam");
   finishes[1]!(done);
   expect(mic.operation?.phase).toBe("recording");
   finishes[2]!(failed);
@@ -118,7 +137,7 @@ it("an early failure cannot start the timer; a late completion cannot stop a ret
 it("keeps Stop available on disconnect only while the recording job is still active", async () => {
   for (const finished of [true, false]) {
     const { mic, finishes, applied, notices } = session(new TypeError("Offline"));
-    await mic.start(closing, "");
+    await mic.start(closing, null);
     const pending = mic.stop();
     if (finished) finishes[0]!(done);
     await pending;

@@ -106,16 +106,23 @@ interface Turn {
   closely enough to place a cut. At most 2880 frames (two minutes) a
   request: 400 beyond that. Two windows are decoded at a time and the rest
   wait; 503 when more than 32 are waiting.
+- `GET /api/peaks/file?path=P`: `{ framesPerPeak: number; peaks: number[] }`,
+  one loudness value from 0 to 1 per `framesPerPeak` (1) frames of the
+  sound file at the absolute path `P`, from its first frame. For the lanes
+  that draw a voice-over, the music and the credits' sound. `P` must be the
+  file of a sound on the current timeline whose role is not `host`: 404
+  otherwise. A file is measured once and kept while it does not change.
 
 ## Work that takes time
 
-- `POST /api/render`: start the final render. `{ job: string }`.
+- `POST /api/render`: start the final render. `{ job: string }`. 409, naming
+  the decisions, while a voice-over that plays in the show is not finalized.
 - `GET /api/events`: server-sent events, one JSON object per message:
   `{ type: "job"; job: string; kind: string; state: "running" | "done" | "failed"; progress?: number; message?: string; result?: unknown }`
   and `{ type: "state"; revision: number }` when the decisions change.
 - `GET /api/jobs`: every job of this run, in the shape of the `job` event.
   The kinds are `starting-point`, `stills`, `video`, `bakeoff`, `render`,
-  `voice-over` and `learn`.
+  `voice-over`, `finalize` and `learn`.
 
 ## The starting point
 
@@ -228,10 +235,37 @@ The voice-over for a slot is recorded on this machine through podio.
   for a device name that cannot be one.
 - `POST /api/slots/:decisionId/voice-over/stop`: stop it. The recording is
   prepared with Josh's settings and no bleeping, filed with the episode's
-  generated files, and becomes the slot's voice-over in a new revision. The
-  answer is the new `State`.
+  generated files, and becomes the slot's voice-over in a new revision:
+  `{ recorded, finalized: null, range, offset }`, with `range` the whole
+  recording and `offset` 8 frames, whatever the slot held before. The answer is the new `State`.
+- `POST /api/slots/:decisionId/voice-over/finalize`: `{ job }`, of kind
+  `finalize`. The job sends the recording as the microphone gave it through
+  podio with Josh's settings and with bleeping, and puts the result in the
+  voice-over's `finalized` in a new revision. Its `result` is
+  `{ media: Media; bleeps: number }`. 404 when the slot has no voice-over;
+  409 when it is finalized already, when a finalize job for the slot runs,
+  and when the file the microphone gave is gone. When the slot's voice-over
+  is not the recording the job started from by the time podio ends, the job
+  fails and nothing changes. In, Out and the offset are not the job's: a
+  change to them while it runs is kept.
 - `DELETE /api/slots/:decisionId/voice-over`: remove it from the slot. The
   answer is the new `State`.
+
+A voice-over's In, Out and offset change as any decision does, through
+`POST /api/decisions`.
+
+## Settings
+
+What this machine remembers for every episode, kept in
+`$XDG_CONFIG_HOME/yarpod/settings.json` (default
+`~/.config/yarpod/settings.json`), which the server writes whole.
+
+- `GET /api/settings`: `{ microphone: string | null }`. `microphone` is the
+  name of the device the owner picked last, as `/api/devices` names it;
+  null when he has picked none. A file that is missing reads as null. A
+  file that is not what the server writes is a 500 that names it.
+- `PUT /api/settings`, body `{ microphone: string | null }`: keep it. The
+  answer is what was kept. 400 for another shape.
 
 ## Learn
 
@@ -292,6 +326,9 @@ is not treated so: a key pasted into a prompt is kept there as typed.
   `error` in place of `file` when the filing failed.
 - `voice-over`: `{ slot, file }`, a recording placed in its slot; `error` in
   place of `file` when it was stopped but could not be placed.
+- `voice-over-finalized`: `{ slot, recorded, file, bleeps }`, podio's
+  finished sound for the recording at `recorded`, placed in its slot;
+  `error` in place of `file` and `bleeps` when the job failed.
 - `rendered`: `{ revision, mov, mastered? }`; with `error` when the render or
   the master failed.
 

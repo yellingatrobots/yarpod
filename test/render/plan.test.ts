@@ -38,6 +38,8 @@ test.prop([start, offset])(
           out: range(0, shift),
           gainDb: 0,
           source: { kind: "file", media: episode.assets.closing, start: 0 },
+          role: "closing",
+          decision: null,
         },
         ...timeline.sounds.map((sound) => ({ ...sound, out: move(sound.out) })),
       ],
@@ -124,7 +126,15 @@ it("uses only the clipped portion, even when the shot and sound start earlier", 
     const trimmed: Timeline = {
       ...timeline,
       shots: [{ decision: null, out: chunk.range, source: { ...source, kind: "clip" } }],
-      sounds: [{ gainDb: 0, out: chunk.range, source: { ...source, kind: "file" } }],
+      sounds: [
+        {
+          gainDb: 0,
+          out: chunk.range,
+          source: { ...source, kind: "file" },
+          role: "opening",
+          decision: null,
+        },
+      ],
     };
     expect(key(planChunk(episode, trimmed, chunk))).toBe(key(planChunk(episode, timeline, chunk)));
   }
@@ -376,6 +386,8 @@ test.prop([legs, fc.nat(), fc.nat(), fc.constantFrom("video", "audio")])(
         out,
         gainDb: 0,
         source: { kind: "host", part: "pt1", host: "josh", start: source },
+        role: "host",
+        decision: null,
       });
     }
     const built: Timeline = { frames: total, markers: [], sounds, shots: cuts };

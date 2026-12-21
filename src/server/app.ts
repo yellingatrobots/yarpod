@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { RunnerChoice } from "../assist/index.ts";
-import type { FinePeaks } from "../ingest/index.ts";
+import type { FilePeaks, FinePeaks } from "../ingest/index.ts";
 import { assert } from "../core/assert.ts";
 import { CHUNK_FRAMES, OUTPUT_WIDTH } from "../core/rules.ts";
 import { range, type Frame, type Range } from "../core/time.ts";
@@ -20,7 +20,9 @@ import type {
   Peaks,
   Timeline,
   Turn,
+  VoiceOver,
 } from "../core/types.ts";
+import { wholeVoiceOver } from "../core/index.ts";
 import {
   episodeViewOf,
   type BakeoffResult,
@@ -38,8 +40,11 @@ import {
   isInside,
   mediaFileInside,
   mediaTypeOf,
+  requireFinalizeFiles,
+  requireFinalizedIsNotRecorded,
   requireSlotMediaInside,
 } from "./files.ts";
+import { createFilePeaks } from "./file-peaks.ts";
 import { createFineWindows } from "./fine.ts";
 import { trimToEpisode } from "./fit.ts";
 import { assetsDirOf, type BakeoffEntry, type GenerateDeps } from "./generation.ts";
@@ -61,9 +66,10 @@ import {
   parseVoiceStart,
   revisionOf,
 } from "./requests.ts";
+import { readSettings, saveSettings } from "./settings.ts";
 import { createStatic } from "./static.ts";
 import type { Store } from "./store.ts";
-import type { Recording, Voice } from "./voice.ts";
+import { finalizeKeepDirOf, notFinalized, rawPathOf, type Recording, type Voice } from "./voice.ts";
 import { createWithout } from "./without.ts";
 
 export interface AppDeps {
@@ -78,6 +84,8 @@ export interface AppDeps {
   readonly peaksOf: (episode: Episode, framesPerPeak: number) => Promise<Peaks>;
   /** Loudness drawn closely, for a window of the source clock, cut down to the episode. */
   readonly finePeaksOf: (episode: Episode, window: Range) => Promise<FinePeaks>;
+  /** The loudness of a whole sound file, a value a frame. */
+  readonly filePeaksOf: (path: string) => Promise<FilePeaks>;
   readonly renderChunk: (
     episode: Episode,
     timeline: Timeline,
@@ -121,6 +129,8 @@ export interface AppDeps {
     readonly ui: string;
     /** `src/core`, served at `/core/`. */
     readonly core: string;
+    /** This machine's yarpod settings, shared by every episode. */
+    readonly config: string;
     /** Handed to the renderer for chunks and stills. */
     readonly cache: string;
     /** Where a final render is written. */
@@ -356,7 +366,8 @@ export function createApp(deps: AppDeps): App {
     const paths: string[] = [];
     for (const decision of decisions) {
       if (decision.kind !== "segment" && decision.kind !== "closing") continue;
-      for (const media of [decision.slot.video, decision.slot.voiceOver]) {
+      const { video, voiceOver } = decision.slot;
+      for (const media of [video, voiceOver?.recorded ?? null, voiceOver?.finalized ?? null]) {
         if (media !== null) paths.push(media.path);
       }
     }
@@ -367,7 +378,8 @@ export function createApp(deps: AppDeps): App {
    * Refuse slot media the decisions did not hold before, unless it is a file
    * in the state folder or the library. What they held is not asked about
    * again: the server put it there or it passed this check, and its file may
-   * have gone since.
+   * have gone since. Whether a voice-over's two files are one file is asked
+   * of every voice-over, held before or not: a file can become a link.
    */
   async function requireSlotMediaConfined(
     after: readonly Decision[],
@@ -376,6 +388,11 @@ export function createApp(deps: AppDeps): App {
     const held = new Set(slotMediaPathsOf(before));
     for (const path of slotMediaPathsOf(after)) {
       if (!held.has(path)) await requireSlotMediaInside(path, slotMediaRoots);
+    }
+    for (const decision of after) {
+      if (decision.kind !== "segment" && decision.kind !== "closing") continue;
+      const voiceOver = decision.slot.voiceOver;
+      if (voiceOver !== null) await requireFinalizedIsNotRecorded(decision.id, voiceOver);
     }
   }
 
@@ -1045,7 +1062,7 @@ export function createApp(deps: AppDeps): App {
   }
 
   /** Put a slot's decision with its voice-over changed, as any other change to the decisions. */
-  function putVoiceOver(decisionId: string, voiceOver: (before: Slotted) => Media | null) {
+  function putVoiceOver(decisionId: string, voiceOver: (before: Slotted) => VoiceOver | null) {
     return mutate("server", (before) => {
       const decision = slottedOf(before.decisions, decisionId);
       if (decision === null) {
@@ -1087,7 +1104,8 @@ export function createApp(deps: AppDeps): App {
     try {
       await take.recording.stop();
       const media = await deps.voice.measure(await deps.voice.prepare(take.raw));
-      const state = await putVoiceOver(take.decisionId, () => media);
+      // Every recording lands whole at the measured offset: a retake is timed anew.
+      const state = await putVoiceOver(take.decisionId, () => wholeVoiceOver(media));
       take.done({ media });
       return { state, file: media.path };
     } catch (error) {
@@ -1108,6 +1126,98 @@ export function createApp(deps: AppDeps): App {
       }
       return null;
     });
+  }
+
+  // Finalize: podio's whole prep on a recording, placed when the slot still holds it.
+
+  /** The slots a finalize job runs for, each with the microphone's file it works on. */
+  const finalizing = new Map<string, string>();
+
+  async function voiceFinalize(decisionId: string): Promise<{ job: string }> {
+    if (closed) throw new RequestError(503, "the server is closing");
+    const name = JSON.stringify(decisionId);
+    const voiceOver = requireSlotted(decisionId).slot.voiceOver;
+    if (voiceOver === null) throw new RequestError(404, `${name} has no voice-over`);
+    if (voiceOver.finalized !== null) {
+      throw new RequestError(409, `the voice-over of ${name} is finalized already`);
+    }
+    if (finalizing.has(decisionId)) {
+      throw new RequestError(409, `the voice-over of ${name} is being finalized already`);
+    }
+    const recorded = voiceOver.recorded.path;
+    const raw = rawPathOf(recorded);
+    if (raw === null) {
+      throw new RequestError(
+        409,
+        `${recorded} is not named NAME_prepped.wav, so the file the microphone gave cannot be told`,
+      );
+    }
+    // Two slots can hold one recording; one podio at a time works on it.
+    for (const [other, file] of finalizing) {
+      if (file === raw) {
+        throw new RequestError(409, `${raw} is being finalized for ${JSON.stringify(other)}`);
+      }
+    }
+    finalizing.set(decisionId, raw);
+    // Held from here, before the first wait, so a second request meets it.
+    try {
+      // The browser may put a recording that lies in the library, or a link may lead out.
+      await requireFinalizeFiles({ raw, keep: finalizeKeepDirOf(raw) }, store.dir);
+    } catch (error) {
+      finalizing.delete(decisionId);
+      throw error;
+    }
+    const job = startLogged("finalize", {
+      work: async () => {
+        try {
+          const finished = await deps.voice.finalize(raw);
+          const media = await deps.voice.measure(finished.file);
+          await putVoiceOver(decisionId, (before) => {
+            const held = before.slot.voiceOver;
+            if (held === null || held.recorded.path !== recorded) {
+              throw new RequestError(
+                409,
+                `the voice-over of ${name} is no longer the recording at ${recorded}; ` +
+                  `nothing was changed, and what podio made of it is at ${finished.file}`,
+              );
+            }
+            // In, Out and the offset are the owner's, as they are now.
+            return { ...held, finalized: media };
+          });
+          return { media, bleeps: finished.bleeps };
+        } finally {
+          finalizing.delete(decisionId);
+        }
+      },
+      line: (_id, end) => ({
+        type: "voice-over-finalized",
+        slot: decisionId,
+        recorded,
+        ...("error" in end
+          ? { error: end.error }
+          : { file: end.result.media.path, bleeps: end.result.bleeps }),
+      }),
+      made: (result) => `the finalized voice-over at ${result.media.path} is in its slot`,
+    });
+    return { job };
+  }
+
+  /** The three things a slot's voice-over is asked by POST. */
+  async function voicePost(
+    action: string | undefined,
+    decisionId: string,
+    request: IncomingMessage,
+  ): Promise<{ job: string } | State> {
+    switch (action) {
+      case "start":
+        return voiceStart(decisionId, await readJson(request, {}));
+      case "stop":
+        return voiceStop(decisionId);
+      case "finalize":
+        return voiceFinalize(decisionId);
+      default:
+        throw new Error(`assertion failed: not asked of a voice-over: ${action}`);
+    }
   }
 
   // Learn
@@ -1224,6 +1334,14 @@ export function createApp(deps: AppDeps): App {
   }
 
   const fineWindows = createFineWindows((window) => deps.finePeaksOf(episode, window));
+  const filePeaks = createFilePeaks(deps.filePeaksOf);
+
+  /** A file's sound, for a lane. Only what the timeline plays, so no path is a way to read the disk. */
+  function filePeaksAsked(query: URLSearchParams): Promise<FilePeaks> {
+    const path = query.get("path");
+    if (path === null) throw new RequestError(400, "path is missing");
+    return filePeaks.of(current.timeline, path);
+  }
 
   /** Decoded a few at a time and kept: see fine.ts. A response that closes has stopped waiting. */
   function finePeaks(query: URLSearchParams, response: ServerResponse): Promise<FinePeaks> {
@@ -1247,7 +1365,15 @@ export function createApp(deps: AppDeps): App {
     const { master } = parseRender(body);
     const running = jobs.running("render");
     if (running !== null) throw new RequestError(409, `${running} is still running`);
-    const { revision, timeline } = current;
+    const { revision, timeline, decisions } = current;
+    const waiting = notFinalized(timeline, decisions);
+    if (waiting.length > 0) {
+      throw new RequestError(
+        409,
+        `a voice-over that plays in the show is not finalized: ${waiting.join(", ")}. ` +
+          "Finalize each, or remove it, and render again",
+      );
+    }
     const mov = join(deps.dirs.final, `episode-${episode.number}-revision-${revision}.mov`);
     const job = startLogged<{ mov: string; path: string; revision: number; mastered?: string }>(
       "render",
@@ -1286,13 +1412,15 @@ export function createApp(deps: AppDeps): App {
 
   // Routes
 
-  const routes: Readonly<Record<string, "GET" | "POST" | "DELETE">> = {
+  type Method = "GET" | "POST" | "DELETE" | "PUT";
+  const routes: Readonly<Record<string, Method | readonly Method[]>> = {
     "/api/state": "GET",
     "/api/decisions": "POST",
     "/api/frame": "GET",
     "/api/turns": "GET",
     "/api/peaks": "GET",
     "/api/peaks/fine": "GET",
+    "/api/peaks/file": "GET",
     "/api/render": "POST",
     "/api/events": "GET",
     "/api/jobs": "GET",
@@ -1305,6 +1433,7 @@ export function createApp(deps: AppDeps): App {
     "/api/file": "GET",
     "/api/art": "GET",
     "/api/devices": "GET",
+    "/api/settings": ["GET", "PUT"],
     "/api/learn": "POST",
     "/api/learn/accept": "POST",
   };
@@ -1326,7 +1455,7 @@ export function createApp(deps: AppDeps): App {
     {
       name: "voice",
       method: "POST",
-      pattern: /^\/api\/slots\/([^/]+)\/voice-over\/(start|stop)$/,
+      pattern: /^\/api\/slots\/([^/]+)\/voice-over\/(start|stop|finalize)$/,
     },
     { name: "voiceRemove", method: "DELETE", pattern: /^\/api\/slots\/([^/]+)\/voice-over$/ },
   ] as const;
@@ -1339,7 +1468,7 @@ export function createApp(deps: AppDeps): App {
     }
   }
 
-  async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  function matchRoute(request: IncomingMessage, response: ServerResponse) {
     const { path, query, method } = askedOf(request);
     refuseOtherSites(request);
 
@@ -1354,11 +1483,18 @@ export function createApp(deps: AppDeps): App {
     if (expected === undefined && path.startsWith("/api/")) {
       throw new RequestError(404, `no such route: ${path}`);
     }
-    if (method !== (expected ?? "GET")) {
-      response.setHeader("allow", expected ?? "GET");
-      throw new RequestError(405, `${path} takes ${expected ?? "GET"}, not ${method}`);
+    const allowed: readonly string[] =
+      typeof expected === "string" ? [expected] : (expected ?? ["GET"]);
+    if (!allowed.includes(method)) {
+      const methods = allowed.join(", ");
+      response.setHeader("allow", methods);
+      throw new RequestError(405, `${path} takes ${methods}, not ${method}`);
     }
+    return { path, query, method, matched };
+  }
 
+  async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const { path, query, method, matched } = matchRoute(request, response);
     if (matched !== null) {
       const first = matched.groups[1] ?? "";
       switch (matched.name) {
@@ -1401,11 +1537,7 @@ export function createApp(deps: AppDeps): App {
           return sendJson(response, 200, answer);
         }
         case "voice":
-          if (matched.groups[2] === "start") {
-            const started = await voiceStart(named(first), await readJson(request, {}));
-            return sendJson(response, 200, started);
-          }
-          return sendJson(response, 200, await voiceStop(named(first)));
+          return sendJson(response, 200, await voicePost(matched.groups[2], named(first), request));
         case "voiceRemove":
           return sendJson(response, 200, await voiceRemove(named(first)));
       }
@@ -1424,6 +1556,8 @@ export function createApp(deps: AppDeps): App {
         return sendJson(response, 200, await peaksOnce());
       case "/api/peaks/fine":
         return sendJson(response, 200, await finePeaks(query, response));
+      case "/api/peaks/file":
+        return sendJson(response, 200, await filePeaksAsked(query));
       case "/api/render":
         return sendJson(response, 200, render(await readJson(request, {})));
       case "/api/events":
@@ -1452,6 +1586,13 @@ export function createApp(deps: AppDeps): App {
         return sendJson(response, 200, await art());
       case "/api/devices":
         return sendJson(response, 200, await deps.voice.devices());
+      case "/api/settings": {
+        const settings =
+          method === "GET"
+            ? await readSettings(deps.dirs.config)
+            : await saveSettings(deps.dirs.config, await readJson(request));
+        return sendJson(response, 200, settings);
+      }
       case "/api/learn":
         return sendJson(response, 200, learn(await readJson(request, {})));
       case "/api/learn/accept":

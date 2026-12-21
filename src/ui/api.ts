@@ -15,6 +15,7 @@ export interface Lesson {
 interface Results {
   "starting-point": { proposal: number };
   "voice-over": { media: Media };
+  finalize: { media: Media; bleeps: number };
   learn: Lesson;
   stills: { candidates: Candidate[] };
   video: { media: Media } | { refused: string };
@@ -110,13 +111,22 @@ export function listen(
   refresh: (revision?: number) => void,
   status: (text: string) => void,
   job: (event: Job) => void,
+  refreshJobs: () => void,
 ) {
+  // Start the snapshot before the stream replays earlier completions as live events.
+  refreshJobs();
+  let reconnecting = false;
   const events = new EventSource("/api/events");
   events.onopen = () => {
     status("");
     refresh();
+    if (reconnecting) refreshJobs();
+    reconnecting = false;
   };
-  events.onerror = () => status("Connection lost · reconnecting…");
+  events.onerror = () => {
+    reconnecting = true;
+    status("Connection lost · reconnecting…");
+  };
   events.onmessage = (event) => {
     const message: { type: "state"; revision: number } | Job = JSON.parse(event.data);
     if (message.type === "state") refresh(message.revision);

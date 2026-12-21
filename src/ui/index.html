@@ -182,14 +182,23 @@
         </div>
         <div id="listening"></div>
         <div id="timeline">
-          <div class="tracks">
-            <b>Output</b><span class="josh">Josh</span><span class="ian">Ian</span>
+          <div class="track-heads">
+            <details id="track-menu">
+              <summary>Tracks</summary>
+              <div>
+                <fieldset id="picture-tracks"><legend>Picture</legend></fieldset>
+                <fieldset id="sound-tracks"><legend>Sound</legend></fieldset>
+              </div>
+            </details>
+            <div id="track-labels"></div>
           </div>
           <div id="scrub" title="Scrub · Ctrl+wheel to zoom here">
-            <div id="ticks"></div>
-            <canvas width="1800" height="120"></canvas>
+            <div id="ruler">
+              <div id="ticks"></div>
+              <div id="flags"></div>
+            </div>
+            <div id="tracks"></div>
             <div id="range" hidden></div>
-            <div id="flags"></div>
             <div id="edges"></div>
             <div id="needle"></div>
           </div>
@@ -240,6 +249,10 @@
     </main>
     <button id="stop-take" hidden></button>
     <div id="selection" hidden></div>
+    <div id="render-error" hidden>
+      <span role="alert"></span>
+      <button data-icon="close" aria-label="Dismiss render error"></button>
+    </div>
     <div id="message" role="alert">Loading episode…</div>
     <dialog id="help">
       <div class="heading">
@@ -248,8 +261,10 @@
         ><button data-act="close" data-icon="close" aria-label="Close"></button>
       </div>
       <p>
-        The clock and waveforms follow the monitor. Inspector timings and marks refer to the
-        recording, at 24 frames per second.
+        The clock and waveforms follow the monitor. Marks and In / Out refer to the recording. Slide
+        is the delay from the start of the slot. All timings use 24 frames per second. Use Tracks to
+        show or hide picture and sound without changing playback. Click a block to seek and inspect
+        its decision.
       </p>
       <dl>
         <dt>Space</dt>
@@ -257,7 +272,7 @@
         <dt>J K L</dt>
         <dd>Reverse scrub / pause / shuttle forward</dd>
         <dt>← → , .</dt>
-        <dd>Step back / forward one frame; hold to keep stepping</dd>
+        <dd>Step back / forward and hear one frame; hold to keep stepping</dd>
         <dt>= - \</dt>
         <dd>Zoom in / out / fit show. Ctrl+wheel zooms at the pointer.</dd>
         <dt>I O</dt>
@@ -273,13 +288,15 @@
         <dt>U C A Shift+K</dt>
         <dd>Uncut / cut only / around the join (A or Shift+K)</dd>
         <dt>T</dt>
-        <dd>Switch the active cut edge (In or Out)</dd>
+        <dd>Pick In / Out on a cut, or In / Out / Slide on a voice-over</dd>
         <dt>Alt+← Alt+→</dt>
-        <dd>Trim one frame earlier / later; release to save and replay</dd>
+        <dd>Trim or slide one frame earlier / later; release to save and replay</dd>
         <dt>Alt+Shift+← Alt+Shift+→</dt>
-        <dd>Trim five frames earlier / later</dd>
+        <dd>Trim or slide five frames earlier / later</dd>
         <dt>E</dt>
-        <dd>Set the active cut edge to the playhead</dd>
+        <dd>Set the picked edge or slide to the playhead</dd>
+        <dt>H</dt>
+        <dd>Put the hit here, in a bumper or while the selected segment’s music plays</dd>
         <dt>R</dt>
         <dd>Loop the current pass or selected edit</dd>
         <dt>M</dt>
@@ -289,7 +306,7 @@
         <dt>S</dt>
         <dd>Toggle script</dd>
         <dt>Esc</dt>
-        <dd>Close panel, return to finished show or clear marks</dd>
+        <dd>Close Tracks, render error or panel, return to finished show or clear marks</dd>
         <dt>?</dt>
         <dd>Shortcuts</dd>
       </dl>

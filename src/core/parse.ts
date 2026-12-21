@@ -29,8 +29,10 @@ import type {
   ShowAssets,
   Slot,
   Take,
+  VoiceOver,
   Word,
 } from "./types.ts";
+import { wholeVoiceOver } from "./voice.ts";
 
 export class DecisionError extends Error {}
 
@@ -347,13 +349,34 @@ function coverOf(value: unknown, where: string, fail: Fail): Cover | null {
   };
 }
 
+/**
+ * A voice-over stored before it had an In, an Out and an offset is a bare Media: it has a
+ * `path` and no `recorded`. It is read as that recording, whole, at the measured offset.
+ */
+function voiceOverOf(value: unknown, where: string, fail: Fail): VoiceOver {
+  const fields = fieldsOf(value, where, fail);
+  if (!("recorded" in fields) && "path" in fields) {
+    return wholeVoiceOver(mediaOf(value, where, fail));
+  }
+  return {
+    recorded: mediaOf(fields["recorded"], `${where}.recorded`, fail),
+    finalized:
+      fields["finalized"] === null
+        ? null
+        : mediaOf(fields["finalized"], `${where}.finalized`, fail),
+    range: rangeOf(fields["range"], `${where}.range`, fail),
+    offset: frameOf(fields["offset"], `${where}.offset`, fail),
+  };
+}
+
 function slotOf(value: unknown, where: string, fail: Fail): Slot {
   const fields = fieldsOf(value, where, fail);
-  const media = (key: "video" | "voiceOver"): Media | null =>
-    fields[key] === null ? null : mediaOf(fields[key], `${where}.${key}`, fail);
   return {
-    video: media("video"),
-    voiceOver: media("voiceOver"),
+    video: fields["video"] === null ? null : mediaOf(fields["video"], `${where}.video`, fail),
+    voiceOver:
+      fields["voiceOver"] === null
+        ? null
+        : voiceOverOf(fields["voiceOver"], `${where}.voiceOver`, fail),
     musicHeadFrames: frameOf(fields["musicHeadFrames"], `${where}.musicHeadFrames`, fail),
     stillPrompt: textOf(fields["stillPrompt"], `${where}.stillPrompt`, fail),
     motionPrompt: textOf(fields["motionPrompt"], `${where}.motionPrompt`, fail),
@@ -414,6 +437,29 @@ function decisionOf(value: unknown, where: string, fail: Fail): Decision {
 
 // What makes a set of decisions valid for an episode
 
+/** Each problem names the field of the voice-over it is about. */
+function voiceOverProblem(voiceOver: VoiceOver): string | null {
+  const { recorded, finalized, range } = voiceOver;
+  if (recorded.frames === 0) return "has a voice-over whose recorded has no frame";
+  if (!recorded.hasAudio) return "has a voice-over whose recorded has no sound";
+  if (finalized !== null) {
+    if (!finalized.hasAudio) return "has a voice-over whose finalized has no sound";
+    // podio changes the sound and never the length: another length is another recording.
+    if (finalized.frames !== recorded.frames) {
+      return `has a voice-over whose finalized has ${finalized.frames} frames, not the ${recorded.frames} of its recorded`;
+    }
+    // Finalized says podio bleeped it; the recording itself was never through that.
+    if (finalized.path === recorded.path) {
+      return "has a voice-over whose finalized is the same file as its recorded";
+    }
+  }
+  if (range.start === range.end) return "has a voice-over whose range is empty";
+  if (range.end > recorded.frames) {
+    return `has a voice-over whose range ends at frame ${range.end}, past the ${recorded.frames} frames of its recorded`;
+  }
+  return null;
+}
+
 function slotProblem(slot: Slot, episode: Episode): string | null {
   const head = slot.musicHeadFrames;
   if (head < MUSIC_HEAD_FRAMES_MIN) {
@@ -428,11 +474,7 @@ function slotProblem(slot: Slot, episode: Episode): string | null {
     if (slot.video.frames === 0) return "has a video without a frame";
     if (!slot.video.hasVideo) return "has a video without a picture";
   }
-  if (slot.voiceOver !== null) {
-    if (slot.voiceOver.frames === 0) return "has a voice-over without a frame";
-    if (!slot.voiceOver.hasAudio) return "has a voice-over without sound";
-  }
-  return null;
+  return slot.voiceOver === null ? null : voiceOverProblem(slot.voiceOver);
 }
 
 function rangeProblem(range: Range, episode: Episode): string | null {

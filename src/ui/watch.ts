@@ -1,9 +1,9 @@
 import { FRAME_RATE, frameToSeconds, timecode, type Range } from "../core/time.ts";
 import type { Decision, Peaks } from "../core/types.ts";
-import { bleepMarker, type Tone } from "./bleeps.ts";
+import type { Tone } from "./bleeps.ts";
 import { inspector } from "./inspector.ts";
 import { outAtOrAfter, shotAt, type State } from "./timeline.ts";
-import { waves } from "./waves.ts";
+import { drawTracks } from "./tracks.ts";
 import { fit, focusPass, frameAt, position, reveal, ticks, zoom, type Viewport } from "./zoom.ts";
 import { clock, description, el, esc, icon, layoutName, marker, nameOf, ordered } from "./view.ts";
 
@@ -20,7 +20,7 @@ export function watch(state: State, current: Decision) {
     .join("");
 }
 
-function scale(state: State, view: Viewport, tones: Tone[]) {
+function scale(state: State, view: Viewport) {
   const label = view.span < 20 * FRAME_RATE ? timecode : clock;
   const width = el("#scrub").clientWidth;
   el("#ticks").innerHTML = ticks(view, width)
@@ -37,19 +37,17 @@ function scale(state: State, view: Viewport, tones: Tone[]) {
     if (out === undefined || out < view.left || out >= view.left + view.span) return [];
     return [{ d, out, position: position(view, out) * 100 }];
   });
-  // Alternate lanes: a cut and its following segment often share a frame.
-  el("#flags").innerHTML =
-    flags
-      .map(({ d, out, position }, i) => {
-        const next = flags[i + 2]?.position ?? 100;
-        const previous = flags[i - 2]?.position ?? 0;
-        const flip = position > 90;
-        const space = flip ? (position - previous) / 2 : next - position;
-        const width = !flip && next > 90 && flags[i + 2] ? space / 2 : space;
-        return `<button data-act="select" data-id="${esc(d.id)}" class="flag ${d.kind} ${flip ? "flip" : ""}" style="left:${position}%;--lane:${i % 2};--space:${width}cqw" title="${esc(nameOf(d))} · ${clock(out)}"><span>${icon(d.kind)}<em>${esc(nameOf(d))}</em></span></button>`;
-      })
-      .join("") +
-    tones.map((tone, index) => bleepMarker(tone, index, view.span, view.left)).join("");
+  // Alternate flag rows: a cut and its following segment often share a frame.
+  el("#flags").innerHTML = flags
+    .map(({ d, out, position }, i) => {
+      const next = flags[i + 2]?.position ?? 100;
+      const previous = flags[i - 2]?.position ?? 0;
+      const flip = position > 90;
+      const space = flip ? (position - previous) / 2 : next - position;
+      const width = !flip && next > 90 && flags[i + 2] ? space / 2 : space;
+      return `<button data-act="select" data-id="${esc(d.id)}" class="flag ${d.kind} ${flip ? "flip" : ""}" style="left:${position}%;--flag-row:${i % 2};--space:${width}cqw" title="${esc(nameOf(d))} · ${clock(out)}"><span>${icon(d.kind)}<em>${esc(nameOf(d))}</em></span></button>`;
+    })
+    .join("");
 }
 
 interface CutWindow {
@@ -76,10 +74,15 @@ export function ruler(
   initial: State,
   peaks: Peaks,
   seek: (frame: number) => void,
+  inspect: (id: string) => void,
   notify: (text: string) => void,
 ) {
   const bar = el("#scrub");
-  const sound = waves(peaks, notify);
+  const tracks = drawTracks(peaks, notify);
+  const menu = el<HTMLDetailsElement>("#track-menu");
+  document.addEventListener("pointerdown", (event) => {
+    if (event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+  });
   let state = initial;
   let tones: Tone[] = [];
   let view = fit(state.timeline.frames);
@@ -104,9 +107,9 @@ export function ruler(
     el("#needle").style.left = `${x * 100}%`;
   }
   function draw() {
-    scale(state, view, tones);
+    scale(state, view);
     showEdges(view, pass);
-    sound(state, view);
+    tracks(state, view, tones);
     selection(marks);
     needle();
     el('[data-act="fit"]').textContent =
@@ -125,9 +128,17 @@ export function ruler(
     const rect = bar.getBoundingClientRect();
     return Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
   }
-  function jump(event: PointerEvent) {
+  function jump(event: MouseEvent) {
     seek(frameAt(view, fraction(event)));
   }
+  bar.onclick = (event) => {
+    const block =
+      event.target instanceof Element && event.target.closest<HTMLElement>("button.block");
+    if (!block || block.dataset.id === undefined) return;
+    // Seek on the displayed clock before inspection can end a pass and change the viewport.
+    if (event.detail > 0) jump(event);
+    inspect(block.dataset.id);
+  };
   bar.addEventListener(
     "wheel",
     (event) => {
@@ -143,23 +154,48 @@ export function ruler(
     },
     { passive: false },
   );
+  let pressed: PointerEvent | undefined;
   bar.onpointerdown = (event) => {
-    if (event.button !== 0 || (event.target instanceof Element && event.target.closest("button")))
+    pressed = undefined;
+    if (event.button !== 0) return;
+    const button = event.target instanceof Element && event.target.closest("button");
+    if (button) {
+      if (button.matches(".block")) pressed = event;
       return;
+    }
     bar.setPointerCapture(event.pointerId);
     jump(event);
   };
+  bar.onpointerup = bar.onpointercancel = () => {
+    pressed = undefined;
+  };
   bar.onpointermove = (event) => {
+    // Leave clicks to the block. Capture a drag on the bar so its release cannot select it.
+    if (
+      pressed?.pointerId === event.pointerId &&
+      event.buttons === 1 &&
+      Math.abs(event.clientX - pressed.clientX) > 3
+    ) {
+      bar.setPointerCapture(event.pointerId);
+      pressed = undefined;
+    }
     if (bar.hasPointerCapture(event.pointerId)) jump(event);
   };
   new ResizeObserver(draw).observe(bar);
   return {
     move,
     selection,
-    update(next: State, markers: Tone[], frame: number, window?: CutWindow) {
+    update(
+      next: State,
+      markers: Tone[],
+      frame: number,
+      window?: CutWindow,
+      transition?: Range | null,
+    ) {
       const frames = next.timeline.frames;
       pass = window;
-      if (automatic && pass) view = focusPass(pass.span, frames);
+      const focus = pass?.span ?? transition;
+      if (automatic && focus) view = focusPass(focus, frames);
       else if (automatic || view.span === state.timeline.frames) view = fit(frames);
       else view = reveal(view, { frame, frames });
       state = next;

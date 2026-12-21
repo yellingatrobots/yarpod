@@ -1,7 +1,7 @@
 import { COVER_LEG_FRAMES_DEFAULT, MUSIC_HEAD_FRAMES_MIN } from "../core/rules.ts";
 import { FRAME_RATE, timecode } from "../core/time.ts";
 import type { Decision, Layout, Slot } from "../core/types.ts";
-import { listenControls } from "./listening.ts";
+import { listenControls, rollControls } from "./listening.ts";
 import type { State } from "./timeline.ts";
 import type { Edge } from "./trim.ts";
 import { esc, icon } from "./view.ts";
@@ -53,6 +53,7 @@ function slotEditor(slot: Slot) {
     <button data-slot="${name}">${icon("magic")}Enhance</button><button data-undo="${name}">Undo</button></div>
     <textarea id="${name}" name="${name}" maxlength="20000" rows="2">${esc(slot[name])}</textarea>`;
   return `<section id="voice" aria-label="Voice-over"></section>
+    ${slot.voiceOver ? `<section class="listen">${rollControls("Replay")}</section>` : ""}
     <section class="slot"><div id="setup"></div>${prompt("stillPrompt", "Still prompt")}
     <button class="soft" data-slot="stills">Generate 3 stills</button>
     <div id="candidates"></div>
@@ -61,7 +62,7 @@ function slotEditor(slot: Slot) {
     <button class="soft" data-slot="models"></button>
     <div class="generation"><button class="primary" data-slot="video"></button><button data-slot="bakeoff" class="soft">Bake-off…</button></div>
     <div id="outcome"></div>
-    ${numberField("musicHeadFrames", "Music head · frames", slot.musicHeadFrames, MUSIC_HEAD_FRAMES_MIN)}</section>`;
+    ${numberField("musicHeadFrames", "Hit · frames into bumper", slot.musicHeadFrames, MUSIC_HEAD_FRAMES_MIN)}</section>`;
 }
 const presets = ["overlay", "rail", "shelf", "loupe"] as const;
 const corners = ["topLeft", "topRight", "bottomLeft", "bottomRight"] as const;

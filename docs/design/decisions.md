@@ -160,7 +160,7 @@ bumpers inserted, closing.
   it stopped. The hosts are silent under it. Music: the head of the music
   file from frame 7 for `musicHeadFrames`, then its ending (128 frames from
   frame 5322), starting with the picture, so it runs on under the hosts.
-  The voice-over starts 8 frames in. Both play at their own level: the music file as it is was measured 10 dB under the voice.
+  The voice-over starts 8 frames in unless the owner slid it, and plays from its In to its Out (`docs/design/bumper-audio.md`). Both play at their own level: the music file as it is was measured 10 dB under the voice.
 - **Cut** [04]: the range is removed from picture and sound. With a cover,
   the last frames before it show one host alone and the first frames after
   it the other. A cover leg never crosses another cut, a bumper or the edge
@@ -221,6 +221,11 @@ bumpers inserted, closing.
 - A slot does not keep which still was picked; a reload loses it.
 
 ## Queued by the owner
+
+Asked for on 2026-12-20 and built by 2026-12-21: eight tracks on the
+timeline, a voice-over with an In, an Out and a slide, Finalize, a key for
+the music's hit, and the microphone in a settings file. Its record, with
+what the reviews left, is `docs/design/bumper-audio.md`.
 
 Asked for on 2026-12-17. Designed with the owner on 2026-12-19, in
 `docs/design/config-and-log.md`, which is the record to follow where it and

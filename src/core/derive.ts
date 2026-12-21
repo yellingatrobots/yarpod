@@ -21,7 +21,6 @@ import {
   OPENING_PICTURE_FRAMES,
   OPENING_SOUND_FRAMES,
   SHARE_FRAMES_MIN,
-  VOICE_OVER_OFFSET_FRAMES,
 } from "./rules.ts";
 import { intersect, lengthOf } from "./time.ts";
 import type { Frame, Range } from "./time.ts";
@@ -43,8 +42,10 @@ import type {
   ShowDecision,
   Slot,
   Sound,
+  SoundRole,
   Timeline,
 } from "./types.ts";
+import { voiceOverFile } from "./voice.ts";
 
 /** The decisions by kind, each list in source order, so their given order cannot matter. */
 interface Sorted {
@@ -122,19 +123,43 @@ function clip(media: Media, out: Range, decision: string | null): Shot {
   return { out, source: { kind: "clip", media, start: 0 }, decision };
 }
 
-function fileSound(media: Media, start: Frame, outStart: Frame, frames: Frame): Sound {
+/** What a sound is in the show, and the decision behind it. */
+interface Billing {
+  readonly role: SoundRole;
+  readonly decision: string | null;
+}
+
+function fileSound(
+  media: Media,
+  start: Frame,
+  outStart: Frame,
+  frames: Frame,
+  billing: Billing,
+): Sound {
   return {
     out: { start: outStart, end: outStart + frames },
     source: { kind: "file", media, start },
     gainDb: 0,
+    role: billing.role,
+    decision: billing.decision,
   };
 }
 
-/** A slot's voice-over, placed by the offset rule against the slot's first output frame. */
-function voiceOverSounds(slot: Slot, outStart: Frame): Sound[] {
-  if (slot.voiceOver === null) return [];
-  const start = outStart + VOICE_OVER_OFFSET_FRAMES;
-  return [fileSound(slot.voiceOver, 0, start, slot.voiceOver.frames)];
+/**
+ * A slot's voice-over: its In to its Out, `offset` frames after the slot's first output
+ * frame. `decision` is the slot's.
+ */
+function voiceOverSounds(slot: Slot, outStart: Frame, decision: string): Sound[] {
+  const voiceOver = slot.voiceOver;
+  if (voiceOver === null) return [];
+  const file = voiceOverFile(voiceOver);
+  assert(voiceOver.range.end <= file.frames, `the voice-over's Out is inside ${file.path}`);
+  return [
+    fileSound(file, voiceOver.range.start, outStart + voiceOver.offset, lengthOf(voiceOver.range), {
+      role: "voiceOver",
+      decision,
+    }),
+  ];
 }
 
 /** Plays `source` from the hosts: one stretch for each part it touches. */
@@ -146,7 +171,13 @@ function playHosts(walk: Walk, episode: Episode, container: string, source: Rang
     walk.pieces.push({ kind: "stretch", container, part, source: inPart, out });
     for (const host of HOSTS) {
       const start = inPart.start - part.offset;
-      walk.sounds.push({ out, source: { kind: "host", part: part.id, host, start }, gainDb: 0 });
+      walk.sounds.push({
+        out,
+        source: { kind: "host", part: part.id, host, start },
+        gainDb: 0,
+        role: "host",
+        decision: null,
+      });
     }
     walk.out = out.end;
   }
@@ -161,9 +192,9 @@ function playVideo(walk: Walk, episode: Episode, segment: SegmentDecision, video
   assert(tail > 0, `the music reaches its ending: ${music.frames} frames`);
   walk.pieces.push(clip(video, { start, end: start + video.frames }, segment.id));
   walk.sounds.push(
-    fileSound(music, MUSIC_HEAD_START, start, head),
-    fileSound(music, MUSIC_TAIL_START, start + head, tail),
-    ...voiceOverSounds(segment.slot, start),
+    fileSound(music, MUSIC_HEAD_START, start, head, { role: "music", decision: segment.id }),
+    fileSound(music, MUSIC_TAIL_START, start + head, tail, { role: "hit", decision: segment.id }),
+    ...voiceOverSounds(segment.slot, start, segment.id),
   );
   walk.out = start + video.frames;
 }
@@ -228,7 +259,9 @@ function playOpening(walk: Walk, episode: Episode): void {
   const out = { start: walk.out, end: walk.out + OPENING_PICTURE_FRAMES };
   const soundFrames = Math.min(OPENING_SOUND_FRAMES, opening.frames);
   walk.pieces.push(clip(opening, out, null));
-  walk.sounds.push(fileSound(opening, 0, out.start, soundFrames));
+  walk.sounds.push(
+    fileSound(opening, 0, out.start, soundFrames, { role: "opening", decision: null }),
+  );
   walk.out = out.end;
 }
 
@@ -248,9 +281,10 @@ function playClosing(walk: Walk, episode: Episode, closing: ClosingDecision | nu
   if (videoEnd < end) {
     walk.pieces.push({ out: { start: videoEnd, end }, source: { kind: "black" }, decision });
   }
-  walk.sounds.push(fileSound(stock, 0, start, Math.min(CLOSING_FRAMES, stock.frames)));
+  const stockFrames = Math.min(CLOSING_FRAMES, stock.frames);
+  walk.sounds.push(fileSound(stock, 0, start, stockFrames, { role: "closing", decision }));
   if (closing !== null) {
-    walk.sounds.push(...voiceOverSounds(closing.slot, start));
+    walk.sounds.push(...voiceOverSounds(closing.slot, start, closing.id));
     walk.markers.push({ decision: closing.id, kind: "closing", out: start });
   }
   walk.out = end;

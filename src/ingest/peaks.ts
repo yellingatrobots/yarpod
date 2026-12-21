@@ -148,3 +148,42 @@ export async function finePeaksOf(episode: Episode, window: Range): Promise<Fine
   );
   return { peaksPerFrame: FINE_PEAKS_PER_FRAME, range: cut, hosts };
 }
+
+/** A file's loudness is drawn in a lane as wide as the show: a value a frame is all it can show. */
+export const FILE_FRAMES_PER_PEAK = 1;
+/** A thousandth is finer than a lane's height in pixels, and a third of the digits to send. */
+const FILE_PEAK_STEPS = 1000;
+
+/** One loudness value from 0 to 1 per `framesPerPeak` frames of a sound file, from its first frame. */
+export interface FilePeaks {
+  readonly framesPerPeak: number;
+  readonly peaks: readonly number[];
+}
+
+/**
+ * The loudness of a whole sound file, of any kind ffmpeg reads: the highest
+ * absolute sample of each frame, from the file's first frame to the last one
+ * it has a sample in. The measure is that of `peaksOf`, and the clock is the
+ * one the renderer plays the file by (`decodeSound`).
+ */
+export async function filePeaksOf(path: string): Promise<FilePeaks> {
+  const peaks: number[] = [];
+  let sample = 0;
+  await decodeSound(path, PEAK_SAMPLE_RATE, PEAKS_DEADLINE_MS, (samples) => {
+    for (let i = 0; i < samples.length; i++, sample++) {
+      const frame = Math.floor(sample / SAMPLES_PER_FRAME);
+      if (frame === peaks.length) peaks.push(0);
+      assert(frame < peaks.length, `frame ${frame} came before frame ${peaks.length}`);
+      const level = Math.abs(samples[i]!) / 32768;
+      if (level > peaks[frame]!) peaks[frame] = level;
+    }
+  });
+  assert(
+    peaks.length === Math.ceil(sample / SAMPLES_PER_FRAME),
+    `${peaks.length} peaks for ${sample} samples`,
+  );
+  return {
+    framesPerPeak: FILE_FRAMES_PER_PEAK,
+    peaks: peaks.map((level) => Math.round(level * FILE_PEAK_STEPS) / FILE_PEAK_STEPS),
+  };
+}

@@ -10,7 +10,8 @@
 import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
-import { dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apiKeyIfAny } from "../generate/comfy.ts";
 import { createApp, type App } from "./app.ts";
@@ -125,6 +126,14 @@ export async function listen(server: Server, first: number): Promise<number> {
   throw new Error(`no free port from ${first} to ${last}`);
 }
 
+export function configDirOf(env: NodeJS.ProcessEnv): string {
+  const home = env.XDG_CONFIG_HOME;
+  if (home && isAbsolute(home)) return join(home, "yarpod");
+  // On Linux homedir() itself returns "" when HOME is empty.
+  const owner = env.HOME || homedir() || process.getBuiltinModule("node:os").userInfo().homedir;
+  return join(owner, ".config", "yarpod");
+}
+
 function libraryOf(env: NodeJS.ProcessEnv): string {
   const library = env.YELLING_AT_ROBOTS_LIBRARY;
   if (library === undefined || library === "") {
@@ -226,6 +235,7 @@ export async function serve(
       dirs: {
         ui: join(sourceDir, "ui"),
         core: join(sourceDir, "core"),
+        config: configDirOf(process.env),
         cache: cacheDir,
         final: join(stateDir, "final"),
         generated: join(stateDir, "generated"),

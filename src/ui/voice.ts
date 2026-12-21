@@ -1,12 +1,14 @@
-import { FRAME_RATE, frameToSeconds } from "../core/time.ts";
-import type { Decision, Media, Slot } from "../core/types.ts";
-import { get, post, request } from "./api.ts";
-import type { Jobs } from "./jobs.ts";
+import { FRAME_RATE, frameToSeconds, lengthOf } from "../core/time.ts";
+import type { VoiceOver } from "../core/types.ts";
+import { voiceOverFile } from "../core/voice.ts";
+import { get, post, request, type Job } from "./api.ts";
+import { bleepCount, type Jobs } from "./jobs.ts";
 import { fileUrl } from "./models.ts";
 import type { State } from "./timeline.ts";
 import { clock, el, errorText, esc, icon, nameOf } from "./view.ts";
+import { hasRecording, voiceTrimming, type Slotted, type VoiceEdits } from "./voice-trim.ts";
 
-type Slotted = Extract<Decision, { slot: Slot }>;
+const settingsUrl = "/api/settings";
 type Device = { id: string; name: string };
 type Devices = Device[] | "loading" | { error: string };
 type Operation = { owner: { id: string; label: string } } & (
@@ -21,23 +23,95 @@ interface Actions {
 }
 const route = (id: string) => `/api/slots/${encodeURIComponent(id)}/voice-over`;
 
+export function deviceId(devices: Device[], name: string | null) {
+  return devices.find((device) => device.name === name)?.id ?? "";
+}
+
+export function finalizer(jobs: Pick<Jobs, "start">, changed: (id: string) => void) {
+  type Submission = { recording: string; status: "running" | "updating" | { error: string } };
+  const submitted = new Map<string, Submission>();
+  const counts = new Map<string, number>();
+  // A reload mid-job loses the start callback, but not the live completion.
+  function observe(job: Job) {
+    if (job.state !== "done" || job.kind !== "finalize") return false;
+    const { media, bleeps } = job.result;
+    if (counts.has(media.path)) return false;
+    counts.set(media.path, bleeps);
+    return true;
+  }
+  async function start(d: Slotted) {
+    const take = d.slot.voiceOver;
+    if (!take || take.finalized) return;
+    const recording = take.recorded.path;
+    const previous = submitted.get(d.id);
+    if (previous?.recording === recording && typeof previous.status === "string") return;
+    const submission: Submission = { recording, status: "running" };
+    submitted.set(d.id, submission);
+    changed(d.id);
+    try {
+      await jobs.start(
+        "finalize",
+        `${route(d.id)}/finalize`,
+        {},
+        {
+          owner: { id: d.id, label: nameOf(d) },
+          finish(job) {
+            if (job.state === "done") {
+              observe(job);
+              submission.status = "updating";
+            } else submission.status = { error: job.message ?? "Finalize failed" };
+            changed(d.id);
+          },
+        },
+      );
+    } catch (error) {
+      submission.status = { error: errorText(error) };
+      changed(d.id);
+    }
+  }
+  function view(d: Slotted) {
+    const take = d.slot.voiceOver;
+    if (!take) return "";
+    if (take.finalized) {
+      const count = counts.get(take.finalized.path);
+      return `<b>Finalized${count === undefined ? "" : ` · ${bleepCount(count)}`}</b>`;
+    }
+    const submission = submitted.get(d.id);
+    const status = submission?.recording === take.recorded.path ? submission.status : undefined;
+    if (status === "running") return "<small>Finalizing…</small>";
+    if (status === "updating") return "<small>Updating slot…</small>";
+    const error = status?.error;
+    return `<small>Not finalized</small><button class="primary" id="finalize">Finalize</button>${error ? `<p role="alert">${esc(error)}</p>` : ""}`;
+  }
+  return { start, view, observe };
+}
+
 export function elapsed(ms: number) {
   return `${clock(Math.floor((ms * FRAME_RATE) / 1000))}.${Math.floor(ms / 100) % 10}`;
 }
 
-function microphone(devices: Devices, selected: string, busy: boolean) {
+function resolveDevice(devices: Device[], name: string | null, notify: Actions["notify"]) {
+  const id = deviceId(devices, name);
+  if (name && !id) notify(`${name} is unavailable. Using the default microphone.`);
+  return id;
+}
+
+function microphone(devices: Devices, name: string | null, busy: boolean) {
   if (devices === "loading") return "<small>Finding microphones…</small>";
-  if ("error" in devices)
-    return `<p>${esc(devices.error)}</p><button id="retry-mics">Retry</button>`;
-  const options = devices.map(
-    ({ id, name }) =>
-      `<option value="${esc(id)}" ${id === selected ? "selected" : ""}>${esc(name)}</option>`,
+  const available = Array.isArray(devices) ? devices : [];
+  const options = available.map(
+    (device) =>
+      `<option value="${esc(device.name)}" ${device.name === name ? "selected" : ""}>${esc(device.name)}</option>`,
   );
+  if (name !== null && !deviceId(available, name))
+    options.unshift(
+      `<option value="${esc(name)}" selected disabled>${esc(name)} (unavailable)</option>`,
+    );
   return `<select aria-label="Microphone" ${busy ? "disabled" : ""}>
     <option value="">Default microphone</option>${options.join("")}</select>`;
 }
 
-function recordLabel(phase: Operation["phase"] | undefined, media: Media | null) {
+function recordLabel(phase: Operation["phase"] | undefined, take: VoiceOver | null) {
   switch (phase) {
     case "recording":
       return "Stop";
@@ -48,55 +122,69 @@ function recordLabel(phase: Operation["phase"] | undefined, media: Media | null)
     case "removing":
       return "Removing…";
     case undefined:
-      return media ? "Record again" : "Record";
+      return take ? "Record again" : "Record";
   }
 }
 
-function takeRow(media: Media) {
-  return `<div class="take">
+function takeRow(take: VoiceOver) {
+  return `<div id="voice-trim" class="trim-controls"></div><div class="take">
     <button id="play-take">${icon("play")}Play take</button>
-    <span>${frameToSeconds(media.frames).toFixed(2)} s</span>
+    <span>${frameToSeconds(lengthOf(take.range)).toFixed(2)} s</span>
     <button id="remove-take">${icon("trash")}Remove take</button>
-  </div><div id="local-take" hidden>
+  </div><div id="final-status" role="status"></div><div id="local-take" hidden>
     <p role="alert"></p><small>For local playback, choose this file:</small>
-    <code>${esc(media.path)}</code><input type="file" accept=".wav" aria-label="Local voice-over WAV">
+    <code>${esc(voiceOverFile(take).path)}</code><input type="file" accept=".wav" aria-label="Local voice-over WAV">
   </div>`;
 }
 
 /** A take plays on its own, even before the segment has a video in the mix. */
-function bindTake(media: Media, pause: () => void) {
+function bindTake(take: VoiceOver, actions: Actions) {
+  const media = voiceOverFile(take);
   const button = el<HTMLButtonElement>("#play-take");
   const local = el("#local-take");
   const file = el<HTMLInputElement>("#local-take input");
-  const audio = new Audio();
-  let url: string | undefined;
+  let audio: AudioContext | undefined;
+  let buffer: AudioBuffer | undefined;
+  let source: AudioBufferSourceNode | undefined;
   function failed(error: unknown) {
     local.hidden = false;
     local.querySelector("p")!.textContent = errorText(error);
   }
-  audio.onplay = () => (button.innerHTML = `${icon("pause")}Pause`);
-  audio.onpause = () => (button.innerHTML = `${icon("play")}Play take`);
-  audio.onerror = () => failed(audio.error?.message || "Cannot decode this take.");
+  function label() {
+    button.innerHTML =
+      source && audio?.state === "running" ? `${icon("pause")}Pause` : `${icon("play")}Play take`;
+  }
   async function play(chosen?: File) {
-    button.disabled = true;
+    button.disabled = file.disabled = true;
     try {
-      if (!url || chosen) {
-        const wav = chosen ?? (await (await request(fileUrl(media.path))).blob());
+      audio ??= new AudioContext();
+      if (source && audio.state === "running") return await audio.suspend();
+      actions.pause();
+      await audio.resume();
+      if (source) return;
+      if (!buffer || chosen) {
+        const wav = chosen ?? (await request(fileUrl(media.path)));
         if (!button.isConnected) return;
-        if (url) URL.revokeObjectURL(url);
-        url = URL.createObjectURL(wav);
-        audio.src = url;
+        buffer = await audio.decodeAudioData(await wav.arrayBuffer());
       }
-      pause();
-      await audio.play();
-      if (chosen) local.hidden = true;
+      if (!button.isConnected) return;
+      source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio.destination);
+      source.onended = () => {
+        source = undefined;
+        label();
+      };
+      source.start(0, frameToSeconds(take.range.start), frameToSeconds(lengthOf(take.range)));
+      local.hidden = true;
     } catch (error) {
       if (button.isConnected) failed(error);
     } finally {
-      button.disabled = false;
+      label();
+      button.disabled = file.disabled = false;
     }
   }
-  button.onclick = () => (audio.paused ? play() : audio.pause());
+  button.onclick = () => play();
   // Some servers only serve pictures and video at /api/file. Never change the slot for playback.
   file.onchange = () => {
     const chosen = file.files?.[0];
@@ -105,8 +193,7 @@ function bindTake(media: Media, pause: () => void) {
     void play(chosen);
   };
   return () => {
-    audio.pause();
-    if (url) URL.revokeObjectURL(url);
+    void audio?.close().catch((error) => actions.notify(errorText(error)));
   };
 }
 
@@ -118,17 +205,18 @@ async function changeVoice(url: string, method: "POST" | "DELETE"): Promise<Stat
 /** One microphone across all slots. A job belongs to a particular take, not just its slot. */
 export function recorder(
   jobs: Pick<Jobs, "start">,
-  actions: Actions & { draw: () => void; now: () => number },
+  actions: Actions & { draw: () => void; now: () => number; devices: () => Promise<Device[]> },
   change = changeVoice,
 ) {
   let operation: Operation | undefined;
-  async function start(d: Slotted, device: string) {
+  async function start(d: Slotted, name: string | null) {
     if (operation) return;
     actions.pause();
     const owner = { id: d.id, label: nameOf(d) };
     operation = { owner, phase: "starting" };
     actions.draw();
     try {
+      const device = resolveDevice(await actions.devices(), name, actions.notify);
       await jobs.start("voice-over", `${route(d.id)}/start`, device ? { device } : {}, {
         owner,
         finish() {
@@ -196,20 +284,62 @@ export function recorder(
   };
 }
 
-export function voiceOver(jobs: Jobs, actions: Actions & { selected: () => Decision }) {
+export function voiceOver(
+  jobs: Pick<Jobs, "start">,
+  actions: Actions & VoiceEdits & { seek: (out: number) => void },
+) {
   const away = el<HTMLButtonElement>("#stop-take");
-  const mic = recorder(jobs, { ...actions, draw, now: () => performance.now() });
+  const mic = recorder(jobs, {
+    ...actions,
+    draw,
+    devices: listDevices,
+    now: () => performance.now(),
+  });
+  const trim = voiceTrimming(actions);
+  const finalize = finalizer(jobs, drawStatus);
   let devices: Devices | undefined;
-  let device = "";
+  let selected: string | null = null;
+  const settingsReady = loadMicrophone();
+  let saving = false;
   let timer: HTMLElement | undefined;
   let release: (() => void) | undefined;
 
+  async function loadMicrophone() {
+    try {
+      selected = (await get<{ microphone: string | null }>(settingsUrl)).microphone;
+    } catch (error) {
+      actions.notify(`Cannot read microphone setting: ${errorText(error)}`);
+    }
+  }
+  async function saveMicrophone() {
+    // While one write is in flight, only the latest pick still needs saving.
+    if (saving) return;
+    saving = true;
+    const microphone = selected;
+    try {
+      await request(settingsUrl, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ microphone }),
+      });
+    } catch (error) {
+      actions.notify(`Cannot remember microphone: ${errorText(error)}`);
+    } finally {
+      saving = false;
+      if (selected !== microphone) void saveMicrophone();
+    }
+  }
+  async function listDevices() {
+    const list = await get<Device[]>("/api/devices");
+    devices = list.length ? list : { error: "No microphones found." };
+    return list;
+  }
   async function loadDevices() {
     devices = "loading";
     draw();
     try {
-      const list = await get<Device[]>("/api/devices");
-      devices = list.length ? list : { error: "No microphones found." };
+      await settingsReady;
+      resolveDevice(await listDevices(), selected, actions.notify);
     } catch (error) {
       devices = { error: errorText(error) };
     }
@@ -222,53 +352,81 @@ export function voiceOver(jobs: Jobs, actions: Actions & { selected: () => Decis
       if (value !== timer.textContent) timer.textContent = value;
     }
   }
-  function draw() {
-    release?.();
-    release = undefined;
-    timer = undefined;
+  function drawStatus(id: string) {
     const d = actions.selected();
-    const { operation } = mic;
-    const active = operation?.owner.id === d.id;
-    const hidden = document.body.matches(".script:not(.board)");
-    away.hidden = operation?.phase !== "recording" || (active && !hidden);
+    const status = document.querySelector("#final-status");
+    if (!status || !("slot" in d) || d.id !== id) return;
+    status.innerHTML = finalize.view(d);
+    const button = status.querySelector<HTMLButtonElement>("#finalize");
+    if (button) button.onclick = () => finalize.start(d);
+  }
+  function bindDevice(devices: Devices) {
+    if (devices === "loading") return;
+    if ("error" in devices) el("#retry-mics").onclick = loadDevices;
+    const select = el<HTMLSelectElement>("#voice select");
+    select.title = select.selectedOptions[0]!.text;
+    select.onchange = () => {
+      selected = select.value || null;
+      select.title = select.selectedOptions[0]!.text;
+      void saveMicrophone();
+    };
+  }
+  function drawStop(operation: Operation | undefined, visible: boolean) {
+    timer = undefined;
+    away.hidden = operation?.phase !== "recording" || visible;
     if (!away.hidden && operation) {
       away.innerHTML = `<span>Stop · ${esc(operation.owner.label)}</span> <time></time>`;
       away.onclick = mic.stop;
       timer = el("#stop-take time");
     }
+  }
+  function draw() {
+    release?.();
+    release = undefined;
+    const d = actions.selected();
+    const { operation } = mic;
+    const active = operation?.owner.id === d.id;
+    const hidden = document.body.matches(".script:not(.board)");
+    drawStop(operation, active && !hidden);
     if (!("slot" in d)) return;
     if (!devices) return void loadDevices();
+    drawSlot(d, devices, active, hidden);
+  }
+  function drawSlot(d: Slotted, devices: Devices, active: boolean, hidden: boolean) {
+    const { operation } = mic;
     el<HTMLButtonElement>('.editor [data-act="remove"]').disabled = active;
     const root = el("#voice");
-    const media = d.slot.voiceOver;
+    const take = d.slot.voiceOver;
     const recording = active && operation?.phase === "recording";
-    const label = recordLabel(active ? operation?.phase : undefined, media);
-    const ready = Array.isArray(devices);
-    const enabled = recording || (ready && !operation);
-    const picker = microphone(devices, device, !!operation);
+    const label = recordLabel(active ? operation?.phase : undefined, take);
+    const enabled = recording || (Array.isArray(devices) && !operation);
+    const picker = microphone(devices, selected, !!operation);
+    const retry =
+      devices !== "loading" && "error" in devices
+        ? `<p>${esc(devices.error)} <button id="retry-mics">Retry</button></p>`
+        : "";
     root.innerHTML = `<div class="voice-title">${icon("mic")}Voice-over${recording ? "<time>00:00.0</time>" : ""}</div>
       <div class="capture">${picker}<button id="record" class="${recording ? "stop" : ""}" ${enabled ? "" : "disabled"}>${label}</button></div>
-      ${media && !operation ? takeRow(media) : ""}`;
+      ${retry}${take && !operation ? takeRow(take) : ""}`;
     // These are recorder inputs, not edits to a Decision.
     root.onchange = (event) => event.stopPropagation();
-    if (ready) {
-      const select = el<HTMLSelectElement>("#voice select");
-      select.title = select.selectedOptions[0]!.text;
-      select.onchange = () => {
-        device = select.value;
-        select.title = select.selectedOptions[0]!.text;
-      };
-    } else if (devices !== "loading") el("#retry-mics").onclick = loadDevices;
-    el("#record").onclick = recording ? mic.stop : () => mic.start(d, device);
+    bindDevice(devices);
+    el("#record").onclick = recording ? mic.stop : () => mic.start(d, selected);
     if (recording && !hidden) timer = el("#voice time");
-    if (media && !operation) {
-      release = bindTake(media, actions.pause);
+    if (hasRecording(d) && !operation) {
+      trim.bind(el("#voice-trim"), d);
+      drawStatus(d.id);
+      release = bindTake(d.slot.voiceOver, actions);
       el("#remove-take").onclick = () => mic.remove(d);
     }
   }
   return {
     draw,
     tick,
+    key: trim.key,
+    observe(job: Job) {
+      if (finalize.observe(job)) drawStatus(actions.selected().id);
+    },
     get busy() {
       return mic.operation !== undefined;
     },

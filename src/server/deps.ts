@@ -19,7 +19,7 @@ import {
 import type { RunnerChoice } from "../assist/index.ts";
 import { DecisionError, defaultDecisions, derive, parseDecisions } from "../core/index.ts";
 import type { Decision, Episode } from "../core/types.ts";
-import { finePeaksOf, loadEpisode, peaksOf, turnsOf } from "../ingest/index.ts";
+import { filePeaksOf, finePeaksOf, loadEpisode, peaksOf, turnsOf } from "../ingest/index.ts";
 import { renderChunk, renderFinal, renderStill } from "../render/index.ts";
 import type { AppDeps } from "./app.ts";
 import type { LearnDeps } from "./learn.ts";
@@ -75,6 +75,7 @@ export const modules = {
   turnsOf,
   peaksOf,
   finePeaksOf,
+  filePeaksOf,
   renderChunk,
   renderStill,
   renderFinal,

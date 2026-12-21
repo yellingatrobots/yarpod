@@ -5,6 +5,7 @@
 import { mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { VoiceOver } from "../../src/core/types.ts";
 import {
   cut,
   getJson,
@@ -324,6 +325,15 @@ describe("state", () => {
   });
 });
 
+function voiceOver(path: string, finalized: string | null = null): VoiceOver {
+  return {
+    recorded: media(path, 12),
+    finalized: finalized === null ? null : media(finalized, 12),
+    range: { start: 0, end: 12 },
+    offset: 8,
+  };
+}
+
 describe("a slot's media that arrives through POST /api/decisions", () => {
   it("must be a file inside the state folder or the library", async () => {
     const harness = await server();
@@ -342,7 +352,7 @@ describe("a slot's media that arrives through POST /api/decisions", () => {
       },
     };
     expect(await put(0, "T", slot(media(outside, 10)))).toEqual(refused);
-    expect(await put(0, "T", { ...slot(), voiceOver: media(outside, 10) })).toEqual(refused);
+    expect(await put(0, "T", { ...slot(), voiceOver: voiceOver(outside) })).toEqual(refused);
 
     // A link inside the state folder to a file outside it is outside.
     const link = join(harness.stateDir, "link.mp4");
@@ -365,13 +375,66 @@ describe("a slot's media that arrives through POST /api/decisions", () => {
     const filed = join(harness.libraryDir, "ASSETS", "episode99", "BUMPERS", "tax.mp4");
     await mkdir(join(filed, ".."), { recursive: true });
     await writeFile(filed, "mp4");
-    const filled = { ...slot(media(filed, 192)), voiceOver: media(generated, 12) };
+    const filled = { ...slot(media(filed, 192)), voiceOver: voiceOver(generated) };
     expect((await put(0, "T", filled)).status).toBe(200);
+
+    // The finalized file of a voice-over is confined as its recording is.
+    const finalized = { ...filled, voiceOver: voiceOver(generated, outside) };
+    expect(await put(1, "T", finalized)).toEqual(refused);
 
     // Media the decisions hold already is not asked about again: the file may have gone since.
     await rm(generated);
     const renamed = await put(1, "Tax", filled);
     expect(renamed.status).toBe(200);
     expect(renamed.body.revision).toBe(2);
+  });
+
+  it("is refused when a voice-over's finalized is its recorded by another spelling of the path", async () => {
+    // A finalized file says podio bleeped it. The two paths are compared by
+    // what they lead to, so `./` and a link do not pass the recording off as that.
+    const harness = await server();
+    const put = (revision: number, title: string, finalized: string) =>
+      postJson(`${harness.url}/api/decisions`, {
+        revision,
+        ops: [
+          {
+            op: "put",
+            decision: segment("seg", 30, title, {
+              ...slot(),
+              voiceOver: voiceOver(recorded, finalized),
+            }),
+          },
+        ],
+      });
+    const folder = join(harness.stateDir, "generated", "voice-over");
+    await mkdir(folder, { recursive: true });
+    const recorded = join(folder, "line_prepped.wav");
+    await writeFile(recorded, "wav");
+    const refused = (finalized: string) => ({
+      status: 400,
+      body: {
+        error: `"seg" has a voice-over whose finalized, ${finalized}, is the same file as its recorded, ${recorded}`,
+      },
+    });
+
+    const dotted = `${folder}/./line_prepped.wav`;
+    expect(await put(0, "T", dotted)).toEqual(refused(dotted));
+    const final = join(folder, "line_final_1_prepped.wav");
+    await symlink(recorded, final);
+    expect(await put(0, "T", final)).toEqual(refused(final));
+    expect((await getJson(`${harness.url}/api/state`)).body).toMatchObject({ revision: 0 });
+    expect(await logLines(harness)).toEqual([]);
+
+    // A file of its own is accepted, and still is once it has gone.
+    await rm(final);
+    await writeFile(final, "bleeped");
+    expect((await put(0, "T", final)).status).toBe(200);
+    await rm(final);
+    expect((await put(1, "Tax", final)).status).toBe(200);
+
+    // A pair the decisions hold is compared again: a file can become a link.
+    await symlink(recorded, final);
+    expect(await put(2, "Taxes", final)).toEqual(refused(final));
+    expect((await getJson(`${harness.url}/api/state`)).body).toMatchObject({ revision: 2 });
   });
 });

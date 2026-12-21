@@ -117,11 +117,28 @@ export interface Cover {
   readonly after: CoverLeg;
 }
 
+/**
+ * A voice-over recorded for a slot. The recording plays from its In to its
+ * Out, at an offset into the slot. podio's work on it changes its sound and
+ * never its length, so In, Out and the offset hold for both files.
+ */
+export interface VoiceOver {
+  /** The recording, cleaned and levelled. It plays until the voice-over is finalized. */
+  readonly recorded: Media;
+  /** The recording as podio finished it, bleeps and all. It then plays in place of `recorded`. */
+  readonly finalized: Media | null;
+  /** The part that plays, in frames from the start of the recording: its In and Out. */
+  readonly range: Range;
+  /** Where that part starts, in frames after the first frame of the slot. */
+  readonly offset: Frame;
+}
+
 /** A place in the show for a generated video, with its voice-over and music. */
 export interface Slot {
   /** Null while nothing has been chosen; the show then plays straight through. */
   readonly video: Media | null;
-  readonly voiceOver: Media | null;
+  /** Null while nothing has been recorded. */
+  readonly voiceOver: VoiceOver | null;
   /** How much of the music's head plays before the splice to its ending. */
   readonly musicHeadFrames: Frame;
   /** The prompts as last written, kept with the decision they belong to. */
@@ -218,10 +235,16 @@ export type SoundSource =
     }
   | { readonly kind: "file"; readonly media: Media; readonly start: Frame };
 
+/** Under a bumper, `music` is the first part and `hit` is its ending. */
+export type SoundRole = "host" | "opening" | "closing" | "music" | "hit" | "voiceOver";
+
 export interface Sound {
   readonly out: Range;
   readonly source: SoundSource;
   readonly gainDb: number;
+  readonly role: SoundRole;
+  /** The decision behind it, when there is one: a slot's music and voice-over, the closing's sound. */
+  readonly decision: string | null;
 }
 
 /** Where a decision falls in the finished show. */

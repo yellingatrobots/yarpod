@@ -58,6 +58,7 @@ export const JOB_KINDS = [
   "bakeoff",
   "render",
   "voice-over",
+  "finalize",
   "learn",
 ] as const;
 export type JobKind = (typeof JOB_KINDS)[number];

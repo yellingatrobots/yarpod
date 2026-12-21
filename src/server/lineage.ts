@@ -73,6 +73,11 @@ export type LogLine =
       { readonly file: string } | Failed
     ))
   | ({ readonly type: "voice-over"; readonly slot: string } & ({ readonly file: string } | Failed))
+  | ({
+      readonly type: "voice-over-finalized";
+      readonly slot: string;
+      readonly recorded: string;
+    } & ({ readonly file: string; readonly bleeps: number } | Failed))
   | {
       readonly type: "rendered";
       readonly revision: number;

@@ -11,6 +11,20 @@ export function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Give the topmost overlay the first Escape, ahead of the editor and playback. */
+export function dismissOverlay() {
+  const menu = el<HTMLDetailsElement>("#track-menu");
+  if (menu.open) {
+    menu.open = false;
+    el("#track-menu summary").focus();
+    return true;
+  }
+  const refusal = el("#render-error");
+  if (refusal.hidden) return false;
+  refusal.hidden = true;
+  return true;
+}
+
 /** A tool can stay open while the show plays. Never leave hidden comparisons playing. */
 export function panel(id?: string) {
   for (const node of document.querySelectorAll<HTMLElement>(".panel")) {
@@ -146,6 +160,16 @@ export function audition(state: State, d: Decision, mode: Mode = "around", roll 
   }
   const out = marker(state, d);
   if (out === undefined) return null;
+  if ("slot" in d && d.slot.voiceOver) {
+    const { offset, range } = d.slot.voiceOver;
+    const pictureEnd =
+      d.kind === "closing" ? state.timeline.frames : out + (d.slot.video?.frames ?? 0);
+    const voiceEnd = out + offset + lengthOf(range);
+    return {
+      start: Math.max(0, out - roll.before),
+      end: Math.min(state.timeline.frames, Math.max(pictureEnd, voiceEnd) + roll.after),
+    };
+  }
   const length = "slot" in d ? (d.slot.video?.frames ?? 0) : 0;
   return {
     start: Math.max(0, out - 2 * FRAME_RATE),

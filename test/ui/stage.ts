@@ -74,8 +74,10 @@ class Source {
   endOfStream() {}
 }
 
-export async function stage() {
+export async function stage(settings: Record<string, string> = {}) {
+  const events = new EventTarget();
   const video = {
+    muted: false,
     currentTime: 0,
     playbackRate: 1,
     ended: false,
@@ -89,7 +91,8 @@ export async function stage() {
       this.paused = false;
       return Promise.resolve();
     },
-    addEventListener() {},
+    addEventListener: events.addEventListener.bind(events),
+    dispatchEvent: events.dispatchEvent.bind(events),
   };
   const world = {
     state: show,
@@ -101,10 +104,10 @@ export async function stage() {
   };
   vi.stubGlobal("MediaSource", Source);
   vi.stubGlobal("document", { querySelectorAll: () => [] });
-  vi.stubGlobal("localStorage", { getItem: () => null, setItem() {} });
+  vi.stubGlobal("localStorage", { getItem: (key: string) => settings[key] ?? null, setItem() {} });
   vi.stubGlobal("fetch", async (url: string) => ({
     ok: true,
-    arrayBuffer: async () => new ArrayBuffer(0),
+    arrayBuffer: async () => new TextEncoder().encode(url).buffer,
     json: async () => {
       if (!url.startsWith("/api/without/")) throw Error(`Unexpected request: ${url}`);
       return { revision: world.state.revision, timeline: restored };

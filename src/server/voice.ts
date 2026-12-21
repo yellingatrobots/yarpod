@@ -4,10 +4,13 @@
  * prepared file measured into a `Media`.
  */
 import { execFile, spawn } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, link, lstat, readFile, stat } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
+import { assert } from "../core/assert.ts";
 import { FRAME_RATE } from "../core/time.ts";
-import type { Media } from "../core/types.ts";
+import type { Decision, Media, Timeline } from "../core/types.ts";
+import { bleepsOfManifest } from "../ingest/index.ts";
 
 /** A transition's line is a few seconds; at five minutes the microphone was left on. */
 export const RECORDING_LIMIT_MS = 5 * 60 * 1000;
@@ -16,6 +19,22 @@ const STOP_DEADLINE_MS = 15_000;
 const DEVICES_DEADLINE_MS = 30_000;
 /** Cleaning and levelling five minutes of sound takes seconds; no words are transcribed. */
 const PREP_DEADLINE_MS = 10 * 60 * 1000;
+/**
+ * Finalize transcribes: measured at 8 s for 14 s of speech, so three minutes
+ * for the longest recording there is. This is for a podio that hangs.
+ */
+const FINALIZE_DEADLINE_MS = 20 * 60 * 1000;
+/** What the recording is named for a second prep: `NAME_final_1.wav` beside `NAME.wav`, then `_2`. */
+const FINALIZE_SUFFIX = "_final";
+/** A recording is finalized once, or a few times when podio fails; this many is a fault. */
+export const FINALIZE_RUNS_MAX = 1000;
+/** The folder, beside the recording, that podio leaves a finalize's manifest in. */
+export const FINALIZE_KEEP_DIR = "kept";
+
+/** `--keep-temp`'s folder for a recording: one for all its finalize runs. */
+export function finalizeKeepDirOf(raw: string): string {
+  return join(dirname(raw), FINALIZE_KEEP_DIR);
+}
 const PROBE_DEADLINE_MS = 30_000;
 const STDERR_TAIL_CHARS = 2000;
 
@@ -40,8 +59,20 @@ export interface Voice {
   /** Prepare a recording; resolves to the prepared file beside it. */
   prepare(wav: string): Promise<string>;
   measure(path: string): Promise<Media>;
+  /**
+   * Finish a recording as the microphone gave it: the whole of podio's prep,
+   * bleeps and all, under a second name beside it that no earlier run used.
+   * Nothing is removed or written over. Resolves to podio's file and the
+   * number of stretches it bleeped.
+   */
+  finalize(raw: string): Promise<Finalized>;
   /** The longest a recording runs before the server stops it. */
   readonly limitMs: number;
+}
+
+export interface Finalized {
+  readonly file: string;
+  readonly bleeps: number;
 }
 
 /** The devices in what `podio devices` prints: a default's mark, a number, two spaces, the name. */
@@ -57,6 +88,79 @@ export function devicesOf(stdout: string): Device[] {
 /** Where `podio prep NAME.wav` writes (`podio prep --help`): `NAME_prepped.wav` beside it. */
 export function preppedPathOf(wav: string): string {
   return join(dirname(wav), `${basename(wav, extname(wav))}_prepped.wav`);
+}
+
+/**
+ * `preppedPathOf` the other way: the file a prepared one was made from, or
+ * null when the prepared file is not named as podio names one.
+ */
+export function rawPathOf(prepped: string): string | null {
+  const match = /^(.+)_prepped\.wav$/.exec(basename(prepped));
+  return match === null ? null : join(dirname(prepped), `${match[1]!}.wav`);
+}
+
+/**
+ * The files of a recording's second prep, by the names podio gives them
+ * (`podio prep --help`). Each run of Finalize has a number, counted from 1,
+ * and so names of its own: no run writes over what another made.
+ */
+export function finalizePathsOf(
+  raw: string,
+  run: number,
+): {
+  /** The recording under its second name. */
+  readonly second: string;
+  /** What podio makes of it. */
+  readonly file: string;
+  /** `--keep-temp`'s folder. */
+  readonly keep: string;
+  /** What podio keeps there for this name. */
+  readonly kept: string;
+  readonly manifest: string;
+} {
+  assert(Number.isInteger(run), `a finalize run's number is not whole: ${run}`);
+  assert(run >= 1, `a finalize run's number is under 1: ${run}`);
+  const name = `${basename(raw, extname(raw))}${FINALIZE_SUFFIX}_${run}`;
+  const second = join(dirname(raw), `${name}.wav`);
+  const keep = finalizeKeepDirOf(raw);
+  const kept = join(keep, name);
+  return {
+    second,
+    file: preppedPathOf(second),
+    keep,
+    kept,
+    manifest: join(kept, `${name}_manifest.json`),
+  };
+}
+
+/**
+ * The decisions whose voice-over plays in the show and is not finalized, each
+ * as the owner knows it. The ones that play are the timeline's sounds of
+ * role `voiceOver`: a voice-over in a segment with no video is not among them.
+ */
+export function notFinalized(timeline: Timeline, decisions: readonly Decision[]): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const sound of timeline.sounds) {
+    if (sound.role !== "voiceOver") continue;
+    const id = sound.decision;
+    assert(id !== null, "a voice-over's sound names no decision");
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const decision = decisions.find((candidate) => candidate.id === id);
+    assert(decision !== undefined, `a voice-over's sound names ${id}, which is no decision`);
+    assert(
+      decision.kind === "segment" || decision.kind === "closing",
+      `a voice-over's sound names ${id}, which has no slot`,
+    );
+    const voiceOver = decision.slot.voiceOver;
+    assert(voiceOver !== null, `a voice-over plays for ${id}, which has none`);
+    if (voiceOver.finalized !== null) continue;
+    if (decision.kind === "closing") names.push("the closing");
+    else if (decision.title.trim() === "") names.push(`the segment with id ${JSON.stringify(id)}`);
+    else names.push(`the segment ${JSON.stringify(decision.title)}`);
+  }
+  return names;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -88,6 +192,55 @@ export function soundOfProbe(path: string, probed: unknown): Media {
   const frames = Math.floor((ticks * numerator * FRAME_RATE) / denominator);
   if (frames < 1) throw new Error(`${path}: the recording is shorter than one frame`);
   return { path, frames, width: 0, height: 0, hasVideo: false, hasAudio: true };
+}
+
+function codeOf(error: unknown): unknown {
+  return error instanceof Error && "code" in error ? error.code : undefined;
+}
+
+/** Whether anything has this name, a link that leads nowhere too. */
+async function nameTaken(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (codeOf(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/** Give the recording a second name that nothing has yet. False when something has it. */
+async function secondNameMade(raw: string, second: string): Promise<boolean> {
+  try {
+    await link(raw, second);
+    return true;
+  } catch (error) {
+    if (codeOf(error) === "EEXIST") return false;
+    // Not every file system links; the copy below says why neither could be made.
+  }
+  try {
+    await copyFile(raw, second, constants.COPYFILE_EXCL);
+    return true;
+  } catch (error) {
+    if (codeOf(error) === "EEXIST") return false;
+    throw error;
+  }
+}
+
+/**
+ * The names of a new run of Finalize, with the second name made. No file is
+ * removed or written over to get them: a decision may name what an earlier
+ * run made, and what a failed run left stays under that run's names.
+ */
+async function finalizeNamesTaken(raw: string): Promise<ReturnType<typeof finalizePathsOf>> {
+  for (let run = 1; run <= FINALIZE_RUNS_MAX; run += 1) {
+    const paths = finalizePathsOf(raw, run);
+    if ((await nameTaken(paths.file)) || (await nameTaken(paths.kept))) continue;
+    if (await secondNameMade(raw, paths.second)) return paths;
+  }
+  throw new Error(
+    `${raw} has the files of ${FINALIZE_RUNS_MAX} finalize runs beside it; move them away and finalize again`,
+  );
 }
 
 /** Run a program to its end and return what it printed, or an Error that says how it failed. */
@@ -204,6 +357,33 @@ export function openVoice(options: VoiceOptions = {}): Voice {
         throw new Error(`podio prep ended well but wrote no ${prepped}`);
       }
       return prepped;
+    },
+
+    async finalize(raw) {
+      const paths = await finalizeNamesTaken(raw);
+      await run(
+        "podio prep",
+        program,
+        [...before, "prep", paths.second, "--rig", "josh", "--keep-temp", paths.keep],
+        FINALIZE_DEADLINE_MS,
+      );
+      try {
+        await stat(paths.file);
+      } catch {
+        throw new Error(`podio prep ended well but wrote no ${paths.file}`);
+      }
+      let manifest: unknown;
+      try {
+        manifest = JSON.parse(await readFile(paths.manifest, "utf8"));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `podio prep wrote ${paths.file}, but its manifest ${paths.manifest} cannot be read: ${message}`,
+          { cause: error },
+        );
+      }
+      // No delay: the manifest's clock is the recording's own.
+      return { file: paths.file, bleeps: bleepsOfManifest(manifest, 0, paths.manifest).length };
     },
 
     async measure(path) {
