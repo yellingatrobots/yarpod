@@ -54,6 +54,8 @@ export const KEYS: Readonly<Record<string, string>> = {
   i: "in",
   o: "out",
   x: "cut",
+  delete: "cut",
+  backspace: "cut",
   p: "picture",
   n: "upcoming",
   "[": "previous",

@@ -1,7 +1,7 @@
 import { defaultCutAudio, emptySlot } from "../core/defaults.ts";
 import { PANELS } from "../core/editor.ts";
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
-import { outOfCuts, segmentsAround } from "../core/around.ts";
+import { joinedCut, outOfCuts, segmentsAround } from "../core/around.ts";
 import type { CutDecision, Decision } from "../core/types.ts";
 import { getPeaks, getPlace, getState, getTurns, listen, save, stepHistory } from "./api.ts";
 import { art } from "./art.ts";
@@ -212,17 +212,25 @@ async function start() {
     const next = await commit([{ op: "put", decision: d }]);
     return next?.decisions.find((item) => item.id === d.id);
   }
-  /** A cut takes the segments it covers along, and those at its Start. */
-  const alongWith = (cut: CutDecision) =>
-    segmentsAround(
-      state.decisions,
-      cut,
-      state.decisions.flatMap((d) => (d.kind === "cut" && d.id === cut.id ? [d.range] : []))[0] ??
-        null,
-    );
+  /**
+   * What putting a cut comes to: the cuts it overlaps become part of it, and
+   * the segments it covers and those at its Start come along.
+   */
+  function cutOps(asked: CutDecision) {
+    const { cut, gone } = joinedCut(state.decisions, asked);
+    const rest = state.decisions.filter(({ id }) => !gone.includes(id));
+    const before = rest.find((d): d is CutDecision => d.kind === "cut" && d.id === cut.id);
+    const moved = segmentsAround(rest, cut, before?.range ?? null);
+    const ops: Op[] = [
+      ...gone.map((id): Op => ({ op: "remove", id })),
+      ...moved.map((decision): Op => ({ op: "put", decision })),
+      { op: "put", decision: cut },
+    ];
+    if (gone.length > 0) notify("Overlapping cuts were combined into one.");
+    return { ops, moved };
+  }
   async function putCut(cut: CutDecision) {
-    const moved = alongWith(cut).map((decision): Op => ({ op: "put", decision }));
-    const next = await commit([...moved, { op: "put", decision: cut }]);
+    const next = await commit(cutOps(cut).ops);
     return next?.decisions.find((item) => item.id === cut.id);
   }
   const work = jobs(
@@ -536,12 +544,13 @@ async function start() {
       const cover = coverFor(turns, range.start);
       if (kind === "cut") {
         decision = { ...base, kind, range, cover, certainty: "certain", audio: defaultCutAudio() };
-        const moved = alongWith(decision);
-        ops.push(...moved.map((segment): Op => ({ op: "put", decision: segment })));
+        const { ops: steps, moved } = cutOps(decision);
         if (moved.length > 0) {
           const names = moved.map(({ title }) => `“${title}”`).join(", ");
           notify(`${names} now starts exactly at the cut.`);
         }
+        void commit(steps, decision.id);
+        return;
       } else if (kind === "picture")
         decision = { ...base, kind, range, layout: { kind: "single", host: cover.before.host } };
       else if (kind === "coldOpen") {

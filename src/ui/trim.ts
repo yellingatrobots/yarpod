@@ -51,6 +51,8 @@ const waitsMax = Math.ceil(100_000 / pauseMs);
 /** Serialize bursts. A move during a save builds on the draft, then on the accepted revision. */
 export function bursts<Base extends Decision, Edit extends { base: Base }>(actions: {
   save: (draft: Edit) => Promise<Base | "busy" | undefined>;
+  /** What a later move that was drafted on `sent` starts from: the accepted decision when left out. */
+  basis?: (sent: Edit, accepted: Base) => Base;
   changed: () => void;
   notify: (message: string) => void;
 }) {
@@ -77,7 +79,7 @@ export function bursts<Base extends Decision, Edit extends { base: Base }>(actio
       } else {
         waits = 0;
         if (!accepted || draft === sent) draft = undefined;
-        else draft.base = accepted;
+        else draft.base = actions.basis?.(sent, accepted) ?? accepted;
       }
     } catch (error) {
       draft = undefined;
@@ -230,6 +232,10 @@ function rebase(draft: Draft, now: CutDecision) {
 export function gather(actions: Changes) {
   const batch = bursts<CutDecision, Draft>({
     ...actions,
+    // A cut that was combined with another is not where it was sent: the next save moves
+    // the difference over to where it is now.
+    basis: ({ range, audio }, accepted) =>
+      samePicture({ range, audio }, accepted) ? accepted : { ...accepted, range, audio },
     async save(draft) {
       const now = actions.state().decisions.find((d) => d.id === draft.base.id);
       if (now?.kind !== "cut")

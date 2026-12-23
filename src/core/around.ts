@@ -1,6 +1,7 @@
 /** Cutting around a segment: the segments a cut takes along, so that none is left inside it. */
-import { contains, FRAME_RATE, type Frame, type Range } from "./time.ts";
-import type { CutDecision, Decision, SegmentDecision } from "./types.ts";
+import { cutAudioInside } from "./parse.ts";
+import { contains, FRAME_RATE, lengthOf, overlaps, type Frame, type Range } from "./time.ts";
+import type { CutDecision, Decision, HostId, SegmentDecision } from "./types.ts";
 
 /** A segment nearer to a cut than this is meant to be at it: what plays between them is a flash. */
 export const SNAP_FRAMES: Frame = FRAME_RATE / 2;
@@ -71,4 +72,37 @@ export function segmentsAround(
     taken.add(at);
     return at === segment.at ? [] : [{ ...segment, at }];
   });
+}
+
+/**
+ * A cut and the cuts it overlaps as one, under its own id, and the ids of
+ * those that are part of it now. What was set at an edge stays with the edge:
+ * the cover and each host's audio before the join are those of the cut that
+ * starts first, those after it of the cut that ends last. Cuts that only
+ * touch stay apart.
+ */
+export function joinedCut(
+  decisions: readonly Decision[],
+  cut: CutDecision,
+): { readonly cut: CutDecision; readonly gone: readonly string[] } {
+  const over = decisions.filter(
+    (decision): decision is CutDecision =>
+      decision.kind === "cut" && decision.id !== cut.id && overlaps(decision.range, cut.range),
+  );
+  if (over.length === 0) return { cut, gone: [] };
+  const all = [cut, ...over];
+  const first = all.reduce((one, each) => (each.range.start < one.range.start ? each : one));
+  const last = all.reduce((one, each) => (each.range.end > one.range.end ? each : one));
+  const range = { start: first.range.start, end: last.range.end };
+  const audioOf = (host: HostId) => {
+    const { in: stop } = first.audio[host];
+    // A host's audio does not start again before it stops.
+    return cutAudioInside({ in: stop, out: Math.max(stop, last.audio[host].out) }, lengthOf(range));
+  };
+  const cover =
+    first.cover === null || last.cover === null
+      ? null
+      : { before: first.cover.before, after: last.cover.after };
+  const audio = { josh: audioOf("josh"), ian: audioOf("ian") };
+  return { cut: { ...cut, range, cover, audio }, gone: over.map(({ id }) => id) };
 }

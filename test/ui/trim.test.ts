@@ -251,3 +251,19 @@ it("saves a move that waits at once when it is asked to, as Undo does", async ()
   await moves.drain();
   expect(writes).toHaveLength(1);
 });
+
+it("moves on from where a cut is after it was combined with another while a key went down", async () => {
+  // The save makes one cut of it and one that ends at 2100.
+  let first = true;
+  const { moves, writes } = recorder(async (base, span) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 750));
+    const accepted = { ...base, range: first ? range(span.start, 2100) : span };
+    first = false;
+    return accepted;
+  });
+  moves.move(cut, { edge: "end", by: 1 });
+  await vi.advanceTimersByTimeAsync(500);
+  moves.move(cut, { edge: "end", by: 1 });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(writes).toEqual([range(1000, 2001), range(1000, 2101)]);
+});
