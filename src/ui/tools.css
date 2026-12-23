@@ -580,18 +580,25 @@ meter::-moz-meter-bar {
 #large::backdrop {
   background: #050508e6;
 }
-#large button {
+#large > button {
   padding: 0;
   cursor: zoom-out;
 }
-#large small {
+#large div {
   position: fixed;
-  bottom: 8px;
-  left: 0;
-  right: 0;
-  text-align: center;
-  color: var(--muted);
-  pointer-events: none;
+  bottom: 14px;
+  left: 50%;
+  translate: -50%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px 6px 14px;
+  border-radius: 9px;
+  background: var(--surface);
+}
+#large .take {
+  padding: 8px 14px;
+  cursor: pointer;
 }
 #large img {
   width: 96vw;

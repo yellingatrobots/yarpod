@@ -93,16 +93,23 @@ export function largeStill() {
   const dialog = el<HTMLDialogElement>("#large");
   const large = el<HTMLImageElement>("#large img");
   const count = el("#large small");
+  const take = el<HTMLButtonElement>("#large .take");
   let gallery: Element | null = null;
   let shown: HTMLElement | undefined;
   // Asked each time: an agent can end, and add a picture, while one is shown.
   const all = () => [...(gallery?.querySelectorAll<HTMLElement>("[data-large]") ?? [])];
   const pictureOf = (button: HTMLElement) => button.querySelector("img")!;
+  const takeOf = (button: HTMLElement) =>
+    button.closest(".still")!.querySelector<HTMLButtonElement>("[data-candidate]")!;
   function show(button: HTMLElement) {
     const buttons = all();
     shown = button;
     large.src = pictureOf(button).src;
     large.alt = pictureOf(button).alt;
+    // The button under the thumbnail, here as well: what it does is one thing.
+    const own = takeOf(button);
+    take.textContent = own.textContent;
+    take.disabled = own.disabled || own.getAttribute("aria-pressed") === "true";
     count.textContent = `${buttons.indexOf(button) + 1} / ${buttons.length}`;
   }
   const open = (event: Event) => {
@@ -116,7 +123,10 @@ export function largeStill() {
     dialog.showModal();
   };
   document.addEventListener("click", open, { capture: true });
-  dialog.onclick = () => dialog.close();
+  dialog.onclick = (event) => {
+    dialog.close();
+    if (event.target === take && shown) takeOf(shown).click();
+  };
   dialog.onkeydown = (event) => {
     const buttons = all();
     const at = buttons.findIndex((button) => pictureOf(button).src === large.src);

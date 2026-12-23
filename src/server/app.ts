@@ -40,7 +40,7 @@ import type {
   VoiceOver,
 } from "../core/types.ts";
 import { ART_ID } from "../core/defaults.ts";
-import { HistoryError, projectHistory, swapOf, type Keep, type Swap } from "../core/history.ts";
+import { projectHistory, swapOf, type Keep } from "../core/history.ts";
 import { projectPlace, projectUndo, type Place, type PromptName } from "../core/editor.ts";
 import { projectDecisionsAt } from "../core/events.ts";
 import { wholeVoiceOver } from "../core/index.ts";
@@ -609,19 +609,13 @@ export function createApp(deps: AppDeps): App {
           assert(kept?.kind === "segment" || kept?.kind === "closing", "what is kept has a slot");
           return keepSlotted(parse(decisions), kept);
         };
-        let swap: Swap;
-        try {
-          swap = swapOf(
-            { ...entry, ...states },
-            direction,
-            before.decisions,
-            slotsUsed(entry.line),
-            keep,
-          );
-        } catch (error) {
-          if (!(error instanceof HistoryError)) throw error;
-          throw new RequestError(409, `cannot ${direction} “${label}”: ${error.message}`);
-        }
+        const swap = swapOf(
+          { ...entry, ...states },
+          direction,
+          before.decisions,
+          slotsUsed(entry.line),
+          keep,
+        );
         const { carried, kept } = swap;
         // A segment that stayed can be where a cut comes back: it makes way. What the
         // ops give are decisions as they were or are; `mutate` checks them as a whole.

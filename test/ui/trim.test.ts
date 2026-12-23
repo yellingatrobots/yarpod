@@ -241,3 +241,13 @@ it("trims on after a save that fails, and says what failed", async () => {
   expect(desk.now?.range).toEqual(range(1003, 2000));
   expect(moves.draft).toBeUndefined();
 });
+
+it("saves a move that waits at once when it is asked to, as Undo does", async () => {
+  const { moves, writes } = recorder();
+  moves.move(cut, { edge: "start", by: 1, held: "arrowright" });
+  await moves.drain();
+  expect(writes).toEqual([range(1001, 2000)]);
+  expect(moves.draft).toBeUndefined();
+  await moves.drain();
+  expect(writes).toHaveLength(1);
+});

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  closing as closingOf,
   cut,
   getJson,
   postJson,
@@ -171,4 +172,40 @@ it("takes a segment away again that was removed, though stills were made for it 
   await change(harness, 1, { op: "remove", id: "s" });
   expect(ids((await step(harness, "undo", 2)).body.state)).toContain("s");
   expect(ids((await step(harness, "redo", 3)).body.state)).not.toContain("s");
+});
+
+it("keeps the closing that something was made for when one removed before it would come back", async () => {
+  const harness = await server();
+  await change(harness, 0, { op: "put", decision: { ...closingOf(), id: "a" } });
+  await change(harness, 1, { op: "remove", id: "a" });
+  await change(harness, 2, { op: "put", decision: { ...closingOf(), id: "b" } });
+  await postJson(`${harness.url}/api/slots/b/stills`, { prompt: "A hand." });
+  const steps = [];
+  for (const revision of [3, 4, 5]) steps.push(await step(harness, "undo", revision));
+  expect(steps.map(({ status }) => status)).toEqual([200, 200, 200]);
+  for (const revision of [6, 7, 8]) {
+    expect((await step(harness, "redo", revision)).status).toBe(200);
+  }
+  expect(ids(await stateOf(harness)).toSorted()).toEqual(["b", "show"]);
+});
+
+it("does not take a segment with stills away the second time either", async () => {
+  const harness = await server();
+  await change(harness, 0, { op: "put", decision: segment("s", 30, "Audit") });
+  await postJson(`${harness.url}/api/slots/s/stills`, { prompt: "A hand." });
+  await step(harness, "undo", 1);
+  await step(harness, "redo", 2);
+  expect(ids((await step(harness, "undo", 3)).body.state)).toContain("s");
+});
+
+it("puts a segment that made way for a cut back where it was when the cut goes again", async () => {
+  const harness = await server();
+  await change(harness, 0, { op: "put", decision: cut("a", 20, 40) });
+  await change(harness, 1, { op: "remove", id: "a" });
+  await change(harness, 2, { op: "put", decision: segment("s", 25, "Audit") });
+  await postJson(`${harness.url}/api/slots/s/stills`, { prompt: "A hand." });
+  await step(harness, "undo", 3);
+  const at = (state: any) => state.decisions.find(({ id }: any) => id === "s").at;
+  expect(at((await step(harness, "undo", 4)).body.state)).not.toBe(25);
+  expect(at((await step(harness, "redo", 5)).body.state)).toBe(25);
 });

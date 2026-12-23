@@ -145,6 +145,7 @@ export function voiceMoves(actions: VoiceEdits & { changed: () => void }) {
     key,
     move,
     release: batch.release,
+    drain: batch.drain,
     select,
     pick(part: Part) {
       picked = part;
@@ -224,5 +225,10 @@ export function voiceTrimming(actions: VoiceEdits & { seek: (out: number) => voi
     }
     draw();
   }
-  return { key: moves.key, bind };
+  return {
+    key: moves.key,
+    bind,
+    drain: moves.drain,
+    pending: () => moves.draft !== undefined,
+  };
 }

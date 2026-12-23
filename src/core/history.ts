@@ -21,8 +21,10 @@ import {
 /** One change of the owner's. */
 export interface HistoryEntry {
   readonly revision: number;
-  /** The line of the event that made it, or last undid it or did it again. */
+  /** The line of the event that made it: what was made for a slot after it came after the change. */
   readonly line: number;
+  /** Segments that made way when it was last undone or done again: where each was, and went. */
+  readonly moved: Readonly<Record<string, { readonly was: unknown; readonly is: unknown }>>;
   readonly before: readonly RawDecision[];
   readonly after: readonly RawDecision[];
   /**
@@ -38,11 +40,6 @@ export interface HistoryEntry {
 export interface History {
   readonly undo: readonly HistoryEntry[];
   readonly redo: readonly HistoryEntry[];
-}
-
-/** Why a change cannot be undone or done again: what came after it is in the way. */
-export class HistoryError extends Error {
-  override readonly name = "HistoryError";
 }
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -135,6 +132,20 @@ function carriedOf(value: unknown): Record<string, string> | null {
   );
 }
 
+/** The segments that stand elsewhere after a change than before it. */
+function movedIn(
+  before: readonly RawDecision[],
+  after: readonly RawDecision[],
+): HistoryEntry["moved"] {
+  return Object.fromEntries(
+    before.flatMap((decision) => {
+      const now = find(after, decision.id);
+      const [was, is] = [fieldsOf(decision).at, now && fieldsOf(now).at];
+      return now === undefined || was === is ? [] : [[decision.id, { was, is }]];
+    }),
+  );
+}
+
 const turnedRound = (carried: Readonly<Record<string, string>>): Record<string, string> =>
   Object.fromEntries(Object.entries(carried).map(([from, to]) => [to, from]));
 
@@ -147,7 +158,8 @@ export function projectHistory(events: readonly StoredEvent[]): History {
   function move(
     from: HistoryEntry[],
     to: HistoryEntry[],
-    { fields, line }: StoredEvent,
+    carriedNow: unknown,
+    moved: HistoryEntry["moved"],
     revision: unknown,
     turn: (carried: Record<string, string>) => Record<string, string>,
   ): void {
@@ -155,8 +167,10 @@ export function projectHistory(events: readonly StoredEvent[]): History {
     if (entry === undefined || entry.revision !== revision) {
       throw new EventError(`revision ${String(revision)} is not the next to undo or do again`);
     }
-    const carried = carriedOf(fields.carried);
-    to.push({ ...entry, line, carried: carried && turn(carried) });
+    const carried = carriedOf(carriedNow);
+    const own = new Set(changedIds(entry.before, entry.after));
+    const others = Object.entries(moved).filter(([id]) => !own.has(id));
+    to.push({ ...entry, moved: Object.fromEntries(others), carried: carried && turn(carried) });
   }
   replayEvents(events, (event) => {
     const { type, fields } = event;
@@ -167,8 +181,17 @@ export function projectHistory(events: readonly StoredEvent[]): History {
     const { revision, ops } = changeOf(event);
     const after = applyOps(before, ops);
     decisions = after;
-    if (fields.undoes !== undefined) return move(undo, redo, event, fields.undoes, turnedRound);
-    if (fields.redoes !== undefined) return move(redo, undo, event, fields.redoes, (same) => same);
+    if (fields.undoes !== undefined)
+      return move(undo, redo, fields.carried, movedIn(before, after), fields.undoes, turnedRound);
+    if (fields.redoes !== undefined)
+      return move(
+        redo,
+        undo,
+        fields.carried,
+        movedIn(before, after),
+        fields.redoes,
+        (same) => same,
+      );
     const ids = changedIds(before, after);
     // A job's change is not the owner's, and one that changed nothing is nothing to undo.
     if (fields.job !== undefined || ids.length === 0) return;
@@ -179,6 +202,7 @@ export function projectHistory(events: readonly StoredEvent[]): History {
       before,
       after,
       carried: carriedOf(fields.carried),
+      moved: {},
       label,
     });
     redo = [];
@@ -223,6 +247,8 @@ export type Keep = (
   decision: RawDecision,
 ) => { readonly decisions: readonly RawDecision[]; readonly id: string };
 
+const isClosing = (decision: RawDecision) => fieldsOf(decision).kind === "closing";
+
 function swapEdit(
   current: readonly RawDecision[],
   from: readonly RawDecision[],
@@ -233,11 +259,13 @@ function swapEdit(
   const kept: string[] = [];
   for (const id of changedIds(from, to)) {
     const [now, left, right] = [find(current, id), find(from, id), find(to, id)];
-    if (left !== undefined && now === undefined) {
-      throw new HistoryError(`${nameOf(left)} is no longer there`);
-    }
     if (now === undefined) {
-      ops.push({ op: "put", decision: right! });
+      // One that did not come back, for a closing that stays, has nothing to change.
+      if (left !== undefined) continue;
+      const stays = isClosing(right!) ? current.find(isClosing) : undefined;
+      // There is one closing: the one there is stays, with what was made for it.
+      if (stays === undefined) ops.push({ op: "put", decision: right! });
+      else kept.push(nameOf(stays));
     } else if (left !== undefined && right !== undefined) {
       const merged = mergeBack(fieldsOf(now), fieldsOf(left), fieldsOf(right));
       ops.push({ op: "put", decision: { ...merged, id } });
@@ -311,7 +339,16 @@ export function swapOf(
 ): Swap {
   const { before, after, carried } = entry;
   const [from, to] = direction === "undo" ? [after, before] : [before, after];
-  if (carried === null) return swapEdit(current, from, to, used);
+  if (carried === null) {
+    const { ops, kept } = swapEdit(current, from, to, used);
+    // A segment that made way goes back, unless it was moved since.
+    const back = Object.entries(entry.moved).flatMap(([id, { was, is }]): DecisionOp[] => {
+      const now = find(current, id);
+      if (now === undefined || !same(fieldsOf(now).at, is)) return [];
+      return [{ op: "put", decision: { ...now, at: was } as RawDecision }];
+    });
+    return { ops: [...back, ...ops], kept };
+  }
   const moves = direction === "redo" ? carried : turnedRound(carried);
   return swapProposal(current, from, to, moves, used, keep);
 }

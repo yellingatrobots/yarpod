@@ -443,6 +443,8 @@ export function voiceOver(
     draw,
     tick,
     key: trim.key,
+    drain: trim.drain,
+    pending: trim.pending,
     observe(job: Job) {
       if (finalize.observe(job)) drawStatus(actions.selected().id);
     },

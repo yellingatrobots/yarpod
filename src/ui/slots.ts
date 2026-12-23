@@ -162,7 +162,7 @@ export function slots(jobs: Jobs, actions: Actions) {
       el<HTMLTextAreaElement>(`#${name}`).readOnly = busy;
       button(name).innerHTML = enhanceLabel(busy);
       button(name).ariaBusy = String(busy);
-      button(name).disabled = busy || (name === "motionPrompt" && !still);
+      button(name).disabled = busy;
       el<HTMLButtonElement>(`[data-undo="${name}"]`).disabled = busy;
     }
     const seconds = secondsOf(d);
@@ -193,7 +193,7 @@ export function slots(jobs: Jobs, actions: Actions) {
         ? `<small title="${esc(d.slot.video.path)}">Video in slot · ${esc(d.slot.video.path.split("/").at(-1)!)}</small>`
         : "") +
       (credits === null ? `<small>Choose a model that supports ${seconds}s.</small>` : "") +
-      (!still ? "<small>Pick a still for motion and video.</small>" : "") +
+      (!still ? "<p>To make a video, pick a still: click Pick under its picture.</p>" : "") +
       Object.values(work.messages)
         .map((text) => `<p role="alert">${esc(text)}</p>`)
         .join("");
@@ -238,14 +238,14 @@ export function slots(jobs: Jobs, actions: Actions) {
     if (!text.trim()) return actions.notify("Write a prompt first.");
     if (work.pending.has(name)) return;
     const still = name === "motionPrompt" ? stillOf(d) : undefined;
-    if (name === "motionPrompt" && !still) return actions.notify("Pick a still first.");
     work.pending.add(name);
     draw();
     try {
       // The server puts the answer in the box: a page that is loaded again loses nothing.
       const { state } = await post<{ text: string; state?: State }>("/api/enhance", {
         text,
-        target: still ? "video" : "still",
+        // With a still he picked the model starts from it; without one, from the words alone.
+        target: name === "motionPrompt" ? "video" : "still",
         still,
         decision: d.id,
         prompt: name,

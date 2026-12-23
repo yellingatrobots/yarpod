@@ -477,8 +477,17 @@ async function start() {
     });
   }
   async function step(direction: "undo" | "redo") {
-    // A click on Undo leaves a box, which saves it: that is the edit he means.
+    // A click on Undo leaves a box, which saves it: that is the edit he means. A move
+    // waits a moment before it is saved; one that is refused has said why, and that is all.
     await saved;
+    const waits = trim.pending() || voice.pending();
+    const before = state.revision;
+    try {
+      await Promise.all([trim.drain(), voice.drain()]);
+    } catch (error) {
+      return notify(errorText(error));
+    }
+    if (waits && state.revision === before) return;
     if (saving) return notify("Still saving. Try again.");
     await changing(async (changedTo) => {
       const { state: next, label, decision, kept } = await stepHistory(direction, state.revision);

@@ -99,6 +99,16 @@ export function bursts<Base extends Decision, Edit extends { base: Base }>(actio
     get draft() {
       return draft;
     },
+    /** Save what waits now, without its pause. Resolves when nothing waits any more. */
+    drain: async () => {
+      held.clear();
+      for (let turn = 0; draft || saving; turn++) {
+        if (turn > waitsMax) throw Error("A move is still saving.");
+        if (!saving) await flush();
+        clearTimeout(timer);
+        if (draft || saving) await new Promise((done) => setTimeout(done, pauseMs));
+      }
+    },
     /** Every trim key is a chord with Alt: letting go of Alt lets go of them all. */
     release: (key?: string) => {
       if (key === undefined || key === "alt") held.clear();
@@ -255,6 +265,7 @@ export function gather(actions: Changes) {
     reset: (cut: CutDecision) => editCut(cut),
     move: (cut: CutDecision, edit: Move) => editCut(cut, edit),
     release: batch.release,
+    drain: batch.drain,
     get draft() {
       return draftTiming(batch.draft);
     },
@@ -422,5 +433,7 @@ export function trimming(actions: Actions) {
     key,
     button,
     typed,
+    drain: moves.drain,
+    pending: () => moves.draft !== undefined,
   };
 }
