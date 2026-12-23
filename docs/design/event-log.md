@@ -24,6 +24,7 @@ each event.
 | --------------------------------------------------------- | ------------------------------------------- |
 | Decisions: cuts, audio, segments, prompts, picks, lengths | `projectDecisions` (`src/core/events.ts`)   |
 | What Undo gives for a prompt                              | `projectUndo` (`src/core/editor.ts`)        |
+| What Undo and Redo take back and do again                 | `projectHistory` (`src/core/history.ts`)    |
 | Selection, marks, view, preferences                       | `projectPlace` (`src/core/editor.ts`)       |
 | Every set of stills, video and bake-off                   | `src/core/generation.ts`                    |
 | Credits reserved and released                             | `projectCredits` (`src/core/generation.ts`) |
@@ -34,6 +35,10 @@ each event.
 
 Files that events name: stills, videos, recordings, renders. Files that are
 made again from the media: `episode.json`, `cache/`.
+
+To undo a change is a new `change` with `undoes: <revision>`, and to do it
+again one with `redoes`: the log only grows. Undo goes back to the
+`episode-started` event.
 
 ## Not in the log, on purpose
 

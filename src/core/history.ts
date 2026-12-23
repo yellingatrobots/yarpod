@@ -1,0 +1,268 @@
+/**
+ * Undo and Redo, as a projection of the event log (ADR 0006). The log is never
+ * rewritten: to undo a change is a new change, which says which one it undoes.
+ *
+ * What is undone is what the owner did: an edit, an Enhance, a proposal. What
+ * a job put in a slot meanwhile is not his, and stays as it is.
+ */
+import {
+  applyOps,
+  CHANGE,
+  changeOf,
+  EPISODE_STARTED,
+  EventError,
+  replayEvents,
+  startOf,
+  type DecisionOp,
+  type RawDecision,
+  type StoredEvent,
+} from "./events.ts";
+
+/** One change of the owner's. */
+export interface HistoryEntry {
+  readonly revision: number;
+  readonly before: readonly RawDecision[];
+  readonly after: readonly RawDecision[];
+  /** Of a proposal: for each slot whose contents were kept, the decision they went to. */
+  readonly carried: Readonly<Record<string, string>> | null;
+  /** What it was, for the owner to read. */
+  readonly label: string;
+}
+
+/** What can be undone and what can be done again, each with the next one last. */
+export interface History {
+  readonly undo: readonly HistoryEntry[];
+  readonly redo: readonly HistoryEntry[];
+}
+
+/** Why a change cannot be undone or done again: what came after it is in the way. */
+export class HistoryError extends Error {
+  override readonly name = "HistoryError";
+}
+
+type Fields = Readonly<Record<string, unknown>>;
+
+function isRecord(value: unknown): value is Fields {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Whether two values from JSON say the same, in whatever order their fields are. */
+export function same(one: unknown, other: unknown): boolean {
+  if (Array.isArray(one) && Array.isArray(other)) {
+    return one.length === other.length && one.every((item, index) => same(item, other[index]));
+  }
+  if (!isRecord(one) || !isRecord(other)) return one === other;
+  const names = new Set([...Object.keys(one), ...Object.keys(other)]);
+  return [...names].every((name) => same(one[name], other[name]));
+}
+
+/** A decision with all its fields: here only its id is typed. */
+const fieldsOf = (decision: RawDecision): Fields => ({ ...decision });
+
+const find = (decisions: readonly RawDecision[], id: string): RawDecision | undefined =>
+  decisions.find((decision) => decision.id === id);
+
+const KIND_NAMES: Readonly<Record<string, string>> = {
+  coldOpen: "cold open",
+  picture: "picture override",
+};
+const FIELD_NAMES: Readonly<Record<string, string>> = {
+  at: "position",
+  coverPrompt: "cover prompt",
+  model: "video model",
+  motionPrompt: "motion prompt",
+  musicHeadFrames: "sting",
+  range: "position",
+  seconds: "video length",
+  still: "picked still",
+  stillPrompt: "still prompt",
+  thumbnailPrompt: "thumbnail prompt",
+  voiceOver: "voice-over",
+};
+
+function nameOf(decision: RawDecision): string {
+  const { title, kind } = fieldsOf(decision);
+  if (typeof title === "string" && title !== "") return `“${title}”`;
+  return typeof kind === "string" ? (KIND_NAMES[kind] ?? kind) : "decision";
+}
+
+/** The fields that differ, those of a slot by their own names. */
+function changedFields(one: Fields, other: Fields): string[] {
+  return [...new Set([...Object.keys(one), ...Object.keys(other)])].flatMap((name) => {
+    const [a, b] = [one[name], other[name]];
+    if (same(a, b)) return [];
+    return name === "slot" && isRecord(a) && isRecord(b) ? changedFields(a, b) : [name];
+  });
+}
+
+function labelOf(
+  fields: Fields,
+  ids: readonly string[],
+  before: readonly RawDecision[],
+  after: readonly RawDecision[],
+): string {
+  if (typeof fields.proposal === "number") return `proposal ${fields.proposal} applied`;
+  const id = ids.at(-1)!;
+  const [was, is] = [find(before, id), find(after, id)];
+  if (was === undefined) return `${nameOf(is!)} added`;
+  if (is === undefined) return `${nameOf(was)} removed`;
+  if (fields.enhanced === true) return `Enhance of ${nameOf(is)}`;
+  const [name, ...others] = changedFields(fieldsOf(was), fieldsOf(is));
+  const what = name === undefined || others.length > 0 ? "" : `${FIELD_NAMES[name] ?? name} of `;
+  return `${what}${nameOf(is)} changed`;
+}
+
+/** The ids of the decisions that differ between two states. */
+function changedIds(before: readonly RawDecision[], after: readonly RawDecision[]): string[] {
+  const ids = new Set([...before, ...after].map(({ id }) => id));
+  return [...ids].filter((id) => !same(find(before, id), find(after, id)));
+}
+
+function carriedOf(value: unknown): Record<string, string> | null {
+  if (!isRecord(value)) return null;
+  return Object.fromEntries(
+    Object.entries(value).filter((move): move is [string, string] => typeof move[1] === "string"),
+  );
+}
+
+/** What the owner can undo and do again. It goes back to the start that the log has. */
+export function projectHistory(events: readonly StoredEvent[]): History {
+  let decisions: readonly RawDecision[] | null = null;
+  const undo: HistoryEntry[] = [];
+  let redo: HistoryEntry[] = [];
+  /** Move the last entry of one list to the other. It must be the one the event names. */
+  function move(from: HistoryEntry[], to: HistoryEntry[], revision: unknown): void {
+    const entry = from.pop();
+    if (entry === undefined || entry.revision !== revision) {
+      throw new EventError(`revision ${String(revision)} is not the next to undo or do again`);
+    }
+    to.push(entry);
+  }
+  replayEvents(events, (event) => {
+    const { type, fields } = event;
+    if (type === EPISODE_STARTED) decisions = startOf(event).decisions;
+    // Before the start: history, which the start takes the place of.
+    if (type !== CHANGE || decisions === null) return;
+    const before = decisions;
+    const { revision, ops } = changeOf(event);
+    const after = applyOps(before, ops);
+    decisions = after;
+    if (fields.undoes !== undefined) return move(undo, redo, fields.undoes);
+    if (fields.redoes !== undefined) return move(redo, undo, fields.redoes);
+    const ids = changedIds(before, after);
+    // A job's change is not the owner's, and one that changed nothing is nothing to undo.
+    if (fields.job !== undefined || ids.length === 0) return;
+    const label = labelOf(fields, ids, before, after);
+    undo.push({ revision, before, after, carried: carriedOf(fields.carried), label });
+    redo = [];
+  });
+  return { undo, redo };
+}
+
+/** Each field that the change made different, put back; one that changed again since stays as it is now. */
+function mergeBack(now: Fields, from: Fields, to: Fields): Fields {
+  const merged: Record<string, unknown> = { ...now };
+  for (const name of new Set([...Object.keys(from), ...Object.keys(to)])) {
+    const [current, left, right] = [now[name], from[name], to[name]];
+    if (same(left, right)) continue;
+    if (isRecord(current) && isRecord(left) && isRecord(right) && name === "slot") {
+      merged[name] = mergeBack(current, left, right);
+    } else if (same(current, left)) {
+      merged[name] = right;
+    }
+  }
+  return merged;
+}
+
+export interface Swap {
+  readonly ops: DecisionOp[];
+  /** Of a proposal: where the contents of each slot go. */
+  readonly carried?: Readonly<Record<string, string>>;
+}
+
+function swapEdit(
+  current: readonly RawDecision[],
+  from: readonly RawDecision[],
+  to: readonly RawDecision[],
+): Swap {
+  const removes: DecisionOp[] = [];
+  const puts: DecisionOp[] = [];
+  for (const id of changedIds(from, to)) {
+    const [now, left, right] = [find(current, id), find(from, id), find(to, id)];
+    if (left === undefined) {
+      puts.push({ op: "put", decision: right! });
+    } else if (now === undefined) {
+      throw new HistoryError(`${nameOf(left)} is no longer there`);
+    } else if (right !== undefined) {
+      puts.push({
+        op: "put",
+        decision: { ...mergeBack(fieldsOf(now), fieldsOf(left), fieldsOf(right)), id },
+      });
+    } else if (same(now, left)) {
+      removes.push({ op: "remove", id });
+    } else {
+      throw new HistoryError(`something was put in ${nameOf(now)} since; remove it by itself`);
+    }
+  }
+  return { ops: [...removes, ...puts] };
+}
+
+/**
+ * The decisions of before a proposal, or of after it again. What is in the
+ * slots now goes along, and the art is as it is now.
+ */
+function swapProposal(
+  current: readonly RawDecision[],
+  from: readonly RawDecision[],
+  to: readonly RawDecision[],
+  carried: Readonly<Record<string, string>>,
+  used: ReadonlySet<string>,
+): Swap {
+  const isArt = (decision: RawDecision) => fieldsOf(decision).kind === "art";
+  const slotOf = (decision: RawDecision | undefined) => decision && fieldsOf(decision).slot;
+  for (const decision of current) {
+    if (slotOf(decision) === undefined || Object.hasOwn(carried, decision.id)) continue;
+    if (used.has(decision.id) || !same(slotOf(decision), slotOf(find(from, decision.id)))) {
+      throw new HistoryError(`something was made for ${nameOf(decision)} since, and would be lost`);
+    }
+  }
+  const source = new Map(Object.entries(carried).map(([left, right]) => [right, left]));
+  const kept = to
+    .filter((decision) => !isArt(decision))
+    .map((decision) => {
+      const left = source.get(decision.id);
+      const slot = left === undefined ? undefined : slotOf(find(current, left));
+      return slot === undefined ? decision : { ...decision, slot };
+    });
+  return {
+    ops: [
+      ...current.map(({ id }): DecisionOp => ({ op: "remove", id })),
+      ...[...kept, ...current.filter(isArt)].map((decision): DecisionOp => ({
+        op: "put",
+        decision,
+      })),
+    ],
+    carried,
+  };
+}
+
+/**
+ * The ops that undo an entry, or do it again, on the decisions as they are
+ * now. `used` are the slots that anything was ever made for. A HistoryError
+ * when something would be lost by it.
+ */
+export function swapOf(
+  entry: HistoryEntry,
+  direction: "undo" | "redo",
+  current: readonly RawDecision[],
+  used: ReadonlySet<string>,
+): Swap {
+  const { before, after, carried } = entry;
+  const [from, to] = direction === "undo" ? [after, before] : [before, after];
+  if (carried === null) return swapEdit(current, from, to);
+  const moves =
+    direction === "redo"
+      ? carried
+      : Object.fromEntries(Object.entries(carried).map(([left, right]) => [right, left]));
+  return swapProposal(current, from, to, moves, used);
+}

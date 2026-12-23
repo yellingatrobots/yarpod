@@ -180,6 +180,8 @@ export async function readState(
 
   const changes: StoredChange[] = [];
   let applied: number | undefined;
+  /** What was applied before and after each change that applied a proposal, for when it is undone. */
+  const applications = new Map<unknown, { before: number | undefined; after: number }>();
   for (const { type, fields, line } of events) {
     const where = `${dir}/events.jsonl line ${line}`;
     if (type === CHANGE) {
@@ -188,7 +190,14 @@ export async function readState(
       if (changes.at(-1)?.revision === change.revision) changes.pop();
       changes.push(change);
       // The change says itself which proposal it applied. In older logs an event after it does.
-      if (Number.isSafeInteger(fields.proposal)) applied = Number(fields.proposal);
+      if (Number.isSafeInteger(fields.proposal)) {
+        const after = Number(fields.proposal);
+        applications.set(fields.revision, { before: applied, after });
+        applied = after;
+      }
+      const undone = applications.get(fields.undoes);
+      if (undone !== undefined) applied = undone.before;
+      applied = applications.get(fields.redoes)?.after ?? applied;
     }
     // The history begins here: a later change before it was never accepted.
     if (type === EPISODE_STARTED) {

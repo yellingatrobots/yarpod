@@ -2,13 +2,13 @@ import { defaultCutAudio, emptySlot } from "../core/defaults.ts";
 import { PANELS } from "../core/editor.ts";
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
 import type { Decision } from "../core/types.ts";
-import { getPeaks, getPlace, getState, getTurns, listen, save } from "./api.ts";
+import { getPeaks, getPlace, getState, getTurns, listen, save, stepHistory } from "./api.ts";
 import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
 import { connectionStatus, withRetry, type Dispatch } from "./connection.ts";
 import { bindInspector } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
-import { focusOf, focusedAction, holding, leavesPage, trimTarget } from "./keys.ts";
+import { focusOf, focusedAction, historyKey, holding, leavesPage, trimTarget } from "./keys.ts";
 import { learn } from "./learn.ts";
 import { listening } from "./listening.ts";
 import { places } from "./place.ts";
@@ -57,7 +57,6 @@ function shortcuts(act: Dispatch) {
   document.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
     if (leavesPage(key, event)) event.preventDefault();
-    if (event.ctrlKey || event.metaKey) return;
     const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
     if (dialog) {
       if (key === "?") dialog.close();
@@ -69,6 +68,14 @@ function shortcuts(act: Dispatch) {
       target instanceof HTMLInputElement ? target.type : "",
       target.matches("[contenteditable]"),
     );
+    if (event.ctrlKey || event.metaKey) {
+      const step = historyKey(key, event, focus);
+      if (step === null) return;
+      event.preventDefault();
+      // One step for each press: a key held down would run through a day's work.
+      if (!event.repeat) act(step);
+      return;
+    }
     if (key === "escape") {
       if (dismissOverlay()) return;
       if (focus === "page") return act("escape");
@@ -350,6 +357,7 @@ async function start() {
       });
       trim.reveal();
     }
+    drawHistory();
     el("#rail .count").textContent = String(ordered(state).length);
     el("#total").textContent = `/ ${clock(preview.state.timeline.frames)}`;
     lastFrame = -1;
@@ -414,14 +422,32 @@ async function start() {
     }
     return state.revision;
   }
+  /** Resolves when the change that is being saved has been, or has failed. */
+  let saved: Promise<unknown> = Promise.resolve();
+  /** Ask for one change to the decisions at a time, and take the answer. */
+  async function changing<Answer>(
+    ask: (changedTo: (decision: string) => void) => Promise<Answer>,
+  ): Promise<Answer | undefined> {
+    saving = true;
+    try {
+      const answer = ask(at.changing());
+      saved = answer.catch(() => undefined);
+      return await answer;
+    } catch (error) {
+      notify(errorText(error));
+      render();
+      await refresh();
+    } finally {
+      saving = false;
+      if (announced > state.revision) await refresh(announced);
+    }
+  }
   async function commit(ops: Op[], selectId?: string) {
     if (saving) {
       notify("Still saving. Try this edit again.");
       return;
     }
-    saving = true;
-    const changedTo = at.changing();
-    try {
+    return changing(async (changedTo) => {
       const next = await save(state.revision, ops);
       const changed = ops.at(-1);
       if (changed?.op === "put") changedTo(changed.decision.id);
@@ -432,13 +458,34 @@ async function start() {
       }
       apply(next, selectId, true);
       return next;
-    } catch (error) {
-      notify(errorText(error));
-      render();
-      await refresh();
-    } finally {
-      saving = false;
-      if (announced > state.revision) await refresh(announced);
+    });
+  }
+  async function step(direction: "undo" | "redo") {
+    // A click on Undo leaves a box, which saves it: that is the edit he means.
+    await saved;
+    if (saving) return notify("Still saving. Try again.");
+    await changing(async (changedTo) => {
+      const { state: next, label, decision } = await stepHistory(direction, state.revision);
+      if (decision !== null) changedTo(decision);
+      apply(next, decision ?? undefined);
+      notify(`${direction === "undo" ? "Undone" : "Done again"}: ${label}`);
+    });
+  }
+  /** The two buttons say what they would do. */
+  function drawHistory() {
+    for (const [direction, name, keys] of [
+      ["undo", "Undo", "Ctrl+Z"],
+      ["redo", "Redo", "Ctrl+Shift+Z"],
+    ] as const) {
+      const label = state.history?.[direction] ?? null;
+      const button = el<HTMLButtonElement>(`header [data-act="${direction}"]`);
+      button.disabled = label === null;
+      button.title =
+        label !== null
+          ? `${name}: ${label} (${keys})`
+          : state.history
+            ? `Nothing to ${direction}`
+            : `Restart yarpod to get ${name}`;
     }
   }
   function create(kind: string) {
@@ -536,6 +583,10 @@ async function start() {
       case "script":
         openScript(!scriptOpen);
         render();
+        return;
+      case "undo":
+      case "redo":
+        void step(action);
         return;
       case "follow":
         return transcript.toggleFollow();

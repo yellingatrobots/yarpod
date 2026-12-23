@@ -330,6 +330,14 @@ it("reads what was applied, and what was proposed, from the log alone", async ()
   );
   const read = await readState(state, recording, parseDecisions);
   expect(read.applied).toBe(2);
+  // One that the owner undid is no longer what he corrects.
+  const log = join(state, "events.jsonl");
+  const undone = { type: "change", revision: 3, undoes: 2, carried: {}, ops: put };
+  await appendFile(log, `${JSON.stringify(undone)}\n`);
+  expect((await readState(state, recording, parseDecisions)).applied).toBe(1);
+  const redone = { type: "change", revision: 4, redoes: 2, carried: {}, ops: put };
+  await appendFile(log, `${JSON.stringify(redone)}\n`);
+  expect((await readState(state, recording, parseDecisions)).applied).toBe(2);
   expect(read.proposals.map(({ n, note }) => [n, note])).toEqual([
     [1, "note 1"],
     [2, "note 2"],

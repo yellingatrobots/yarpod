@@ -1,0 +1,100 @@
+// Goal: the owner can undo what he did last, over a restart too, and do it again.
+// Method: real HTTP, and a second server on the same state folder.
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  cut,
+  getJson,
+  postJson,
+  segment,
+  show,
+  slot,
+  startServer,
+  type Harness,
+  type HarnessOptions,
+} from "./helpers.ts";
+
+let open: Harness[] = [];
+async function server(options?: HarnessOptions): Promise<Harness> {
+  const harness = await startServer(options);
+  open.push(harness);
+  return harness;
+}
+afterEach(async () => {
+  await Promise.all(open.map((harness) => harness.close()));
+  open = [];
+});
+
+const stateOf = async (harness: Harness) => (await getJson(`${harness.url}/api/state`)).body as any;
+const ids = (state: any) => state.decisions.map(({ id }: any) => id);
+const change = (harness: Harness, revision: number, ...ops: object[]) =>
+  postJson(`${harness.url}/api/decisions`, { revision, ops });
+const step = (harness: Harness, direction: "undo" | "redo", revision: number) =>
+  postJson(`${harness.url}/api/${direction}`, { revision });
+
+it("puts back a cut that was removed, after a restart, and takes it away again", async () => {
+  const harness = await server();
+  const a = cut("a", 10, 20);
+  await change(harness, 0, { op: "put", decision: a });
+  const removed = await change(harness, 1, { op: "remove", id: "a" });
+  expect(removed.body.history).toEqual({ undo: "cut removed", redo: null });
+  open = [];
+  await harness.close();
+
+  const again = await server({ stateDir: harness.stateDir });
+  const undone = await step(again, "undo", 2);
+  expect(undone).toMatchObject({ status: 200, body: { label: "cut removed", decision: "a" } });
+  expect(undone.body.state).toMatchObject({
+    revision: 3,
+    history: { undo: "cut added", redo: "cut removed" },
+  });
+  expect(undone.body.state.decisions).toContainEqual(a);
+  // He is at the decision that came back.
+  expect((await getJson(`${again.url}/api/place`)).body).toMatchObject({ decision: "a" });
+
+  const redone = await step(again, "redo", 3);
+  expect(ids(redone.body.state)).toEqual(["show"]);
+  // The log says what happened, and has lost nothing.
+  const lines = (await readFile(join(again.stateDir, "events.jsonl"), "utf8")).trim().split("\n");
+  const changes = lines.map((line) => JSON.parse(line)).filter(({ type }) => type === "change");
+  expect(changes.map(({ undoes, redoes }) => undoes ?? redoes ?? null)).toEqual([null, null, 2, 2]);
+});
+
+it("refuses when there is nothing, and when the page shows an older revision", async () => {
+  const harness = await server();
+  expect((await step(harness, "undo", 0)).status).toBe(409);
+  await change(harness, 0, { op: "put", decision: cut("a", 10, 20) });
+  expect((await step(harness, "undo", 0)).status).toBe(409);
+  expect((await step(harness, "redo", 1)).status).toBe(409);
+  expect((await postJson(`${harness.url}/api/undo`, {})).status).toBe(400);
+  expect((await stateOf(harness)).revision).toBe(1);
+});
+
+it("takes back a proposal, and the stills go back to the slot they were made for", async () => {
+  const decisions = [show(0, 60), segment("b", 40, "The audit")];
+  const harness = await server({
+    overrides: { propose: async () => ({ decisions, log: { runner: "codex" } }) },
+  });
+  const mine = segment("a", 30, "Audit", { ...slot(), stillPrompt: "A hand." });
+  await change(harness, 0, { op: "put", decision: mine });
+  await postJson(`${harness.url}/api/slots/a/stills`, { prompt: "A hand." });
+  await postJson(`${harness.url}/api/starting-point`, {});
+  await vi.waitFor(async () => {
+    expect((await getJson(`${harness.url}/api/proposals/1`)).status).toBe(200);
+  });
+  const slotOfStills = async () =>
+    ((await getJson(`${harness.url}/api/stills`)).body as any)[0].for.slot;
+  await postJson(`${harness.url}/api/proposals/1/apply`, { revision: 1 });
+  expect(await slotOfStills()).toBe("b");
+
+  const undone = await step(harness, "undo", 2);
+  expect(undone).toMatchObject({
+    status: 200,
+    body: { label: "proposal 1 applied", decision: null },
+  });
+  expect(undone.body.state.decisions).toContainEqual(mine);
+  expect(await slotOfStills()).toBe("a");
+  await step(harness, "redo", 3);
+  expect(await slotOfStills()).toBe("b");
+});

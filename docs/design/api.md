@@ -172,6 +172,17 @@ by hand.
   `{ n: number; note: string; runner: string; createdAt: string; frames: Frame; cuts: number; segments: number }[]`.
 - `GET /api/proposals/:n`: `{ n; note; decisions: Decision[]; timeline: Timeline }`,
   the timeline derived from them, for comparing with the current one.
+- `POST /api/undo` and `POST /api/redo`, body `{ revision: number }`: undo the
+  owner's last change, or do again the last one he undid.
+  `{ state: State; label: string; decision: string | null }`: what it was, and
+  the decision to be at. 409 when there is none, when the page shows an older
+  revision, and when something was made since that would be lost. `history` in
+  the `State` has `{ undo, redo }`: what the next of each is about, or null.
+  - What a job put in a slot is not the owner's change: it is not undone, and
+    it stays when an edit beside it is.
+  - An edit after an Undo leaves nothing to redo.
+  - A proposal is undone whole. What is in the slots by then, and the stills
+    and videos, go back to the decisions they came from; the art stays.
 - `POST /api/proposals/:n/apply`, body `{ revision: number }`: replace the
   decisions with the proposal's. A slot that holds anything (a prompt, a
   pick, a video, a voice-over), or that anything was made for, is carried over to the proposal's segment

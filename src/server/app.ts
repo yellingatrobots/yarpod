@@ -39,6 +39,7 @@ import type {
   Turn,
   VoiceOver,
 } from "../core/types.ts";
+import { HistoryError, projectHistory, swapOf, type Swap } from "../core/history.ts";
 import { projectPlace, projectUndo, type Place, type PromptName } from "../core/editor.ts";
 import { projectDecisionsAt } from "../core/events.ts";
 import { wholeVoiceOver } from "../core/index.ts";
@@ -51,6 +52,7 @@ import {
   type ServerEvent,
   type State,
   type BakeoffView,
+  type HistoryStep,
   type JobEvent,
   type StillsView,
   type VideosView,
@@ -438,12 +440,17 @@ export function createApp(deps: AppDeps): App {
   // State
 
   function stateOf(now: Current): State {
+    const history = projectHistory(store.events());
     return {
       revision: now.revision,
       episode: episodeView,
       decisions: now.decisions,
       timeline: now.timeline,
       undo: projectUndo(store.events()),
+      history: {
+        undo: history.undo.at(-1)?.label ?? null,
+        redo: history.redo.at(-1)?.label ?? null,
+      },
     };
   }
 
@@ -579,6 +586,40 @@ export function createApp(deps: AppDeps): App {
       requireRevision(request.revision, before);
       return { decisions: applyOps(before.decisions, request.ops), ops: request.ops };
     });
+  }
+
+  /** Undo the owner's last change, or do again the last one he undid. It is a change like any other. */
+  async function stepHistory(direction: "undo" | "redo", body: unknown): Promise<HistoryStep> {
+    const revision = revisionOf(body);
+    const entry = projectHistory(store.events())[direction].at(-1);
+    if (entry === undefined) throw new RequestError(409, `there is nothing to ${direction}`);
+    const now = current;
+    requireRevision(revision, now);
+    let swap: Swap;
+    try {
+      const both = { before: parse(entry.before), after: parse(entry.after) };
+      swap = swapOf({ ...entry, ...both }, direction, now.decisions, slotsUsed());
+    } catch (error) {
+      if (!(error instanceof HistoryError)) throw error;
+      throw new RequestError(409, `cannot ${direction} “${entry.label}”: ${error.message}`);
+    }
+    const { ops, carried } = swap;
+    const moves = carried === undefined ? {} : { carried };
+    const by =
+      direction === "undo"
+        ? { undoes: entry.revision, ...moves }
+        : { redoes: entry.revision, ...moves };
+    const state = await mutate(
+      "server",
+      (before) => {
+        // Worked out before its turn: nothing may have come between.
+        requireRevision(revision, before);
+        return { decisions: applyOps(before.decisions, ops), ops };
+      },
+      by,
+    );
+    const last = carried === undefined ? ops.at(-1) : undefined;
+    return { state, label: entry.label, decision: last?.op === "put" ? last.decision.id : null };
   }
 
   // The starting point
@@ -2287,6 +2328,8 @@ export function createApp(deps: AppDeps): App {
     "/api/starting-point": "POST",
     "/api/proposals": "GET",
     "/api/enhance": "POST",
+    "/api/undo": "POST",
+    "/api/redo": "POST",
     "/api/models": "GET",
     "/api/ledger": "GET",
     "/api/bakeoff": "POST",
@@ -2451,6 +2494,11 @@ export function createApp(deps: AppDeps): App {
           200,
           await startingPoint(parseStartingPoint(await readJson(request, {})), null),
         );
+      case "/api/undo":
+      case "/api/redo": {
+        const direction = path === "/api/undo" ? "undo" : "redo";
+        return sendJson(response, 200, await stepHistory(direction, await readJson(request)));
+      }
       case "/api/enhance":
         return sendJson(response, 200, await enhance(await readJson(request)));
       case "/api/bakeoff":

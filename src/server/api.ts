@@ -44,6 +44,17 @@ export interface State {
   readonly timeline: Timeline;
   /** What Undo puts in each prompt: what it said before. */
   readonly undo: Undo;
+  /** What the next Undo and the next Redo are about; null when there is none. */
+  readonly history: { readonly undo: string | null; readonly redo: string | null };
+}
+
+/** The answer to an Undo or a Redo. */
+export interface HistoryStep {
+  readonly state: State;
+  /** What was undone or done again. */
+  readonly label: string;
+  /** The decision it put back or changed; null when it took one away, or was a proposal. */
+  readonly decision: string | null;
 }
 
 /** A decision as a request states it: checked for an id only, the rest is `parseDecisions`' job. */

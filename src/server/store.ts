@@ -47,12 +47,15 @@ export interface Change {
   readonly by?: ChangeBy;
 }
 
-/** A job that filled a slot, a proposal that was applied, or Enhance. */
+/** A job that filled a slot, a proposal that was applied, Enhance, or Undo and Redo. */
 export type ChangeBy =
   | { readonly job: string }
   /** `carried`: for each slot whose contents were kept, the decision they are in now. */
   | { readonly proposal: number; readonly carried: Readonly<Record<string, string>> }
-  | { readonly enhanced: true };
+  | { readonly enhanced: true }
+  /** The revision of the change that this one undoes, or does again; `carried` when that was a proposal. */
+  | { readonly undoes: number; readonly carried?: Readonly<Record<string, string>> }
+  | { readonly redoes: number; readonly carried?: Readonly<Record<string, string>> };
 
 /** The event log as it was when the store was opened. */
 export interface LogSize {

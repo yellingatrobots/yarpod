@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import {
   focusOf,
   focusedAction,
+  historyKey,
   holding,
   KEYS,
   keyAction,
@@ -137,7 +138,7 @@ const NAMED: Record<string, string> = {
   "↑": "arrowup",
   "↓": "arrowdown",
 };
-it("lists in the help dialog exactly the keys of the map, and Esc", () => {
+it("lists in the help dialog exactly the keys of the map, Esc, Undo and Redo", () => {
   const help = page.slice(page.indexOf('<dialog id="help">'), page.indexOf('<dialog id="add">'));
   const listed = [...help.matchAll(/<dt>([^<]+)<\/dt>/g)]
     .flatMap((match) => match[1]!.trim().split(/\s+/))
@@ -148,7 +149,9 @@ it("lists in the help dialog exactly the keys of the map, and Esc", () => {
         .map((part) => NAMED[part] ?? part)
         .join("+"),
     );
-  expect(listed.toSorted()).toEqual([...Object.keys(KEYS), "esc"].toSorted());
+  // Undo and Redo are chords of their own: `historyKey`.
+  const others = ["esc", "ctrl+z", "ctrl+shift+z"];
+  expect(listed.toSorted()).toEqual([...Object.keys(KEYS), ...others].toSorted());
 });
 
 it("names both keys in the hint on each frame-step button", () => {
@@ -229,4 +232,15 @@ it("leaves every other key in a control or a text box to it", () => {
       expect(focusedAction(key, {}, focus)).toBeNull();
       expect(focusedAction(key, {}, "page")).toBe(KEYS[key]);
     }
+});
+
+it("undoes with Ctrl+Z and redoes with Ctrl+Shift+Z or Ctrl+Y, but leaves typed text to the browser", () => {
+  const ctrl = { ctrlKey: true };
+  expect(historyKey("z", ctrl, "page")).toBe("undo");
+  expect(historyKey("z", { metaKey: true }, "control")).toBe("undo");
+  expect(historyKey("z", { ctrlKey: true, shiftKey: true }, "page")).toBe("redo");
+  expect(historyKey("y", ctrl, "page")).toBe("redo");
+  expect(historyKey("z", ctrl, "text")).toBeNull();
+  expect(historyKey("z", {}, "page")).toBeNull();
+  expect(historyKey("x", ctrl, "page")).toBeNull();
 });

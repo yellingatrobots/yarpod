@@ -57,6 +57,8 @@ const paths: Record<string, string> = {
   pause: "M8 5v14M16 5v14",
   prev: "M5 5v14M19 5 9 12l10 7z",
   next: "M19 5v14M5 5l10 7-10 7z",
+  undo: "M9 6 4 11l5 5M4 11h10q6 0 6 5t-6 5h-3",
+  redo: "M15 6l5 5-5 5M20 11H10q-6 0-6 5t6 5h3",
   left: "M15 5l-7 7 7 7",
   right: "M9 5l7 7-7 7",
   down: "M6 9l6 6 6-6",

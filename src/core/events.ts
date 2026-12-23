@@ -173,7 +173,7 @@ export function applyOps(
   return result;
 }
 
-function startOf({ fields }: StoredEvent): DecisionsProjection {
+export function startOf({ fields }: StoredEvent): DecisionsProjection {
   const { revision, decisions } = fields;
   if (!isRevision(revision)) throw new EventError("its revision is not a whole number");
   if (!Array.isArray(decisions)) throw new EventError("its decisions are not a list");
@@ -183,7 +183,7 @@ function startOf({ fields }: StoredEvent): DecisionsProjection {
   };
 }
 
-function changeOf({ fields }: StoredEvent): { revision: number; ops: DecisionOp[] } {
+export function changeOf({ fields }: StoredEvent): { revision: number; ops: DecisionOp[] } {
   const { revision, ops } = fields;
   if (!isRevision(revision)) throw new EventError("its revision is not a whole number");
   if (!Array.isArray(ops)) throw new EventError("its ops are not a list");

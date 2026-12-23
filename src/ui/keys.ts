@@ -91,6 +91,18 @@ export function keyAction(key: string, modifiers: Modifiers = {}): string | null
   return Object.hasOwn(KEYS, chord) ? KEYS[chord]! : null;
 }
 
+/** Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, or with Cmd. Text that is typed has the browser's own. */
+export function historyKey(
+  key: string,
+  modifiers: Modifiers,
+  focus: Focus,
+): "undo" | "redo" | null {
+  if (focus === "text" || modifiers.altKey || !(modifiers.ctrlKey || modifiers.metaKey))
+    return null;
+  if (key === "z") return modifiers.shiftKey ? "redo" : "undo";
+  return key === "y" && !modifiers.shiftKey ? "redo" : null;
+}
+
 /** Whether an action runs again and again while its key is held down. */
 export function repeatsWhileHeld(action: string): boolean {
   return action === "back" || action === "forward" || Object.hasOwn(trimSteps, action);

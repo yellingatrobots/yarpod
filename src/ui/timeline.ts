@@ -28,6 +28,8 @@ export interface State {
   timeline: Timeline;
   /** What Undo puts in each prompt. */
   undo: Undo;
+  /** What the next Undo and Redo are about. Not there while an older server still runs. */
+  history?: { undo: string | null; redo: string | null };
 }
 export type Op = { op: "put"; decision: Decision } | { op: "remove"; id: string };
 export type Track = ChunkRequest["kind"];
