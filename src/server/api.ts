@@ -130,11 +130,19 @@ export interface LedgerView {
 /** One set of stills. `GET /api/stills` lists every one, the newest first. Paths are absolute. */
 export type StillsView = Omit<
   StillsSet,
-  "files" | "sent" | "directions" | "line" | "candidates"
+  "files" | "sent" | "directions" | "references" | "line" | "candidates"
 > & {
   /** `filed`: where a candidate was filed as the episode's art, when it was. */
   readonly candidates: readonly ((StillCandidate & { readonly filed?: string }) | null)[];
+  /** The characters whose pictures the model was given, by name. */
+  readonly characters: readonly string[];
 };
+
+/** The characters a prompt can name, by the folder their pictures are in. */
+export interface CharactersView {
+  readonly plushies: readonly { readonly name: string }[];
+  readonly normal: readonly { readonly name: string }[];
+}
 
 /** Where a video is, as the page shows it. Paths are absolute. */
 export type VideoView = Pick<

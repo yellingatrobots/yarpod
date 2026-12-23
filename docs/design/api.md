@@ -246,6 +246,12 @@ interface ModelView {
   one alternate. While it runs, the job has one event for each agent that
   ends: its `progress` is the share of agents that ended and its `message`
   says how many.
+- `GET /api/characters`: `{ plushies: { name }[]; normal: { name }[] }`, who
+  there is a picture of in the library's `CHARACTER_REF`, read each time. A
+  prompt for stills that names one is sent with his picture: from `plushies`
+  for the cover, from `normal` for everything else. `<name>_full` goes before
+  `<name>`; `ian` is `foz` and `hacker` is `red`; `red` itself is a character only with a capital. More
+  than 5 in one prompt is 422.
 - `GET /api/stills`: every set of stills ever asked for, the newest first, a
   projection of the event log:
   `{ for: { slot: string } | { art: "cover" | "thumbnail" }; job: string; state: "waiting" | "running" | "done" | "failed" | "interrupted"; prompt: string; time: string; candidates: (candidate | null)[]; error?: string }[]`.
@@ -447,12 +453,13 @@ into a prompt, or quoted in an error, is `<redacted>` in both.
   of a `POST /api/place`.
 - `setup-made`: `{ segment, key, topic, bullets }`.
 - Stills, written as they go. `job` ties the events of one set together.
-  - `stills-requested`: `{ job, for, prompt, sent, directions, count, dir, name }`,
+  - `stills-requested`: `{ job, for, prompt, sent, directions, references, count, dir, name }`,
     before the request is answered. `for` is `{ slot: <decision id> }` or
     `{ art: "cover" | "thumbnail" }`; `prompt` is the owner's text and `sent`
     the whole text the image model was handed; `directions` has for each
     alternate how it sees the scene, "" for the prompt as it is written (left
-    out in older events); the pictures go to
+    out in older events); `references` are the pictures of the characters the
+    prompt names; the pictures go to
     `<dir>/<name>_<n>.<ext>`.
   - `stills-started`: `{ job }`, when its turn came.
   - `still-made`: `{ job, index, file, reply, thread }`; `still-refused`:

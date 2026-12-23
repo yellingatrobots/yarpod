@@ -2,6 +2,7 @@ import { ART_ID, emptyArt } from "../core/defaults.ts";
 import type { Undo } from "../core/editor.ts";
 import type { ArtDecision, Decision } from "../core/types.ts";
 import { get, post, type StillsSet } from "./api.ts";
+import { CAST_LINE, castMark } from "./cast.ts";
 import type { Jobs } from "./jobs.ts";
 import { failure, fileUrl } from "./models.ts";
 import {
@@ -88,7 +89,7 @@ function partMarkup(kind: ArtKind, count: number) {
   return `<section data-art="${kind}"><h3>${labels[kind]}</h3><div class="filed"></div>
     <div class="row"><label for="${id}">Prompt</label><span class="grow"></span>
     <button data-art-act="enhance">${enhanceLabel(false)}</button><button data-art-act="undo">Undo</button></div>
-    <textarea id="${id}" maxlength="20000" rows="2"></textarea>
+    <textarea id="${id}" maxlength="20000" rows="2" ${castMark(kind === "cover" ? "plushies" : "normal")}></textarea>${CAST_LINE}
     <div class="stills-ask"><button class="soft" data-art-act="stills"></button>${countField(count)}</div>
     <p class="stills-status stale-stills" role="status"></p>
     <div class="candidates"></div><p class="message" role="status"></p></section>`;

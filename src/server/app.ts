@@ -27,7 +27,12 @@ import {
   type StillsTarget,
   type VideoWork,
 } from "../core/generation.ts";
-import { CHUNK_FRAMES, OUTPUT_WIDTH, STILLS_COUNT_DEFAULT } from "../core/rules.ts";
+import {
+  STILL_REFERENCES_MAX,
+  CHUNK_FRAMES,
+  OUTPUT_WIDTH,
+  STILLS_COUNT_DEFAULT,
+} from "../core/rules.ts";
 import { range, type Frame, type Range } from "../core/time.ts";
 import type {
   ChunkRequest,
@@ -53,6 +58,7 @@ import {
   type ServerEvent,
   type State,
   type BakeoffView,
+  type CharactersView,
   type HistoryStep,
   type JobEvent,
   type StillsView,
@@ -60,6 +66,7 @@ import {
   type VideoView,
 } from "./api.ts";
 import { ART, fileArt, newestArt, type ArtKind } from "./art.ts";
+import { CASTS, readCast, referencesFor } from "./characters.ts";
 import type { Enhance, SetupFor } from "./deps.ts";
 import {
   STILL_EXTENSIONS,
@@ -1043,6 +1050,16 @@ export function createApp(deps: AppDeps): App {
     return slottedOf(current.decisions, slot)?.kind === "closing" ? "closing" : "bumper";
   }
 
+  /** The names of the characters there are pictures of: plush ones for the cover, real ones for the rest. */
+  async function characters(): Promise<CharactersView> {
+    const [plushies, normal] = await Promise.all(
+      CASTS.map(async (cast) =>
+        (await readCast(deps.dirs.library, cast)).map(({ name }) => ({ name })),
+      ),
+    );
+    return { plushies: plushies!, normal: normal! };
+  }
+
   /** How many directions the sets for a target have had: the next set goes on after them. */
   function directionsUsed(target: StillsTarget): number {
     const now = slotNow(store.events());
@@ -1068,13 +1085,21 @@ export function createApp(deps: AppDeps): App {
   ): Promise<{ job: string }> {
     const { prompt, count = STILLS_COUNT_DEFAULT } = request;
     const kind = stillKindOf(target, Infinity);
-    // The owner's prompt goes out inside a scaffold; the log keeps both, and what makes each differ.
-    const sent = deps.generate.sent({ kind, prompt });
-    const directions = stillDirections(kind, count, directionsUsed(target));
     const job = jobs.name("stills");
     async function asked() {
+      const references = await referencesFor(deps.dirs.library, kind, prompt);
+      if (references.length > STILL_REFERENCES_MAX) {
+        throw new RequestError(
+          422,
+          `the prompt names ${references.length} characters, and the image model takes the ` +
+            `pictures of ${STILL_REFERENCES_MAX}: name fewer`,
+        );
+      }
+      // The owner's prompt goes out inside a scaffold; the log keeps both, and what makes each differ.
+      const sent = deps.generate.sent({ kind, prompt, references });
+      const directions = stillDirections(kind, count, directionsUsed(target));
       const dir = inLog(await scratch("stills"));
-      const what = { job, prompt, sent, directions, count, dir, name };
+      const what = { job, prompt, sent, directions, references, count, dir, name };
       return { type: "stills-requested" as const, ...what };
     }
     if ("art" in target) await record({ ...(await asked()), for: target });
@@ -1092,7 +1117,7 @@ export function createApp(deps: AppDeps): App {
   function runStills(job: string): void {
     const set = projectStills(store.events()).find((one) => one.job === job);
     assert(set !== undefined && set.files !== null, `${job} is in the log, with its folder`);
-    const { prompt, candidates, directions, files } = set;
+    const { prompt, candidates, directions, references, files } = set;
     const count = candidates.length;
     const only = candidates.flatMap((candidate, index) => (candidate === null ? [index] : []));
     const agents = `${count} ${count === 1 ? "agent" : "agents"}`;
@@ -1122,6 +1147,7 @@ export function createApp(deps: AppDeps): App {
             count,
             only,
             directions,
+            references,
             outDir,
             name: files!.name,
           },
@@ -2359,6 +2385,7 @@ export function createApp(deps: AppDeps): App {
     "/api/place": ["GET", "POST"],
     "/api/starting-point": "POST",
     "/api/proposals": "GET",
+    "/api/characters": "GET",
     "/api/enhance": "POST",
     "/api/undo": "POST",
     "/api/redo": "POST",
@@ -2381,6 +2408,7 @@ export function createApp(deps: AppDeps): App {
     ["/api/videos", videosView],
     ["/api/setups", () => projectSetups(store.events())],
     ["/api/proposals", proposalList],
+    ["/api/characters", characters],
     ["/api/models", () => deps.generate.models()],
     ["/api/ledger", () => deps.generate.ledger()],
     ["/api/art", art],

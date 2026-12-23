@@ -54,6 +54,10 @@ owner then watches the show down and changes what he disagrees with.
      2026-12-23). Each alternate is one agent. The page shows every agent
      from the moment the set is asked for, and each picture when its agent
      ends. Other routes only when Codex refuses.
+   - A character that a prompt names is drawn from his picture in the
+     library's `CHARACTER_REF` (the owner, 2026-12-24): the plush one for the
+     cover, the real one for the thumbnail and every slot. The page says
+     under the prompt whose pictures will be used.
    - The alternates of a set are to differ (the owner, 2026-12-23: "way too
      much alike"). The first is his prompt as written. Each other one gets a
      direction of its own for camera, staging and light, which replaces what

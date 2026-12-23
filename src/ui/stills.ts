@@ -169,6 +169,10 @@ export function tileDrawer() {
   };
 }
 
+function madeWith({ characters = [] }: StillsSet) {
+  return characters.length ? ` · with the pictures of ${esc(characters.join(", "))}` : "";
+}
+
 /**
  * Show every set in a gallery, the newest first: its line, the prompt that
  * made it, and its tiles. A set keeps its element for as long as the gallery
@@ -183,7 +187,7 @@ export function galleryDrawer() {
     section.className = "still-set";
     section.dataset.job = set.job;
     section.innerHTML = `<p class="stills-status" role="status"></p>
-      <details><summary>Prompt</summary><p>${esc(set.prompt)}</p></details>
+      <details><summary>Prompt${madeWith(set)}</summary><p>${esc(set.prompt)}</p></details>
       <div class="tiles"></div>`;
     return section;
   }

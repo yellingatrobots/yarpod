@@ -7,6 +7,7 @@ import { getPeaks, getPlace, getState, getTurns, listen, save, stepHistory } fro
 import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
 import { connectionStatus, withRetry, type Dispatch } from "./connection.ts";
+import { castLines } from "./cast.ts";
 import { bindInspector } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
 import { focusOf, focusedAction, historyKey, holding, leavesPage, trimTarget } from "./keys.ts";
@@ -271,6 +272,7 @@ async function start() {
     prefer: (count) => at.prefer("stillsCount", count),
   });
   const videos = videoLists(notify);
+  const cast = castLines(notify);
   const artwork = art(work, {
     notify,
     decisions: () => state.decisions,
@@ -362,6 +364,7 @@ async function start() {
     bindEditor();
     voice.draw();
     slot.draw();
+    cast.draw();
     stack.scrollTop = center && board ? 0 : scroll;
     if (input && !input.readOnly && !input.isConnected && !center) {
       const replacement = stack.querySelector<HTMLInputElement | HTMLTextAreaElement>(
@@ -427,6 +430,7 @@ async function start() {
     hearing.revise(previous.id === current.id);
     timeline();
     artwork.sync();
+    cast.draw();
     proposals.compare();
     if (previous.id !== current.id && (!el("#picker").hidden || !el("#results").hidden)) panel();
     if (pressed && current.id === previous.id && current.kind === previous.kind) {

@@ -6,6 +6,7 @@ import {
 } from "../core/rules.ts";
 import { FRAME_RATE, lengthOf } from "../core/time.ts";
 import { HOSTS, type CutDecision, type Decision, type Layout, type Slot } from "../core/types.ts";
+import { CAST_LINE, castMark } from "./cast.ts";
 import { heardTiming } from "./cut-audio.ts";
 import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
@@ -83,7 +84,7 @@ function slotEditor(slot: Slot) {
     label: string,
   ) => `<div class="row"><label for="${name}">${label}</label><span class="grow"></span>
     <button data-slot="${name}">${enhanceLabel(false)}</button><button data-undo="${name}">Undo</button></div>
-    <textarea id="${name}" name="${name}" maxlength="20000" rows="2">${esc(slot[name])}</textarea>`;
+    <textarea id="${name}" name="${name}" maxlength="20000" rows="2"${name === "stillPrompt" ? ` ${castMark("normal")}` : ""}>${esc(slot[name])}</textarea>${name === "stillPrompt" ? CAST_LINE : ""}`;
   return `<section id="voice" aria-label="Voice-over"></section>
     ${slot.voiceOver ? `<section class="listen">${rollControls("Replay")}</section>` : ""}
     <section class="slot"><div id="setup"></div>${prompt("stillPrompt", "Still prompt")}

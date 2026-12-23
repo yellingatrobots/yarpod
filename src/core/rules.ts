@@ -44,3 +44,6 @@ export const STILLS_COUNT_MAX = 6;
 
 /** A preview chunk: two seconds. */
 export const CHUNK_FRAMES: Frame = 48;
+
+/** The image model takes at most this many pictures of characters for one still. */
+export const STILL_REFERENCES_MAX = 5;

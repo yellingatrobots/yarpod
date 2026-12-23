@@ -5,7 +5,7 @@
 // Method: real HTTP over a stand-in generator whose alternates a test ends
 // one at a time; a restart is a second server on the same state folder,
 // also after the folder was moved.
-import { chmod, cp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STILLS_COUNT_MAX } from "../../src/core/rules.ts";
@@ -133,6 +133,7 @@ describe("sets of stills", () => {
       prompt: "A hand lifts a robot.",
       time: expect.stringMatching(/^2026-12-16T/),
       candidates: [null, null, null],
+      characters: [],
     };
     expect(await listed(harness)).toEqual([waiting]);
     await handed(1);
@@ -415,4 +416,62 @@ it("gives each alternate another direction, the next set too, and a restart the 
   });
   await again.handed(3);
   expect(again.sets.map(({ request }) => request.directions)).toEqual([first, second, other]);
+});
+
+it("gives the model the picture of each character that the prompt names: plush ones for the cover", async () => {
+  const { sets, handed, generate } = byHand();
+  const harness = await withSlots(generate);
+  const folder = (cast: string) => join(harness.libraryDir, "CHARACTER_REF", cast);
+  const files = {
+    plushies: ["carl.png", "angel.png", "title.png", ".carl.png"],
+    normal: ["carl.jpeg", "josh.jpeg", "josh_full.jpeg", "notes.txt"],
+  };
+  for (const [cast, names] of Object.entries(files)) {
+    await mkdir(folder(cast), { recursive: true });
+    for (const name of names) await writeFile(join(folder(cast), name), "x");
+  }
+  expect((await getJson(`${harness.url}/api/characters`)).body).toEqual({
+    plushies: [{ name: "angel" }, { name: "carl" }],
+    normal: [{ name: "carl" }, { name: "josh" }, { name: "josh_full" }],
+  });
+  const prompt = "Josh reads the title to Carl.";
+  await ask(harness, prompt, 1, "art/cover");
+  await handed(1);
+  await ask(harness, prompt, 1);
+  await handed(2);
+  await ask(harness, "Nobody.", 1, "art/thumbnail");
+  await handed(3);
+  const given = sets.map(({ request }) => request.references);
+  expect(given).toEqual([
+    [join(folder("plushies"), "carl.png")],
+    [join(folder("normal"), "josh_full.jpeg"), join(folder("normal"), "carl.jpeg")],
+    [],
+  ]);
+  expect((await listed(harness)).map(({ characters }) => characters)).toEqual([
+    [],
+    ["Josh", "Carl"],
+    ["Carl"],
+  ]);
+
+  // What a set was asked with is what a restart goes on with, whoever joined the cast since.
+  await close(harness);
+  const again = byHand();
+  await server({
+    stateDir: harness.stateDir,
+    overrides: { generate: again.generate, jobRun: "r2" },
+  });
+  await again.handed(3);
+  expect(again.sets.map(({ request }) => request.references)).toEqual(given);
+});
+
+it("refuses more characters than the model takes, and writes nothing", async () => {
+  const harness = await withSlots(idle);
+  const folder = join(harness.libraryDir, "CHARACTER_REF", "plushies");
+  await mkdir(folder, { recursive: true });
+  const names = ["ant", "bee", "cat", "dog", "eel", "fox"];
+  for (const name of names) await writeFile(join(folder, `${name}.png`), "x");
+  const refused = await ask(harness, names.join(" "), 1, "art/cover");
+  expect(refused.status).toBe(422);
+  expect(refused.body.error).toContain("names 6 characters");
+  expect(await listed(harness)).toEqual([]);
 });

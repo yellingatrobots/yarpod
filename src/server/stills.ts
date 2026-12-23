@@ -2,6 +2,7 @@
  * The files behind the stills of the event log: how a path is written in an
  * event, what the page is shown, and the pictures that no event names yet.
  */
+import { calledName, characterName } from "../core/characters.ts";
 import { readdir, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -65,6 +66,8 @@ async function shown(
   return { failed: `its picture is no longer at ${file}` };
 }
 
+const stemOf = (path: string): string => basename(path, extname(path));
+
 /** Every set of stills, the newest first, as the page shows it. */
 export async function stillsViews(store: Pick<Store, "dir" | "events">): Promise<StillsView[]> {
   const now = slotNow(store.events());
@@ -74,10 +77,12 @@ export async function stillsViews(store: Pick<Store, "dir" | "events">): Promise
       files: _files,
       sent: _sent,
       directions: _directions,
+      references,
       line,
       ...set
     }): Promise<StillsView> => ({
       ...set,
+      characters: references.map((path) => calledName(characterName(stemOf(path)))),
       for: "slot" in set.for ? { slot: now(set.for.slot, line) } : set.for,
       candidates: await Promise.all(set.candidates.map((each) => shown(store.dir, each, filed))),
     }),

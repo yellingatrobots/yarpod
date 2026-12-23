@@ -57,7 +57,9 @@ describe("scaffold", () => {
     expect(scaffold({ kind: "bumper", prompt: OWNER_PROMPT, direction: "" })).toBe(plain);
     const directed = scaffold({ kind: "bumper", prompt: OWNER_PROMPT, direction: "From above." });
     const added = directed.split("\n").filter((line) => !plain.split("\n").includes(line));
-    expect(added).toEqual([expect.stringMatching(/^Direction for this version: .* From above\.$/)]);
+    expect(added).toEqual([
+      expect.stringMatching(/^Direction for this version: .* From above\. The characters keep/),
+    ]);
   });
 
   it.each(STILL_KINDS)("makes the first %s the prompt as written, and no two alike", (kind) => {
@@ -74,7 +76,13 @@ describe("scaffold", () => {
 
   it("lists each reference by file name", () => {
     const text = scaffold({ kind: "thumbnail", prompt: OWNER_PROMPT, references: ["/refs/a.png"] });
-    expect(text).toContain("Input images: a.png: appearance reference");
+    expect(text).toContain("Input images: a.png is A. Each is what that character looks like");
+    const whole = scaffold({
+      kind: "bumper",
+      prompt: "Josh.",
+      references: ["/r/josh_full.jpeg", "/r/foz.jpeg"],
+    });
+    expect(whole).toContain("josh_full.jpeg is Josh; foz.jpeg is Ian.");
   });
 });
 

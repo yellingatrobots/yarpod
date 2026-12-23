@@ -15,8 +15,10 @@ export type Candidate = StillCandidate & { filed?: string };
 /** One set of stills. A null candidate's agent has not ended. */
 export type StillsSet = Omit<
   ProjectedSet,
-  "files" | "sent" | "directions" | "line" | "candidates"
+  "files" | "sent" | "directions" | "references" | "line" | "candidates"
 > & {
+  /** The characters whose pictures it was made with. Not there while an older server still runs. */
+  characters?: readonly string[];
   candidates: readonly (Candidate | null)[];
 };
 export type BakeResult = BakeoffResult;

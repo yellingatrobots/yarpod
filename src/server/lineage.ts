@@ -76,6 +76,8 @@ export type LogLine =
       readonly sent: string;
       /** For each alternate how it sees the scene; "" is the prompt as written. */
       readonly directions?: readonly string[];
+      /** The pictures of the characters it names, as whole paths in the library. */
+      readonly references?: readonly string[];
       readonly count: number;
       readonly dir: string;
       readonly name: string;

@@ -21,9 +21,10 @@ import {
   stat,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { assert } from "../core/assert.ts";
-import { STILLS_COUNT_DEFAULT, STILLS_COUNT_MAX } from "../core/rules.ts";
+import { calledName, characterName } from "../core/characters.ts";
+import { STILL_REFERENCES_MAX, STILLS_COUNT_DEFAULT, STILLS_COUNT_MAX } from "../core/rules.ts";
 import { apiKeyIfAny, KEY_NAME } from "./comfy.ts";
 import { messageOf, redactorOf } from "./redact.ts";
 import type { Redact } from "./redact.ts";
@@ -32,8 +33,6 @@ import { runProgram } from "./run.ts";
 export const STILL_KINDS = ["bumper", "closing", "cover", "thumbnail"] as const;
 export type StillKind = (typeof STILL_KINDS)[number];
 
-/** Codex's image tool takes at most this many reference images. */
-const REFERENCES_MAX = 5;
 /** One `codex exec` with an image generation ends well inside this. */
 const CODEX_DEADLINE_MS = 600_000;
 
@@ -125,10 +124,10 @@ const SCENE_DIRECTIONS = [
 
 /** The same for the plush cover, which is read at the size of a stamp. */
 const COVER_DIRECTIONS = [
-  "One character huge in front, the other small and far behind. Two flat colours only.",
-  "Both in mid-leap across a strong diagonal. Bright yellow background, hard shadows.",
-  "Seen from below like a monument, dark sky behind, one coloured rim light.",
-  "The two faces edge to edge, filling the square completely. Deep red background.",
+  "One character huge in front, the others small and far behind. Plain bright orange background.",
+  "Everyone in mid-leap across a strong diagonal. Plain bright yellow background, hard shadows.",
+  "Seen from below like a monument, dark night sky behind, one coloured rim light.",
+  "The faces edge to edge, filling the square completely. Deep red background.",
   "Back to back in strict symmetry, stern. Pale pastel background, flat light.",
   "Seen from above in the middle of a mess they made. Cool blue floor, one warm spotlight.",
 ] as const;
@@ -157,6 +156,19 @@ export interface StillPrompt {
   readonly direction?: string;
 }
 
+/** The character a reference picture is of, by the name that prompts have for him. */
+function characterOf(path: string): string {
+  return calledName(characterName(basename(path, extname(path))));
+}
+
+/** What a reference is for. From the show's rules for its stills. */
+const REFERENCE_GUIDANCE =
+  "Each is what that character looks like: draw that character from it, recognizably, and never " +
+  "one with the looks of another. A designed character or a whole figure guides face, body, " +
+  "clothing, colours and materials, unless the primary request says otherwise. A picture of a " +
+  "head guides only the head: face, hair, facial hair, eyewear and skin; build the body, the " +
+  "clothing and the pose from the scene, and copy neither its framing nor its background";
+
 /** The image request: the owner's prompt inside the show's scaffold for this kind. */
 export function scaffold(request: StillPrompt): string {
   const prompt = request.prompt.trim();
@@ -166,9 +178,9 @@ export function scaffold(request: StillPrompt): string {
   const inputs =
     references.length === 0
       ? "none"
-      : references
-          .map((path) => `${basename(path)}: appearance reference, broad resemblance only`)
-          .join("; ");
+      : `${references
+          .map((path) => `${basename(path)} is ${characterOf(path)}`)
+          .join("; ")}. ${REFERENCE_GUIDANCE}`;
   const title = request.title?.trim() ?? "";
   const direction = request.direction ?? "";
   return [
@@ -182,7 +194,8 @@ export function scaffold(request: StillPrompt): string {
           "Direction for this version: it is one of several that must look clearly different. " +
             "Keep every person, costume, prop, action, joke and named place of the primary request. " +
             "Where the primary request says anything of camera, distance, angle, framing, staging, " +
-            `light or colour, ignore that and do this instead: ${direction}`,
+            `light or background colour, ignore that and do this instead: ${direction} ` +
+            "The characters keep their own colours, clothing and materials.",
         ]),
     `Input images: ${inputs}`,
     `Style/medium: ${kind.style}`,
@@ -429,8 +442,8 @@ async function generateOne(
 /** The request's reference images as absolute paths, each one a file that is there. */
 async function referencesOf(request: StillPrompt): Promise<string[]> {
   const references = (request.references ?? []).map((path) => resolve(path));
-  if (references.length > REFERENCES_MAX) {
-    throw new Error(`Codex takes at most ${REFERENCES_MAX} reference images`);
+  if (references.length > STILL_REFERENCES_MAX) {
+    throw new Error(`Codex takes at most ${STILL_REFERENCES_MAX} reference images`);
   }
   for (const path of references) {
     const info = await stat(path).catch((error: unknown) => {
