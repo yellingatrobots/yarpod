@@ -1,3 +1,4 @@
+import { assert } from "../core/assert.ts";
 import type { Decision, Media, Peaks, Timeline, Turn } from "../core/types.ts";
 import type { Op, State } from "./timeline.ts";
 
@@ -107,29 +108,79 @@ export const getPeaks = () => get<Peaks>("/api/peaks");
 export const save = (revision: number, ops: Op[]) =>
   post<State>("/api/decisions", { revision, ops });
 
+// Match Firefox's pause. Bound only a run of streams the browser gave up on.
+const RETRY_MS = 5000;
+const REPLACEMENTS_MS_MAX = 120_000;
+
+export type Connection = "retrying" | "stopped" | "back";
+
 export function listen(
-  refresh: (revision?: number) => void,
-  status: (text: string) => void,
+  refresh: (revision?: number) => Promise<number>,
+  status: (state: Connection) => void,
   job: (event: Job) => void,
   refreshJobs: () => void,
 ) {
   // Start the snapshot before the stream replays earlier completions as live events.
   refreshJobs();
-  let reconnecting = false;
-  const events = new EventSource("/api/events");
-  events.onopen = () => {
-    status("");
-    refresh();
-    if (reconnecting) refreshJobs();
-    reconnecting = false;
-  };
-  events.onerror = () => {
-    reconnecting = true;
-    status("Connection lost · reconnecting…");
-  };
-  events.onmessage = (event) => {
-    const message: { type: "state"; revision: number } | Job = JSON.parse(event.data);
-    if (message.type === "state") refresh(message.revision);
-    else job(message);
+  let stream: EventSource | undefined;
+  let connection: Connection | undefined;
+  let deadline: number | undefined;
+
+  function report(next: Connection) {
+    if (connection === next) return;
+    connection = next;
+    status(next);
+  }
+  function replace() {
+    deadline ??= performance.now() + REPLACEMENTS_MS_MAX;
+    connect();
+  }
+  function refused() {
+    stream = undefined;
+    // Decide after the attempt, never cancel a scheduled or in-flight try.
+    if (deadline !== undefined && performance.now() >= deadline) {
+      deadline = undefined;
+      report("stopped");
+    } else setTimeout(replace, RETRY_MS);
+  }
+  function connect() {
+    assert(stream === undefined, "the page already has an event stream");
+    const events = new EventSource("/api/events");
+    stream = events;
+    let opening: Promise<number> | undefined;
+    events.onopen = () => {
+      if (stream !== events) return;
+      opening = refresh();
+      deadline = undefined;
+      if (connection === "retrying") {
+        refreshJobs();
+        report("back");
+      }
+    };
+    events.onerror = () => {
+      if (stream !== events) return;
+      report("retrying");
+      if (events.readyState === EventSource.CLOSED) refused();
+      else deadline = undefined;
+    };
+    // The first revision covers a failed opening read. Live changes need not wait for it.
+    async function receiveRevision(revision: number) {
+      const snapshot = opening;
+      opening = undefined;
+      if (snapshot && (await snapshot) >= revision) return;
+      if (stream === events) void refresh(revision);
+    }
+    events.onmessage = (event) => {
+      if (stream !== events) return;
+      const message: { type: "state"; revision: number } | Job = JSON.parse(event.data);
+      if (message.type === "job") job(message);
+      else void receiveRevision(message.revision);
+    };
+  }
+  connect();
+  return function retry() {
+    if (connection !== "stopped") return;
+    report("retrying");
+    replace();
   };
 }

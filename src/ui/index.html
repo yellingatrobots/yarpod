@@ -60,7 +60,12 @@
         Render &amp; master
       </button>
     </header>
-    <small id="status" role="status"></small>
+    <div id="connection" hidden>
+      <div id="status" role="status"></div>
+      <button id="retry" class="primary" data-act="retry" aria-keyshortcuts="Y" hidden>
+        Try again <kbd>Y</kbd>
+      </button>
+    </div>
     <section class="panel" id="proposals" hidden aria-label="Starting point">
       <div class="heading">
         <h2>Starting point</h2>
@@ -313,6 +318,8 @@
         <dd>Switch between the watch room and the review board</dd>
         <dt>S</dt>
         <dd>Toggle script</dd>
+        <dt>Y</dt>
+        <dd>Try the yarpod server again after automatic retries stop</dd>
         <dt>Esc</dt>
         <dd>Close Tracks, render error or panel, return to finished show or clear marks</dd>
         <dt>?</dt>

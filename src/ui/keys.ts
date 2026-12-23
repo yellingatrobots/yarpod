@@ -74,6 +74,7 @@ export const KEYS: Readonly<Record<string, string>> = {
   s: "script",
   "?": "help",
   v: "switch",
+  y: "retry",
   arrowleft: "back",
   arrowright: "forward",
   arrowup: "previous",

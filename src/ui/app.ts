@@ -5,6 +5,7 @@ import type { Decision, Slot } from "../core/types.ts";
 import { getPeaks, getState, getTurns, listen, save } from "./api.ts";
 import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
+import { connectionStatus, withRetry, type Dispatch } from "./connection.ts";
 import { bindInspector, type History } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
 import { focusOf, focusedAction, holding, leavesPage, trimTarget } from "./keys.ts";
@@ -40,7 +41,7 @@ function notify(text: string) {
   timer = window.setTimeout(() => (message.textContent = ""), 5500);
 }
 
-function shortcuts(act: (action: string, id?: string, key?: string) => void) {
+function shortcuts(act: Dispatch) {
   document.addEventListener("click", (event) => {
     const target =
       event.target instanceof Element ? event.target.closest<HTMLElement>("[data-act]") : null;
@@ -69,7 +70,7 @@ function shortcuts(act: (action: string, id?: string, key?: string) => void) {
     }
     if (key === "enter" && focus !== "page" && target.localName !== "textarea")
       return target.blur();
-    if (key === " " && target.matches("summary")) return;
+    if (key === " " && target.matches("summary, #retry")) return;
     const action = focusedAction(key, event, focus);
     if (action === null) return;
     event.preventDefault();
@@ -351,13 +352,14 @@ async function start() {
   async function refresh(revision?: number) {
     if (revision !== undefined) {
       announced = Math.max(announced, revision);
-      if (saving || revision <= state.revision) return;
+      if (saving || revision <= state.revision) return state.revision;
     }
     try {
       apply(await getState());
     } catch (error) {
       notify(errorText(error));
     }
+    return state.revision;
   }
   async function commit(ops: Op[], selectId?: string) {
     if (saving) {
@@ -602,7 +604,7 @@ async function start() {
     "only",
     "around",
   ]);
-  shortcuts((action, id, key) => {
+  function edit(action: string, id?: string, key?: string) {
     if (voice.busy && playback.has(action)) return notify("Finish the recording before playing.");
     const target = trimTarget(action, current, voice.busy);
     if (target === "busy") return notify("Finish the recording before trimming.");
@@ -622,19 +624,20 @@ async function start() {
     }
     if (action === "loop" || action === "preview") return playEdit(action === "loop");
     act(action, id);
-  });
+  }
   if (board) preview.seek(audition(state, current, "around", hearing.roll)?.start ?? 0);
   timeline();
   render(true);
-  listen(
+  const retry = listen(
     refresh,
-    (text) => (el("#status").textContent = text),
+    connectionStatus(state.episode.number),
     (job) => {
       work.receive(job);
       voice.observe(job);
     },
     work.refresh,
   );
+  shortcuts(withRetry(retry, edit));
   function tick(stamp: number) {
     preview.tick(stamp);
     voice.tick(stamp);

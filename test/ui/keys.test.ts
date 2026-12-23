@@ -44,6 +44,13 @@ it("puts the sting at the playhead once per press of H", () => {
   expect(repeatsWhileHeld("sting")).toBe(false);
 });
 
+it("tries the server again with Y once per press, outside text fields", () => {
+  expect(focusedAction("y", {}, "page")).toBe("retry");
+  expect(focusedAction("y", {}, "text")).toBeNull();
+  expect(repeatsWhileHeld("retry")).toBe(false);
+  expect(page).toContain("Try again <kbd>Y</kbd>");
+});
+
 it("zooms in, out and to fit", () => {
   expect(keyAction("=")).toBe("zoom-in");
   expect(keyAction("-")).toBe("zoom-out");

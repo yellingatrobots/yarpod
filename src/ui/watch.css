@@ -378,8 +378,7 @@ main {
 .item b,
 .heading h2,
 .card b span,
-.break b,
-#status {
+.break b {
   min-width: 0;
   text-overflow: ellipsis;
   overflow: hidden;

@@ -65,10 +65,11 @@ it("offers one Finalize, shows progress, then reports bleeps only for the file t
   expect(session().jobs.view(finished)).not.toContain("bleeped");
 });
 it("reads jobs at startup and on reconnect so a missed failure releases Finalize", async () => {
-  const stream = { onopen() {}, onerror() {} };
+  const stream = { readyState: 0, onopen() {}, onerror() {} };
   vi.stubGlobal(
     "EventSource",
     class {
+      static readonly CLOSED = 2;
       constructor() {
         return stream;
       }
