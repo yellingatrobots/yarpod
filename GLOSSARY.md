@@ -11,6 +11,12 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Source clock     | The parts laid end to end: one frame number names one moment of the recording.                                                                        |
 | Output clock     | The finished show: frame 0 is its first frame.                                                                                                        |
 | Decision         | One editorial choice about the episode. The only thing a person or the proposer edits.                                                                |
+| Event log        | `events.jsonl` in the episode's folder: every event of the episode, in order, only appended to. The only truth of the episode.                        |
+| Event            | A fact about the episode, named in the past tense, with all that is needed to know what happened.                                                     |
+| Command          | What the owner, the proposer or a job asks the server to do. The server appends events for it, or refuses.                                            |
+| Aggregate        | The state of the episode, rebuilt by replaying its events. Commands are checked against it.                                                           |
+| Projection       | State made from the events for reading: the decisions, the timeline, the stills of a slot, the jobs.                                                  |
+| Replay           | Applying the events in order, from the first, to rebuild the aggregate or a projection.                                                               |
 | Show             | The decision naming the stretch of the recording that is the show proper.                                                                             |
 | Cold open        | The performed introduction that plays before the opening credits, ending on "action" and a clap.                                                      |
 | Segment          | A decision marking where a topic starts. It owns a slot.                                                                                              |

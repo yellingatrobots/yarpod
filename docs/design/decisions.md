@@ -85,6 +85,12 @@ owner then watches the show down and changes what he disagrees with.
     changes the value (the owner, 2026-12-22). No dragging: steppers and
     keys. The timeline zooms. Keys follow
     Premiere where it has one.
+15. **The event log is the episode** (2026-12-23, ADR 0006). The episode is
+    event-sourced: every action is a command that appends events, the
+    state is rebuilt by replaying the log, and all that is shown is a
+    projection of it. A refresh of the page changes nothing. Every still
+    and its prompt stays. The plan and what is not built are in
+    `docs/design/event-log.md`.
 
 ## Assumed during the build, reviewed with the owner on 2026-12-17
 
@@ -95,9 +101,10 @@ owner then watches the show down and changes what he disagrees with.
    skill (CRAP, mutation) are not built: the owner wants no gate.
 3. No interface framework and no bundler: plain TypeScript modules, types
    stripped by the server. The prototype was built this way in half an hour.
-4. Episode state lives in `<episode folder>/yarpod/`: `decisions.json`, an
-   append-only `events.jsonl`, and caches. Nothing of an episode is stored
-   in this repository.
+4. Episode state lives in `<episode folder>/yarpod/`: an append-only
+   `events.jsonl`, which is the state (ADR 0006), `decisions.json`, which is
+   a projection of it that nobody edits, and caches. Nothing of an episode
+   is stored in this repository.
 5. Josh is on the left; a per-episode swap comes later.
 6. The cold open is always the performed introduction through "action" and
    the clap.
@@ -224,6 +231,9 @@ bumpers inserted, closing.
 - The order of the model picker, once the owner has watched the bake-off
   (`explore/bakeoff/`).
 - podio as a component (ADR 0005): its interface is not designed.
+- The event log as the episode (ADR 0006) is decided and not built. Until
+  it is, the server starts from `decisions.json`, and the state listed in
+  `docs/design/event-log.md` is lost on a refresh or a restart.
 - Lineage (ADR 0004): not in the log yet are a segment's setup asked from a
   model, a voice-over recording that was abandoned, and what each model of a
   bake-off cost.

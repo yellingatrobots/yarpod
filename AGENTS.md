@@ -1,8 +1,9 @@
 # yarpod: rules for agents
 
 yarpod is the editor for one show, the _Yelling at Robots_ podcast. Read
-`docs/design/decisions.md` before changing anything, `GLOSSARY.md` for the
-words, and `src/core/types.ts` for the contract between the parts.
+`docs/design/decisions.md` before changing anything, `docs/adr/` for the
+decisions that hold the design up, `GLOSSARY.md` for the words, and
+`src/core/types.ts` for the contract between the parts.
 
 ## Commands
 
@@ -25,6 +26,11 @@ words, and `src/core/types.ts` for the contract between the parts.
 - One module per job: `core` (contract, `derive`), `render` (timeline to
   ffmpeg), `ingest` (folder to Episode), `server` (HTTP and episode state),
   `ui`, `assist` (model calls), `generate` (stills and video).
+- The event log (`events.jsonl`) is the episode's only truth (ADR 0006).
+  Every change is a command that appends events. All that is served or
+  shown is a projection of the log. The page keeps no state that a refresh
+  loses. Use the words event, command, aggregate, projection and replay.
+  Never say "fold".
 - Positions are whole frames at 24 per second. Ranges are half-open. The
   source clock and the output clock are different things.
 - Other programs (`ffmpeg`, `ffprobe`, `podio`, `pi`, `claude`, `codex`) are

@@ -48,8 +48,8 @@ yarpod renames and changes none of these.
 - `<part>/yarpod/prep/`: links to the part's four files under the names
   podio expects, and what podio makes of them (`<host>_prepped.mov`,
   `kept/<host>/` with the transcript, the bleeps and the analysis).
-- `<episode folder>/yarpod/`: the decisions (`decisions.json`,
-  `events.jsonl`), proposals, generated media, the preview cache, the
+- `<episode folder>/yarpod/`: the event log (`events.jsonl`), the decisions
+  it gives (`decisions.json`), proposals, generated media, the preview cache, the
   measured episode (`episode.json`), and the finished show in `final/`.
 - When the episode folder cannot be written to: state under
   `$XDG_STATE_HOME/yarpod/<folder name>/` (default `~/.local/state`), the
