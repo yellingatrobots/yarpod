@@ -196,6 +196,21 @@ function freeId(id: string, taken: ReadonlySet<string>): string {
   throw new Error(`assertion failed: no free id for ${id}`);
 }
 
+/** The decisions with each segment that cannot stand where it is moved to the nearest frame where it can. */
+export function refitSegments(decisions: readonly Decision[]): Decision[] {
+  let result = [...decisions];
+  for (const decision of decisions) {
+    if (decision.kind !== "segment") continue;
+    const at = placeNear(
+      decision.at,
+      result.filter(({ id }) => id !== decision.id),
+    );
+    if (at === decision.at) continue;
+    result = result.map((each) => (each.id === decision.id ? { ...decision, at } : each));
+  }
+  return result;
+}
+
 /**
  * Put a decision with a slot among others, at the nearest frame they leave it
  * and under a name none of them has. A closing goes into the closing there is.

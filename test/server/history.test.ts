@@ -132,3 +132,43 @@ it("puts an Enhance where its prompt went when a proposal is undone while it wor
   const motion = (id: string) => now.find((each: any) => each.id === id).slot.motionPrompt;
   expect([motion("a"), motion("c")]).toEqual(["It rises.", "It rises, slowly."]);
 });
+
+it("keeps a segment that a proposal brought and that stills were made for", async () => {
+  const decisions = [show(0, 60), segment("b", 40, "New")];
+  const harness = await server({
+    overrides: { propose: async () => ({ decisions, log: { runner: "codex" } }) },
+  });
+  await change(harness, 0, { op: "put", decision: cut("a", 10, 20) });
+  await postJson(`${harness.url}/api/starting-point`, {});
+  await vi.waitFor(async () => {
+    expect((await getJson(`${harness.url}/api/proposals/1`)).status).toBe(200);
+  });
+  await postJson(`${harness.url}/api/proposals/1/apply`, { revision: 1 });
+  await postJson(`${harness.url}/api/slots/b/stills`, { prompt: "A hand." });
+  const undone = await step(harness, "undo", 2);
+  expect(undone).toMatchObject({ status: 200, body: { kept: ["“New”"] } });
+  expect(ids(undone.body.state).toSorted()).toEqual(["a", "b", "show"]);
+  expect((await step(harness, "undo", 3)).status).toBe(200);
+});
+
+it("moves a segment that stayed out of a cut that comes back", async () => {
+  const harness = await server();
+  await change(harness, 0, { op: "put", decision: cut("a", 20, 40) });
+  await change(harness, 1, { op: "remove", id: "a" });
+  await change(harness, 2, { op: "put", decision: segment("s", 30, "Audit") });
+  await postJson(`${harness.url}/api/slots/s/stills`, { prompt: "A hand." });
+  expect((await step(harness, "undo", 3)).body.kept).toEqual(["“Audit”"]);
+  const { body } = await step(harness, "undo", 4);
+  expect(ids(body.state).toSorted()).toEqual(["a", "s", "show"]);
+  expect(body.state.decisions.find(({ id }: any) => id === "s").at).toBe(40);
+  expect(body.decision).toBe("a");
+});
+
+it("takes a segment away again that was removed, though stills were made for it before", async () => {
+  const harness = await server();
+  await change(harness, 0, { op: "put", decision: segment("s", 30, "Audit") });
+  await postJson(`${harness.url}/api/slots/s/stills`, { prompt: "A hand." });
+  await change(harness, 1, { op: "remove", id: "s" });
+  expect(ids((await step(harness, "undo", 2)).body.state)).toContain("s");
+  expect(ids((await step(harness, "redo", 3)).body.state)).not.toContain("s");
+});

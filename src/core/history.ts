@@ -21,6 +21,8 @@ import {
 /** One change of the owner's. */
 export interface HistoryEntry {
   readonly revision: number;
+  /** The line of the event that made it, or last undid it or did it again. */
+  readonly line: number;
   readonly before: readonly RawDecision[];
   readonly after: readonly RawDecision[];
   /**
@@ -140,14 +142,16 @@ export function projectHistory(events: readonly StoredEvent[]): History {
   function move(
     from: HistoryEntry[],
     to: HistoryEntry[],
+    { fields, line }: StoredEvent,
     revision: unknown,
-    carried: HistoryEntry["carried"],
+    turn: (carried: Record<string, string>) => Record<string, string>,
   ): void {
     const entry = from.pop();
     if (entry === undefined || entry.revision !== revision) {
       throw new EventError(`revision ${String(revision)} is not the next to undo or do again`);
     }
-    to.push({ ...entry, carried });
+    const carried = carriedOf(fields.carried);
+    to.push({ ...entry, line, carried: carried && turn(carried) });
   }
   replayEvents(events, (event) => {
     const { type, fields } = event;
@@ -158,18 +162,20 @@ export function projectHistory(events: readonly StoredEvent[]): History {
     const { revision, ops } = changeOf(event);
     const after = applyOps(before, ops);
     decisions = after;
-    if (fields.undoes !== undefined) {
-      const back = carriedOf(fields.carried);
-      return move(undo, redo, fields.undoes, back && turnedRound(back));
-    }
-    if (fields.redoes !== undefined) {
-      return move(redo, undo, fields.redoes, carriedOf(fields.carried));
-    }
+    if (fields.undoes !== undefined) return move(undo, redo, event, fields.undoes, turnedRound);
+    if (fields.redoes !== undefined) return move(redo, undo, event, fields.redoes, (same) => same);
     const ids = changedIds(before, after);
     // A job's change is not the owner's, and one that changed nothing is nothing to undo.
     if (fields.job !== undefined || ids.length === 0) return;
     const label = labelOf(fields, ids, before, after);
-    undo.push({ revision, before, after, carried: carriedOf(fields.carried), label });
+    undo.push({
+      revision,
+      line: event.line,
+      before,
+      after,
+      carried: carriedOf(fields.carried),
+      label,
+    });
     redo = [];
   });
   return { undo, redo };
@@ -288,8 +294,8 @@ function swapProposal(
 
 /**
  * The ops that undo an entry, or do it again, on the decisions as they are
- * now. `used` are the slots that anything was ever made for: none is taken
- * away, and history goes on past it.
+ * now. `used` are the slots that anything was made for since the entry's line:
+ * none is taken away, and history goes on past it.
  */
 export function swapOf(
   entry: HistoryEntry,

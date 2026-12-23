@@ -88,6 +88,7 @@ import {
   carriedSlots,
   carrySlots,
   keepSlotted,
+  refitSegments,
   proposalInLog,
   proposalsInLog,
   sameButArt,
@@ -415,12 +416,12 @@ export function createApp(deps: AppDeps): App {
     return work?.slot === undefined ? null : slotNow(store.events())(work.slot, work.line);
   }
 
-  /** The slots that anything was ever made for, or is being made for. */
-  function slotsUsed(): Set<string> {
+  /** The slots that anything was made for since a line of the log, or is just being asked for. */
+  function slotsUsed(since = 0): Set<string> {
     const now = slotNow(store.events());
     return new Set(
-      [...projectWork(store.events()), ...claims].flatMap(({ slot, line }) =>
-        slot === undefined ? [] : [now(slot, line)],
+      [...projectWork(store.events()).filter((work) => work.line > since), ...claims].flatMap(
+        ({ slot, line }) => (slot === undefined ? [] : [now(slot, line)]),
       ),
     );
   }
@@ -604,21 +605,44 @@ export function createApp(deps: AppDeps): App {
         const { label } = entry;
         const states = { before: parse(entry.before), after: parse(entry.after) };
         const keep: Keep = (decisions, decision) => {
-          const [kept] = parse([decision]);
+          const kept = before.decisions.find(({ id }) => id === decision.id);
           assert(kept?.kind === "segment" || kept?.kind === "closing", "what is kept has a slot");
           return keepSlotted(parse(decisions), kept);
         };
         let swap: Swap;
         try {
-          swap = swapOf({ ...entry, ...states }, direction, before.decisions, slotsUsed(), keep);
+          swap = swapOf(
+            { ...entry, ...states },
+            direction,
+            before.decisions,
+            slotsUsed(entry.line),
+            keep,
+          );
         } catch (error) {
           if (!(error instanceof HistoryError)) throw error;
           throw new RequestError(409, `cannot ${direction} “${label}”: ${error.message}`);
         }
         const { carried, kept } = swap;
+        // A segment that stayed can be where a cut comes back: it makes way. What the
+        // ops give are decisions as they were or are; `mutate` checks them as a whole.
+        const swapped = applyOps(before.decisions, swap.ops) as unknown as Decision[];
+        const placed = refitSegments(swapped);
+        const moved = new Map(
+          placed.filter((each, index) => each !== swapped[index]).map((each) => [each.id, each]),
+        );
+        const steps = swap.ops.map((op): Op => {
+          const held = op.op === "put" ? moved.get(op.decision.id) : undefined;
+          return held === undefined ? op : { op: "put", decision: held };
+        });
+        const named = new Set(steps.flatMap((op) => (op.op === "put" ? [op.decision.id] : [])));
+        const ops: Op[] = [
+          ...[...moved.values()]
+            .filter(({ id }) => !named.has(id))
+            .map((decision): Op => ({ op: "put", decision })),
+          ...steps,
+        ];
         // A change that left all as it was, but for fields it did not name, takes a step too.
-        const ops: Op[] =
-          swap.ops.length > 0 ? swap.ops : [{ op: "put", decision: before.decisions[0]! }];
+        if (ops.length === 0) ops.push({ op: "put", decision: before.decisions[0]! });
         by[direction === "undo" ? "undoes" : "redoes"] = entry.revision;
         if (carried !== undefined) by.carried = carried;
         const last = carried === undefined && swap.ops.length > 0 ? ops.at(-1) : undefined;
