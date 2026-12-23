@@ -696,7 +696,7 @@ footer .soft svg {
   width: 100%;
   height: 100%;
 }
-/* Keep a strip above the waveform for the labels, including coincident In and Out. */
+/* Keep a strip above the waveform for the labels, including coincident Stop and Start. */
 #timeline:has(.track-josh .audio-edge:not(:empty)) .track-josh,
 #timeline:has(.track-ian .audio-edge:not(:empty)) .track-ian {
   height: calc(var(--host-height) + var(--audio-label-height));

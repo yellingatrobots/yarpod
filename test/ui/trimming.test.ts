@@ -1,12 +1,13 @@
 // Exercise the cut controls on the player's stage. Record which steppers light up.
 import { afterEach, expect, it, vi } from "vitest";
+import { range } from "../../src/core/time.ts";
 import { focusedAction, trimTarget } from "../../src/ui/keys.ts";
 import { trimming } from "../../src/ui/trim.ts";
 import { cut as anotherCut, show } from "../core/scenario.ts";
 import { cut, stage } from "./stage.ts";
 
 async function editor() {
-  const { world, preview, hearing, change } = await stage();
+  const { world, preview, hearing, change, video, settle } = await stage();
   const other = anotherCut("second", 1200, 1220);
   world.state = { ...world.state, decisions: [show(900, 1300), cut, other] };
   const picked = new Set<string>();
@@ -49,7 +50,7 @@ async function editor() {
     },
   });
   trim.draw();
-  return { trim, world, picked, other, preview, hearing, page };
+  return { trim, world, picked, other, preview, hearing, page, video, settle };
 }
 afterEach(() => {
   vi.useRealTimers();
@@ -57,10 +58,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("picks with Alt down, holds through the repeat delay, saves once and plays around the join", async () => {
-  const { trim, world, picked, preview, hearing, page } = await editor();
+it("picks with Alt down, holds through the repeat delay, saves a host's audio once and plays nothing", async () => {
+  const { trim, world, picked, video, hearing, page, settle } = await editor();
   await hearing.play("uncut");
+  await settle();
   expect(hearing.mode).toBe("uncut");
+  expect(video.paused).toBe(false);
   vi.useFakeTimers();
   function down(key: string) {
     const action = focusedAction(key, { altKey: true }, "page")!;
@@ -77,8 +80,24 @@ it("picks with Alt down, holds through the repeat delay, saves once and plays ar
   await vi.advanceTimersByTimeAsync(1000);
   expect(world.selected).toEqual({ ...cut, audio: { ...cut.audio, ian: { in: 0, out: 2 } } });
   expect(world.state.revision).toBe(2);
-  expect(hearing.mode).toBe("around");
+  expect(hearing.mode).toBeUndefined();
+  expect(video.paused).toBe(true);
+  expect(world.notes).toEqual([]);
+});
+
+it("plays the same view again after a move of the cut's Start", async () => {
+  const { trim, world, video, preview, hearing } = await editor();
+  await hearing.play("uncut");
+  preview.pause();
+  vi.useFakeTimers();
+  trim.key("end");
+  trim.key("trim-forward");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(world.selected).toEqual({ ...cut, range: range(1000, 1151) });
+  expect(world.state.revision).toBe(2);
+  expect(hearing.mode).toBe("uncut");
   expect(preview.frame()).toBe(52);
+  expect(video.paused).toBe(false);
   expect(world.notes).toEqual([]);
 });
 
@@ -120,7 +139,7 @@ it("reports all four previous values when the button puts the audio back", async
   trim.key("ian-out");
   trim.key("trim-forward");
   trim.key("reset-audio");
-  expect(world.notes).toEqual(["Before: Josh In −8, Out −1 · Ian In +3, Out +10 frames."]);
+  expect(world.notes).toEqual(["Before: Josh Stop −8, Start −1 · Ian Stop +3, Start +10 frames."]);
   await vi.advanceTimersByTimeAsync(500);
   expect(world.selected).toEqual(cut);
 });

@@ -1,4 +1,4 @@
-// The restored show includes a bumper exactly at Out. Neither the bumper nor
+// The restored show includes a bumper exactly at the cut’s Start. Neither the bumper nor
 // the frames after it belong to the cut-only pass.
 import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { fc, test } from "@fast-check/vitest";

@@ -307,7 +307,7 @@ export function drawTracks(peaks: Peaks, notify: (message: string) => void) {
       const mark = document.createElement("span");
       mark.className = `audio-edge ${edge}`;
       mark.style.left = `${100 * x}%`;
-      const label = edge === "in" ? "In" : "Out";
+      const label = edge === "in" ? "Stop" : "Start";
       mark.title = `${hostName[host]} audio · ${label} · ${timecode(at)}`;
       if (view.span <= 10 * FRAME_RATE) mark.textContent = label;
       track.append(mark);

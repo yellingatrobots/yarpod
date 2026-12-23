@@ -100,7 +100,7 @@ it("saves twelve frames once on release even across the repeat delay", async () 
 it("stops at the other edge or the length and reports each limit, even without a change", async () => {
   const { moves, notes, saves } = desk();
   moves.move(original, { edge: "ian-in", by: 1 });
-  expect(notes.pop()).toMatch(/Ian.*Out/);
+  expect(notes.pop()).toMatch(/Ian.*Stop.*Start/);
   expect(moves.draft).toBeUndefined();
   moves.move(original, { edge: "ian-out", to: 24 });
   moves.move(original, { edge: "ian-in", by: 25 });
@@ -109,7 +109,7 @@ it("stops at the other edge or the length and reports each limit, even without a
   moves.move(original, { edge: "josh-out", by: -30 });
   expect(notes.pop()).toMatch(/Josh.*20/);
   moves.move(original, { edge: "ian-out", by: -5 });
-  expect(notes.pop()).toMatch(/Ian.*In/);
+  expect(notes.pop()).toMatch(/Ian.*Start.*Stop/);
   await vi.advanceTimersByTimeAsync(500);
   expect(saves[0]?.audio).toEqual({ josh: { in: -22, out: -20 }, ian: { in: 20, out: 20 } });
 });
@@ -186,7 +186,7 @@ test.prop([fc.integer({ min: 1, max: 70 }), fc.integer({ min: 0, max: 90 })])(
     const out = saves[0]?.audio.ian.out ?? 0;
     expect(heard(out)).toEqual(heard(500));
     if (out > 0) expect(heard(out - 1)).not.toEqual(heard(out));
-    expect(notes.pop()).toMatch(/Ian.*Out.*heard/);
+    expect(notes.pop()).toMatch(/Ian.*Start.*heard/);
   },
 );
 
@@ -200,8 +200,8 @@ it("stops at the show and the next part, then steps straight back", async () => 
   moves.move(original, { edge: "ian-out", by: 500 });
   expect(moves.draft?.audio).toEqual({ josh: { in: -3, out: 0 }, ian: { in: 0, out: 7 } });
   expect(notes).toEqual([
-    expect.stringMatching(/Josh.*In.*−3/),
-    expect.stringMatching(/Ian.*Out.*\+7/),
+    expect.stringMatching(/Josh.*Stop.*−3/),
+    expect.stringMatching(/Ian.*Start.*\+7/),
   ]);
   moves.move(original, { edge: "ian-out", by: -1 });
   await vi.advanceTimersByTimeAsync(500);
@@ -220,7 +220,7 @@ it("shows and steps from what plays, not a stored excess", async () => {
   expect(saves[0]?.audio.ian.out).toBe(9);
 });
 
-it("an unheard run-on at a bumper does not block a step back from the displayed Out", async () => {
+it("an unheard run-on at a bumper does not block a step back from the displayed Start", async () => {
   const base = { ...original, audio: { ...original.audio, ian: { in: 10, out: 10 } } };
   const bumper = segment("bumper", 120, { video: media("/clip.mp4", 24) });
   const { moves, saves } = desk(base, [show(0, 500), bumper]);
@@ -248,7 +248,7 @@ it("fits a gathered audio move to the remaining sound after the final picture mo
   expect(notes.pop()).toMatch(/heard/);
 });
 
-it("moving In during a temporary loss of room does not overwrite the requested Out", async () => {
+it("moving Stop during a temporary loss of room does not overwrite the requested Start", async () => {
   const base = { ...original, audio: { ...original.audio, ian: { in: 0, out: 12 } } };
   const { moves, saves } = desk(base);
   moves.move(base, { edge: "end", to: 497 });
@@ -258,7 +258,7 @@ it("moving In during a temporary loss of room does not overwrite the requested O
   expect(saves[0]?.audio.ian).toEqual({ in: -1, out: 12 });
 });
 
-it("a run-on from the saved cut cannot mask the sound before a new picture In", async () => {
+it("a run-on from the saved cut cannot mask the sound before a new picture Stop", async () => {
   const base = { ...original, audio: { ...original.audio, ian: { in: 5, out: 5 } } };
   const { moves, saves } = desk(base);
   moves.move(base, { edge: "start", by: 10 });
@@ -276,8 +276,8 @@ it("rejects both inside edges of touching cuts without saving", async () => {
   await vi.advanceTimersByTimeAsync(500);
   expect(firstDesk.saves).toEqual([]);
   expect(secondDesk.saves).toEqual([]);
-  expect(firstDesk.notes.pop()).toMatch(/Ian.*Out.*touch/);
-  expect(secondDesk.notes.pop()).toMatch(/Josh.*In.*touch/);
+  expect(firstDesk.notes.pop()).toMatch(/Ian.*Start.*touch/);
+  expect(secondDesk.notes.pop()).toMatch(/Josh.*Stop.*touch/);
 });
 
 it("the two outside edges of touching cuts can meet over the returning picture", async () => {
@@ -307,7 +307,7 @@ it("does not save a new audio offset on an edge the final picture made internal"
   expect(notes.pop()).toMatch(/heard/);
 });
 
-it("cannot run on or come in early across a bumper at Out", async () => {
+it("cannot run on or come in early across a bumper at Start", async () => {
   const bumper = segment("bumper", 120, { video: media("/clip.mp4", 24) });
   const audio = { josh: { in: -10, out: 0 }, ian: { in: 0, out: 10 } };
   const base = { ...original, audio };
@@ -410,8 +410,8 @@ it("shows signed frames, steppers, direct picks and reset in the shared inspecto
   const base = { ...original, audio: both };
   const html = inspector(screen([show(0, 500), base]), base);
   for (const [label, key, text] of [
-    ["Josh audio · In", "3", "−21"],
-    ["Ian audio · Out", "6", "+23"],
+    ["Josh audio · Stop", "3", "−21"],
+    ["Ian audio · Start", "6", "+23"],
   ]) {
     expect(html).toContain(`<kbd>${key}</kbd>${label}`);
     expect(html).toContain(`>${text}</button>`);

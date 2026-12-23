@@ -23,13 +23,14 @@ track, where that host's audio stops and starts.
 
 ```ts
 /**
- * Where one host's audio is cut, in frames from the cut's own In and Out.
- * Negative is earlier, positive is later, 0 is the cut's own frame.
+ * Where one host's audio is cut, in frames from the cut's own Stop and Start:
+ * the start and the end of its range. Negative is earlier, positive is later,
+ * 0 is the cut's own frame. On the screen `in` is his Stop and `out` his Start.
  */
 export interface CutAudio {
-  /** His audio from before the cut stops this many frames after the cut's In. */
+  /** His audio from before the cut stops this many frames after the cut's Stop. */
   readonly in: number;
-  /** His audio from after the cut starts this many frames after the cut's Out. */
+  /** His audio from after the cut starts this many frames after the cut's Start. */
   readonly out: number;
 }
 
@@ -43,7 +44,7 @@ export type CutDecision = DecisionBase & {
 };
 ```
 
-With `s` and `e` the cut's In and Out on the source clock and `J` the
+With `s` and `e` the cut's Stop and Start on the source clock and `J` the
 output frame of its join, a host's audio from before the cut plays up to
 source `s + in`, which is output `J + in`; his audio from after the cut
 starts at source `e + out`, which is output `J + out`. Both sides stay in
@@ -54,7 +55,7 @@ sync with the picture: nothing is slid.
   the new picture.
 - `out > 0`: he comes in late and is silent from the join until then.
 - `out < 0`: he comes in early, before the join, with the audio just before
-  the cut's Out.
+  the cut's Start.
 - `in <= out` always: a host's audio is one track and cannot play two
   moments at once. Where `in < out` he is silent for the difference.
 
@@ -82,19 +83,21 @@ Rules that go with it:
 - At a cut whose audio differs from the cut, each host's track marks where
   his audio stops and where it starts.
 - The cut's inspector has, for each host, where his audio stops and starts,
-  with steppers: "Josh audio · In", "Josh audio · Out", and Ian's. The keys
-  `1` to `6` pick one of six things: the cut's In and Out, Josh's audio In
-  and Out, Ian's audio In and Out. `T` switches within the pair. The keys
-  that move a cut's edge move the picked one (`Alt+←/→` a frame, with
-  `Shift` five; `E` puts it at the playhead), and each accepted move plays
-  around the join again. A move stops where more of it would not be heard.
+  with steppers: "Josh audio · Stop", "Josh audio · Start", and Ian's. The
+  keys `1` to `6` pick one of six things: the cut's Stop and Start, Josh's
+  audio Stop and Start, Ian's audio Stop and Start. `T` switches within the
+  pair. The keys that move a cut's edge move the picked one (`Alt+←/→` a
+  frame, with `Shift` five; `E` puts it at the playhead). A move of a host's
+  audio changes the value and plays nothing; a loop that is running goes on
+  from the top. A move is held where more of it would not be heard.
 - A button, "Put audio back at the cut", sets a cut's audio to 0 for both
   hosts and says what the four values were. No key does it.
 
 ## Assumed, for the owner to review
 
-1. The words on the screen are "Josh audio" and "Ian audio", with In and
-   Out, since those are his words for a cut's edges.
+1. The words on the screen are "Josh audio" and "Ian audio", with Stop and
+   Start. They were In and Out until the owner changed them on 2026-12-22:
+   at a cut's In the show went out, and at its Out it came in.
 2. A host's audio can be made longer over the join only with what the cut
    removed, not slid in from elsewhere.
 3. The proposer makes cuts with the audio at 0. Learn does not look at it.
@@ -122,5 +125,6 @@ Left as they are:
   transcript as a word, as every bleeped word on air is.
 - `/api/turns`, which the script pane reads, still holds a word that
   reaches past its part inside the part.
-- The keys `1` to `6` and the wording of the steppers are the builder's
-  choice within the owner's words. He has not seen them.
+- The keys `1` to `6` are the builder's choice. The owner has not ruled on
+  them.
+- The contract still names the two values `in` and `out`.

@@ -145,7 +145,7 @@ export function signedFrames(frames: number) {
   return frames < 0 ? `−${-frames}` : frames > 0 ? `+${frames}` : "0";
 }
 
-/** A bumper at Out delays the returning conversation, including its silence. */
+/** A bumper at a cut's Start delays the returning conversation, including its silence. */
 export function resumeAt(state: State, join: number) {
   const clip = state.timeline.shots.find((s) => s.out.start === join && s.source.kind === "clip");
   if (!clip || !state.decisions.some((d) => d.kind === "segment" && d.id === clip.decision))
@@ -169,7 +169,7 @@ export function cutEdges(state: State, cut: CutDecision, mode: Mode) {
     if (join === undefined) throw Error(`Missing join for ${cut.id}`);
     return { start: join, end: join };
   }
-  // No insert can start inside a cut. One can start exactly at Out.
+  // No insert can start inside a cut. One can start exactly at its Start.
   const start = outAtOrAfter(state, cut.range.start);
   return { start, end: start + lengthOf(cut.range) };
 }

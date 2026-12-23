@@ -147,7 +147,7 @@ function finalAudio(draft: Draft, actions: Changes) {
   const result = { josh: fit("josh"), ian: fit("ian") };
   if (!sameAudio(audio, draft.audio))
     actions.notify(`Audio pulled in to fit the shorter cut (${lengthOf(range)} frames).`);
-  else if (!sameAudio(result, audio)) actions.notify("Audio stopped where it can be heard.");
+  else if (!sameAudio(result, audio)) actions.notify("Audio held to where it can be heard.");
   return result;
 }
 
@@ -161,7 +161,7 @@ function moveAudio(cut: CutDecision, edit: Move, actions: Changes) {
   const pick = picks[edit.edge];
   assert("host" in pick, "an audio step has a host");
   const { host, side } = pick;
-  const label = `${hostName[host]} audio · ${side === "in" ? "In" : "Out"}`;
+  const label = `${hostName[host]} audio · ${side === "in" ? "Stop" : "Start"}`;
   const bounds = audioLimits(actions.state(), cut)[host];
   const limit = bounds[side];
   if (!limit) {
@@ -182,7 +182,7 @@ function moveAudio(cut: CutDecision, edit: Move, actions: Changes) {
   if (next !== to) {
     const reason =
       next !== bounded ? "No more would be heard here." : stopReason(side, current, frames);
-    actions.notify(`${label} stopped at ${signedFrames(next)}. ${reason}`);
+    actions.notify(`${label} held at ${signedFrames(next)}. ${reason}`);
   }
   if (next === at) return cut.audio;
   const moved =
@@ -195,7 +195,7 @@ function moveAudio(cut: CutDecision, edit: Move, actions: Changes) {
 function stopReason(side: keyof CutAudio, current: CutAudio, frames: number) {
   if (side === "in" ? current.out >= frames : current.in <= -frames)
     return `At the cut’s length (${frames} frames).`;
-  return side === "in" ? "Move Out later first." : "Move In earlier first.";
+  return side === "in" ? "Move Start later first." : "Move Stop earlier first.";
 }
 
 function rebase(draft: Draft, now: CutDecision) {
@@ -317,11 +317,13 @@ export function trimming(actions: Actions) {
     changed: draw,
     async save(base, range, audio) {
       if (actions.saving()) return "busy";
+      // A move of the cut's own Stop or Start plays again. A host's audio only changes.
+      const moved = !samePicture(base, { range, audio });
       const mode = sameAudio(base.audio, audio) ? (hearing.mode ?? "around") : "around";
       const repeat = preview.looping;
       const accepted = await actions.put({ ...base, range, audio });
       if (accepted?.kind !== "cut") return;
-      if (actions.selected() === accepted && moves.replay) void hearing.play(mode, repeat);
+      if (moved && actions.selected() === accepted && moves.replay) void hearing.play(mode, repeat);
       return accepted;
     },
   });
@@ -404,7 +406,7 @@ export function trimming(actions: Actions) {
       const { audio } = timingOf(cut);
       const before = HOSTS.map(
         (host) =>
-          `${hostName[host]} In ${signedFrames(audio[host].in)}, Out ${signedFrames(audio[host].out)}`,
+          `${hostName[host]} Stop ${signedFrames(audio[host].in)}, Start ${signedFrames(audio[host].out)}`,
       );
       actions.notify(`Before: ${before.join(" · ")} frames.`);
       moves.reset(cut);

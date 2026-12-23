@@ -3,38 +3,38 @@
 Words as yarpod uses them. podio's own glossary (`CONTEXT.md` in its
 repository) holds the audio terms: take, rig, prep, span, manifest, master.
 
-| Term             | Meaning                                                                                                    |
-| ---------------- | ---------------------------------------------------------------------------------------------------------- |
-| Episode          | One show's recording and everything decided about it.                                                      |
-| Part             | One uninterrupted recording. A recording stopped and restarted has several.                                |
-| Take             | One host's picture and sound for one part.                                                                 |
-| Source clock     | The parts laid end to end: one frame number names one moment of the recording.                             |
-| Output clock     | The finished show: frame 0 is its first frame.                                                             |
-| Decision         | One editorial choice about the episode. The only thing a person or the proposer edits.                     |
-| Show             | The decision naming the stretch of the recording that is the show proper.                                  |
-| Cold open        | The performed introduction that plays before the opening credits, ending on "action" and a clap.           |
-| Segment          | A decision marking where a topic starts. It owns a slot.                                                   |
-| Cut              | A decision removing a stretch. Certain cuts need no review; judgment cuts are shown for it.                |
-| Cover            | The two single shots that hide a cut: one host before it, the other after.                                 |
-| Picture override | A decision fixing the layout for a stretch, whatever the rules would choose.                               |
-| Slot             | A place for a generated video with its voice-over and music: a bumper at a segment, or the closing.        |
-| Bumper           | The video in a segment's slot, about 8 seconds.                                                            |
-| Transition       | A bumper with its voice-over and music, as heard and seen.                                                 |
-| Layout           | What the picture shows while the hosts are on: two-up, one host, or a screen share.                        |
-| Two-up           | Both hosts side by side, each a centred half-width slice of his camera.                                    |
-| Timeline         | What `derive` makes from an episode and its decisions: shots, sounds and markers on the output clock.      |
-| Shot             | One stretch of picture on the timeline.                                                                    |
-| Chunk            | Two seconds of the timeline, rendered and cached for the preview.                                          |
-| Starting point   | A full set of decisions made by the proposer at ingest, each with a reason.                                |
-| Proposer         | The model-driven step that makes a starting point.                                                         |
-| Watch-down       | Watching the show as currently decided, changing decisions on the way.                                     |
-| Watch room       | The view built around the player.                                                                          |
-| Review board     | The view that steps through decisions one at a time.                                                       |
-| Enhance          | Rewriting a prompt the owner typed so a model follows it better, adding no ideas.                          |
-| Gate             | A provider's refusal to depict something, most often a real person.                                        |
-| Learn            | Turning the owner's corrections into reviewed edits to the proposer's instructions.                        |
-| Clap             | The clapperboard closing. It marks a beat of the performance, not a segment.                               |
-| Track            | One row of the timeline showing one source of picture or sound. It is for seeing; nothing is edited on it. |
-| Voice-over       | The line Josh records over a bumper or the closing. It has an In, an Out and a position in its slot.       |
-| Sting            | The second part of the music under a bumper: its ending. The first part runs up to it.                     |
-| Finalize         | Sending a voice-over through podio's full pass, bleeps included. Its output then plays in its place.       |
+| Term             | Meaning                                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Episode          | One show's recording and everything decided about it.                                                                                                 |
+| Part             | One uninterrupted recording. A recording stopped and restarted has several.                                                                           |
+| Take             | One host's picture and sound for one part.                                                                                                            |
+| Source clock     | The parts laid end to end: one frame number names one moment of the recording.                                                                        |
+| Output clock     | The finished show: frame 0 is its first frame.                                                                                                        |
+| Decision         | One editorial choice about the episode. The only thing a person or the proposer edits.                                                                |
+| Show             | The decision naming the stretch of the recording that is the show proper.                                                                             |
+| Cold open        | The performed introduction that plays before the opening credits, ending on "action" and a clap.                                                      |
+| Segment          | A decision marking where a topic starts. It owns a slot.                                                                                              |
+| Cut              | A decision removing a stretch: the show stops at its Stop and starts again at its Start. Certain cuts need no review; judgment cuts are shown for it. |
+| Cover            | The two single shots that hide a cut: one host before it, the other after.                                                                            |
+| Picture override | A decision fixing the layout for a stretch, whatever the rules would choose.                                                                          |
+| Slot             | A place for a generated video with its voice-over and music: a bumper at a segment, or the closing.                                                   |
+| Bumper           | The video in a segment's slot, about 8 seconds.                                                                                                       |
+| Transition       | A bumper with its voice-over and music, as heard and seen.                                                                                            |
+| Layout           | What the picture shows while the hosts are on: two-up, one host, or a screen share.                                                                   |
+| Two-up           | Both hosts side by side, each a centred half-width slice of his camera.                                                                               |
+| Timeline         | What `derive` makes from an episode and its decisions: shots, sounds and markers on the output clock.                                                 |
+| Shot             | One stretch of picture on the timeline.                                                                                                               |
+| Chunk            | Two seconds of the timeline, rendered and cached for the preview.                                                                                     |
+| Starting point   | A full set of decisions made by the proposer at ingest, each with a reason.                                                                           |
+| Proposer         | The model-driven step that makes a starting point.                                                                                                    |
+| Watch-down       | Watching the show as currently decided, changing decisions on the way.                                                                                |
+| Watch room       | The view built around the player.                                                                                                                     |
+| Review board     | The view that steps through decisions one at a time.                                                                                                  |
+| Enhance          | Rewriting a prompt the owner typed so a model follows it better, adding no ideas.                                                                     |
+| Gate             | A provider's refusal to depict something, most often a real person.                                                                                   |
+| Learn            | Turning the owner's corrections into reviewed edits to the proposer's instructions.                                                                   |
+| Clap             | The clapperboard closing. It marks a beat of the performance, not a segment.                                                                          |
+| Track            | One row of the timeline showing one source of picture or sound. It is for seeing; nothing is edited on it.                                            |
+| Voice-over       | The line Josh records over a bumper or the closing. It has an In, an Out and a position in its slot.                                                  |
+| Sting            | The second part of the music under a bumper: its ending. The first part runs up to it.                                                                |
+| Finalize         | Sending a voice-over through podio's full pass, bleeps included. Its output then plays in its place.                                                  |

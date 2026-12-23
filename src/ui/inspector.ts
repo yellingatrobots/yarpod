@@ -38,17 +38,17 @@ function timing(label: string, field: Edge | "at", value: number, cut = false) {
 function cutTimings(cut: ReturnType<typeof heardTiming>) {
   const audio = HOSTS.map(
     (host) => `<div class="audio-pair ${host}">
-    ${timing(`${hostName[host]} audio · In`, `${host}-in`, cut.audio[host].in, true)}
-    ${timing(`${hostName[host]} audio · Out`, `${host}-out`, cut.audio[host].out, true)}
+    ${timing(`${hostName[host]} audio · Stop`, `${host}-in`, cut.audio[host].in, true)}
+    ${timing(`${hostName[host]} audio · Start`, `${host}-out`, cut.audio[host].out, true)}
   </div>`,
   );
   return `<div class="trim-controls">
-    ${timing("In", "start", cut.range.start, true)}
+    ${timing("Stop", "start", cut.range.start, true)}
     <div class="edge-words"><span data-words="before" title="Kept before"></span><del data-words="first" title="First removed"></del></div>
-    ${timing("Out", "end", cut.range.end, true)}
+    ${timing("Start", "end", cut.range.end, true)}
     <div class="edge-words"><del data-words="last" title="Last removed"></del><span data-words="after" title="Kept after"></span></div>
     <div class="row audio-heading"><small>Frames from the cut</small>
-      <button data-act="reset-audio" title="Put both hosts’ audio back at the cut’s In and Out">Put audio back at the cut</button>
+      <button data-act="reset-audio" title="Put both hosts’ audio back at the cut’s Stop and Start">Put audio back at the cut</button>
     </div>
     ${audio.join("")}
     <small><kbd>T</kbd> Switch edge <kbd>Alt + ← →</kbd> Trim <kbd>E</kbd> Set here</small>

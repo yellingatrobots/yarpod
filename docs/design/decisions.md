@@ -75,9 +75,12 @@ owner then watches the show down and changes what he disagrees with.
 14. **Tuning a cut by ear.** The proposer's cuts are good in principle and a
     little off in the sound. A cut plays three ways in the main monitor:
     uncut, the cut portion alone, and around the join, from some seconds
-    before to some seconds after. Its active edge moves from the keyboard
-    while it plays around, and every accepted move plays the same view
-    again. No dragging: steppers and keys. The timeline zooms. Keys follow
+    before to some seconds after. Its edges are its Stop, where the show
+    stops, and its Start, where it starts again. The active edge moves from
+    the keyboard while it plays around, and every accepted move of the Stop
+    or the Start plays the same view again. A move of a host's audio only
+    changes the value (the owner, 2026-12-22). No dragging: steppers and
+    keys. The timeline zooms. Keys follow
     Premiere where it has one.
 
 ## Assumed during the build, reviewed with the owner on 2026-12-17
@@ -208,6 +211,9 @@ bumpers inserted, closing.
 
 ## Still open
 
+- The design of a cut: its words, its clocks, what can be edited and its
+  data model. The owner finds it confusing and may drop the approach
+  (`docs/design/cut-model.md`, 2026-12-22).
 - Ian's tracks for ep30 part 2 are missing from the folder.
 - Raw tracks of an already published episode (e28 best) would let yarpod
   recover the real cuts by aligning the final with the raw, which gives the

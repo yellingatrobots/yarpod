@@ -1,4 +1,4 @@
-// Goal: at every join each host's audio stops and starts where his own In and Out put it,
+// Goal: at every join each host's audio stops and starts where his own Stop and Start put it,
 // in sync with the picture, on one track, and shortened where it does not fit
 // (docs/design/cut-audio.md). With every value 0 the hosts' sounds are what they were.
 // Method: properties over generated scenarios, checked against runs worked out from the

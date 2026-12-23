@@ -7,7 +7,7 @@
  * stretch of the recording its place on the output clock. `layoutsOf` decides
  * the layout of every source frame. The stretches are then cut into shots
  * where the layout changes, and each gives the hosts' sounds: a host's audio
- * follows his own In and Out at the cuts beside it (docs/design/cut-audio.md).
+ * follows his own Stop and Start at the cuts beside it (docs/design/cut-audio.md).
  *
  * No file is read past its measured length: the sounds of the opening, the
  * closing and the music's ending stop where their files do.

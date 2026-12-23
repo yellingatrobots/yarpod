@@ -351,7 +351,7 @@ function coverOf(value: unknown, where: string, fail: Fail): Cover | null {
   };
 }
 
-/** Frames from a cut's In or Out: earlier or later. */
+/** Frames from a cut's Stop or Start: earlier or later. */
 function framesFromOf(value: unknown, where: string, fail: Fail): number {
   if (typeof value !== "number" || !Number.isInteger(value)) {
     return fail(where, "is not a whole number of frames");

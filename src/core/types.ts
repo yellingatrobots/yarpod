@@ -169,13 +169,14 @@ export type SegmentDecision = DecisionBase & {
 };
 
 /**
- * Where one host's audio is cut, in frames from the cut's own In and Out.
- * Negative is earlier, positive is later, 0 is the cut's own frame.
+ * Where one host's audio is cut, in frames from the cut's own Stop and Start:
+ * the start and the end of its range. Negative is earlier, positive is later,
+ * 0 is the cut's own frame. On the screen `in` is his Stop and `out` his Start.
  */
 export interface CutAudio {
-  /** His audio from before the cut stops this many frames after the cut's In. */
+  /** His audio from before the cut stops this many frames after the cut's Stop. */
   readonly in: number;
-  /** His audio from after the cut starts this many frames after the cut's Out. */
+  /** His audio from after the cut starts this many frames after the cut's Start. */
   readonly out: number;
 }
 

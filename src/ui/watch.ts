@@ -67,7 +67,8 @@ function showEdges(view: Viewport, pass?: CutWindow) {
   const width = Math.max(0, Math.min(1, end) - left);
   const shade = width ? `<i style="left:${left * 100}%;width:${width * 100}%"></i>` : "";
   const join = start === end;
-  band.innerHTML = shade + (join ? line(start, "In · Out") : line(start, "In") + line(end, "Out"));
+  band.innerHTML =
+    shade + (join ? line(start, "Stop · Start") : line(start, "Stop") + line(end, "Start"));
 }
 
 export function ruler(

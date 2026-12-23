@@ -117,7 +117,8 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
     const name = pass.mode === "transition" ? "Transition" : modeNames[pass.mode];
     const source = pass.mode === "transition" ? pass.source : pass.cut.range;
     const clock = pass.mode === "transition" ? "Take" : "Source";
-    const timings = `In ${timecode(source.start)} · Out ${timecode(source.end)}`;
+    const [from, to] = pass.mode === "transition" ? ["In", "Out"] : ["Stop", "Start"];
+    const timings = `${from} ${timecode(source.start)} · ${to} ${timecode(source.end)}`;
     label.textContent = `${name} · ${timings}`;
     video.setAttribute("aria-label", label.textContent);
     bar.innerHTML = `<b>${name}</b><span>${clock} · ${timings}</span><button data-act="leave" title="Return to finished show (Esc)">Show <kbd>Esc</kbd>${icon("close")}</button>`;
