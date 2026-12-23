@@ -39,7 +39,8 @@ import type {
   Turn,
   VoiceOver,
 } from "../core/types.ts";
-import { HistoryError, projectHistory, swapOf, type Swap } from "../core/history.ts";
+import { ART_ID } from "../core/defaults.ts";
+import { HistoryError, projectHistory, swapOf, type Keep, type Swap } from "../core/history.ts";
 import { projectPlace, projectUndo, type Place, type PromptName } from "../core/editor.ts";
 import { projectDecisionsAt } from "../core/events.ts";
 import { wholeVoiceOver } from "../core/index.ts";
@@ -86,6 +87,7 @@ import { logged, type LogLine, type PlainKind } from "./lineage.ts";
 import {
   carriedSlots,
   carrySlots,
+  keepSlotted,
   proposalInLog,
   proposalsInLog,
   sameButArt,
@@ -591,35 +593,42 @@ export function createApp(deps: AppDeps): App {
   /** Undo the owner's last change, or do again the last one he undid. It is a change like any other. */
   async function stepHistory(direction: "undo" | "redo", body: unknown): Promise<HistoryStep> {
     const revision = revisionOf(body);
-    const entry = projectHistory(store.events())[direction].at(-1);
-    if (entry === undefined) throw new RequestError(409, `there is nothing to ${direction}`);
-    const now = current;
-    requireRevision(revision, now);
-    let swap: Swap;
-    try {
-      const both = { before: parse(entry.before), after: parse(entry.after) };
-      swap = swapOf({ ...entry, ...both }, direction, now.decisions, slotsUsed());
-    } catch (error) {
-      if (!(error instanceof HistoryError)) throw error;
-      throw new RequestError(409, `cannot ${direction} “${entry.label}”: ${error.message}`);
-    }
-    const { ops, carried } = swap;
-    const moves = carried === undefined ? {} : { carried };
-    const by =
-      direction === "undo"
-        ? { undoes: entry.revision, ...moves }
-        : { redoes: entry.revision, ...moves };
+    const by: { undoes?: number; redoes?: number; carried?: Readonly<Record<string, string>> } = {};
+    let done: Omit<HistoryStep, "state"> | undefined;
     const state = await mutate(
       "server",
       (before) => {
-        // Worked out before its turn: nothing may have come between.
         requireRevision(revision, before);
+        const entry = projectHistory(store.events())[direction].at(-1);
+        if (entry === undefined) throw new RequestError(409, `there is nothing to ${direction}`);
+        const { label } = entry;
+        const states = { before: parse(entry.before), after: parse(entry.after) };
+        const keep: Keep = (decisions, decision) => {
+          const [kept] = parse([decision]);
+          assert(kept?.kind === "segment" || kept?.kind === "closing", "what is kept has a slot");
+          return keepSlotted(parse(decisions), kept);
+        };
+        let swap: Swap;
+        try {
+          swap = swapOf({ ...entry, ...states }, direction, before.decisions, slotsUsed(), keep);
+        } catch (error) {
+          if (!(error instanceof HistoryError)) throw error;
+          throw new RequestError(409, `cannot ${direction} “${label}”: ${error.message}`);
+        }
+        const { carried, kept } = swap;
+        // A change that left all as it was, but for fields it did not name, takes a step too.
+        const ops: Op[] =
+          swap.ops.length > 0 ? swap.ops : [{ op: "put", decision: before.decisions[0]! }];
+        by[direction === "undo" ? "undoes" : "redoes"] = entry.revision;
+        if (carried !== undefined) by.carried = carried;
+        const last = carried === undefined && swap.ops.length > 0 ? ops.at(-1) : undefined;
+        done = { label, kept, decision: last?.op === "put" ? last.decision.id : null };
         return { decisions: applyOps(before.decisions, ops), ops };
       },
       by,
     );
-    const last = carried === undefined ? ops.at(-1) : undefined;
-    return { state, label: entry.label, decision: last?.op === "put" ? last.decision.id : null };
+    assert(done !== undefined, "a change that was made says what it was");
+    return { state, ...done };
   }
 
   // The starting point
@@ -891,6 +900,7 @@ export function createApp(deps: AppDeps): App {
   /** Put an enhanced prompt in its box, unless the owner wrote something else there meanwhile. */
   function putEnhanced(
     box: { readonly decision: string; readonly prompt: PromptName },
+    line: number,
     before: string,
     after: string,
   ): Promise<State> {
@@ -898,7 +908,10 @@ export function createApp(deps: AppDeps): App {
     return mutate(
       "server",
       ({ decisions }) => {
-        const decision = decisions.find(({ id }) => id === box.decision);
+        // A proposal applied or undone meanwhile can have moved the slot the prompt is in.
+        const holder =
+          box.decision === ART_ID ? ART_ID : slotCarried(store.events(), box.decision, line);
+        const decision = decisions.find(({ id }) => id === holder);
         const held: Record<string, unknown> =
           decision === undefined ? {} : { ...("slot" in decision ? decision.slot : decision) };
         if (decision === undefined || held[prompt] !== before) {
@@ -925,6 +938,7 @@ export function createApp(deps: AppDeps): App {
   async function enhance(body: unknown): Promise<{ text: string; state?: State }> {
     const request = parseEnhance(await store.safely(body));
     const { box } = request;
+    const line = currentLine();
     const still = request.still === undefined ? undefined : await stillOf(request.still);
     const { text } = await logged({
       record,
@@ -939,7 +953,7 @@ export function createApp(deps: AppDeps): App {
       made: () => "the prompt was enhanced",
     });
     if (box === undefined || text === request.text) return { text };
-    return { text, state: await putEnhanced(box, request.text, text) };
+    return { text, state: await putEnhanced(box, line, request.text, text) };
   }
 
   // Generation

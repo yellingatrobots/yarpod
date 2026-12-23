@@ -465,10 +465,13 @@ async function start() {
     await saved;
     if (saving) return notify("Still saving. Try again.");
     await changing(async (changedTo) => {
-      const { state: next, label, decision } = await stepHistory(direction, state.revision);
+      const { state: next, label, decision, kept } = await stepHistory(direction, state.revision);
       if (decision !== null) changedTo(decision);
       apply(next, decision ?? undefined);
-      notify(`${direction === "undo" ? "Undone" : "Done again"}: ${label}`);
+      const stays = kept.length
+        ? `. ${kept.join(", ")} stays: something was made for it since`
+        : "";
+      notify(`${direction === "undo" ? "Undone" : "Done again"}: ${label}${stays}`);
     });
   }
   /** The two buttons say what they would do. */

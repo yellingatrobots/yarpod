@@ -23,7 +23,10 @@ export interface HistoryEntry {
   readonly revision: number;
   readonly before: readonly RawDecision[];
   readonly after: readonly RawDecision[];
-  /** Of a proposal: for each slot whose contents were kept, the decision they went to. */
+  /**
+   * Of a proposal: for each slot whose contents were kept, the decision they
+   * went to. Once it was undone, as they went back then: from after to before, turned round.
+   */
   readonly carried: Readonly<Record<string, string>> | null;
   /** What it was, for the owner to read. */
   readonly label: string;
@@ -125,18 +128,26 @@ function carriedOf(value: unknown): Record<string, string> | null {
   );
 }
 
+const turnedRound = (carried: Readonly<Record<string, string>>): Record<string, string> =>
+  Object.fromEntries(Object.entries(carried).map(([from, to]) => [to, from]));
+
 /** What the owner can undo and do again. It goes back to the start that the log has. */
 export function projectHistory(events: readonly StoredEvent[]): History {
   let decisions: readonly RawDecision[] | null = null;
   const undo: HistoryEntry[] = [];
   let redo: HistoryEntry[] = [];
   /** Move the last entry of one list to the other. It must be the one the event names. */
-  function move(from: HistoryEntry[], to: HistoryEntry[], revision: unknown): void {
+  function move(
+    from: HistoryEntry[],
+    to: HistoryEntry[],
+    revision: unknown,
+    carried: HistoryEntry["carried"],
+  ): void {
     const entry = from.pop();
     if (entry === undefined || entry.revision !== revision) {
       throw new EventError(`revision ${String(revision)} is not the next to undo or do again`);
     }
-    to.push(entry);
+    to.push({ ...entry, carried });
   }
   replayEvents(events, (event) => {
     const { type, fields } = event;
@@ -147,8 +158,13 @@ export function projectHistory(events: readonly StoredEvent[]): History {
     const { revision, ops } = changeOf(event);
     const after = applyOps(before, ops);
     decisions = after;
-    if (fields.undoes !== undefined) return move(undo, redo, fields.undoes);
-    if (fields.redoes !== undefined) return move(redo, undo, fields.redoes);
+    if (fields.undoes !== undefined) {
+      const back = carriedOf(fields.carried);
+      return move(undo, redo, fields.undoes, back && turnedRound(back));
+    }
+    if (fields.redoes !== undefined) {
+      return move(redo, undo, fields.redoes, carriedOf(fields.carried));
+    }
     const ids = changedIds(before, after);
     // A job's change is not the owner's, and one that changed nothing is nothing to undo.
     if (fields.job !== undefined || ids.length === 0) return;
@@ -165,7 +181,15 @@ function mergeBack(now: Fields, from: Fields, to: Fields): Fields {
   for (const name of new Set([...Object.keys(from), ...Object.keys(to)])) {
     const [current, left, right] = [now[name], from[name], to[name]];
     if (same(left, right)) continue;
-    if (isRecord(current) && isRecord(left) && isRecord(right) && name === "slot") {
+    if (
+      isRecord(current) &&
+      isRecord(left) &&
+      isRecord(right) &&
+      // The trim of a recording is by itself: Finalize can have added a file beside it.
+      (name === "slot" ||
+        (name === "voiceOver" &&
+          [left, right].every(({ recorded }) => same(recorded, current.recorded))))
+    ) {
       merged[name] = mergeBack(current, left, right);
     } else if (same(current, left)) {
       merged[name] = right;
@@ -178,91 +202,105 @@ export interface Swap {
   readonly ops: DecisionOp[];
   /** Of a proposal: where the contents of each slot go. */
   readonly carried?: Readonly<Record<string, string>>;
+  /** The names of decisions that stay, though the change had brought them: something was made for them since. */
+  readonly kept: readonly string[];
 }
+
+/** Put a decision that stays among others, where it fits. `id` is what holds its contents then. */
+export type Keep = (
+  decisions: readonly RawDecision[],
+  decision: RawDecision,
+) => { readonly decisions: readonly RawDecision[]; readonly id: string };
 
 function swapEdit(
   current: readonly RawDecision[],
   from: readonly RawDecision[],
   to: readonly RawDecision[],
+  used: ReadonlySet<string>,
 ): Swap {
-  const removes: DecisionOp[] = [];
-  const puts: DecisionOp[] = [];
+  const ops: DecisionOp[] = [];
+  const kept: string[] = [];
   for (const id of changedIds(from, to)) {
     const [now, left, right] = [find(current, id), find(from, id), find(to, id)];
-    if (left === undefined) {
-      puts.push({ op: "put", decision: right! });
-    } else if (now === undefined) {
+    if (left !== undefined && now === undefined) {
       throw new HistoryError(`${nameOf(left)} is no longer there`);
-    } else if (right !== undefined) {
-      puts.push({
-        op: "put",
-        decision: { ...mergeBack(fieldsOf(now), fieldsOf(left), fieldsOf(right)), id },
-      });
-    } else if (same(now, left)) {
-      removes.push({ op: "remove", id });
+    }
+    if (now === undefined) {
+      ops.push({ op: "put", decision: right! });
+    } else if (left !== undefined && right !== undefined) {
+      const merged = mergeBack(fieldsOf(now), fieldsOf(left), fieldsOf(right));
+      ops.push({ op: "put", decision: { ...merged, id } });
+    } else if (left !== undefined && same(now, left) && !used.has(id)) {
+      ops.push({ op: "remove", id });
     } else {
-      throw new HistoryError(`something was put in ${nameOf(now)} since; remove it by itself`);
+      // It is there with what was made for it since, or stayed for that before.
+      ops.push({ op: "put", decision: now });
+      kept.push(nameOf(now));
     }
   }
-  return { ops: [...removes, ...puts] };
+  return { ops, kept };
 }
 
 /**
  * The decisions of before a proposal, or of after it again. What is in the
- * slots now goes along, and the art is as it is now.
+ * slots now goes along, a slot that something was made for since stays, and
+ * the art is as it is now.
  */
 function swapProposal(
   current: readonly RawDecision[],
   from: readonly RawDecision[],
   to: readonly RawDecision[],
-  carried: Readonly<Record<string, string>>,
+  moves: Readonly<Record<string, string>>,
   used: ReadonlySet<string>,
+  keep: Keep,
 ): Swap {
   const isArt = (decision: RawDecision) => fieldsOf(decision).kind === "art";
   const slotOf = (decision: RawDecision | undefined) => decision && fieldsOf(decision).slot;
-  for (const decision of current) {
-    if (slotOf(decision) === undefined || Object.hasOwn(carried, decision.id)) continue;
-    if (used.has(decision.id) || !same(slotOf(decision), slotOf(find(from, decision.id)))) {
-      throw new HistoryError(`something was made for ${nameOf(decision)} since, and would be lost`);
-    }
-  }
-  const source = new Map(Object.entries(carried).map(([left, right]) => [right, left]));
-  const kept = to
+  const source = new Map(Object.entries(moves).map(([left, right]) => [right, left]));
+  let next: readonly RawDecision[] = to
     .filter((decision) => !isArt(decision))
     .map((decision) => {
       const left = source.get(decision.id);
       const slot = left === undefined ? undefined : slotOf(find(current, left));
       return slot === undefined ? decision : { ...decision, slot };
     });
+  const carried: Record<string, string> = { ...moves };
+  const kept: string[] = [];
+  for (const decision of current) {
+    const slot = slotOf(decision);
+    if (slot === undefined || Object.hasOwn(moves, decision.id)) continue;
+    if (!used.has(decision.id) && same(slot, slotOf(find(from, decision.id)))) continue;
+    const stays = keep(next, decision);
+    next = stays.decisions;
+    carried[decision.id] = stays.id;
+    kept.push(nameOf(decision));
+  }
+  const puts = [...next, ...current.filter(isArt)];
   return {
     ops: [
       ...current.map(({ id }): DecisionOp => ({ op: "remove", id })),
-      ...[...kept, ...current.filter(isArt)].map((decision): DecisionOp => ({
-        op: "put",
-        decision,
-      })),
+      ...puts.map((decision): DecisionOp => ({ op: "put", decision })),
     ],
     carried,
+    kept,
   };
 }
 
 /**
  * The ops that undo an entry, or do it again, on the decisions as they are
- * now. `used` are the slots that anything was ever made for. A HistoryError
- * when something would be lost by it.
+ * now. `used` are the slots that anything was ever made for: none is taken
+ * away, and history goes on past it.
  */
 export function swapOf(
   entry: HistoryEntry,
   direction: "undo" | "redo",
   current: readonly RawDecision[],
   used: ReadonlySet<string>,
+  keep: Keep,
 ): Swap {
   const { before, after, carried } = entry;
   const [from, to] = direction === "undo" ? [after, before] : [before, after];
-  if (carried === null) return swapEdit(current, from, to);
-  const moves =
-    direction === "redo"
-      ? carried
-      : Object.fromEntries(Object.entries(carried).map(([left, right]) => [right, left]));
-  return swapProposal(current, from, to, moves, used);
+  if (carried === null) return swapEdit(current, from, to, used);
+  const moves = direction === "redo" ? carried : turnedRound(carried);
+  return swapProposal(current, from, to, moves, used, keep);
 }

@@ -197,6 +197,28 @@ function freeId(id: string, taken: ReadonlySet<string>): string {
 }
 
 /**
+ * Put a decision with a slot among others, at the nearest frame they leave it
+ * and under a name none of them has. A closing goes into the closing there is.
+ */
+export function keepSlotted(
+  decisions: readonly Decision[],
+  kept: Slotted,
+): { decisions: Decision[]; id: string } {
+  const closing = decisions.find((decision) => decision.kind === "closing");
+  if (kept.kind === "closing" && closing !== undefined) {
+    const holder = { ...closing, slot: kept.slot };
+    return {
+      decisions: decisions.map((decision) => (decision === closing ? holder : decision)),
+      id: closing.id,
+    };
+  }
+  const id = freeId(kept.id, new Set(decisions.map((decision) => decision.id)));
+  const placed =
+    kept.kind === "segment" ? { ...kept, id, at: placeNear(kept.at, decisions) } : { ...kept, id };
+  return { decisions: [...decisions, placed], id };
+}
+
+/**
  * The proposal's decisions, with every filled slot of the current ones
  * carried over: a segment's to the proposal's segment nearest in time that
  * no nearer filled slot has taken, the closing's to the closing. A filled
@@ -214,16 +236,9 @@ export function carrySlots(
 ): Decision[] {
   const isKept = ({ id, slot }: Slotted) => isFilled(slot) || used.has(id);
   const offered = proposed.filter((decision) => decision.kind !== "art");
-  const result: Decision[] = [...offered];
-  const ids = new Set(result.map((decision) => decision.id));
+  let result: Decision[] = [...offered];
   const keep = (decision: Slotted): void => {
-    const id = freeId(decision.id, ids);
-    ids.add(id);
-    result.push(
-      decision.kind === "segment"
-        ? { ...decision, id, at: placeNear(decision.at, result) }
-        : { ...decision, id },
-    );
+    result = keepSlotted(result, decision).decisions;
   };
 
   const closing = current.find((decision) => decision.kind === "closing");

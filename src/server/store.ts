@@ -54,8 +54,11 @@ export type ChangeBy =
   | { readonly proposal: number; readonly carried: Readonly<Record<string, string>> }
   | { readonly enhanced: true }
   /** The revision of the change that this one undoes, or does again; `carried` when that was a proposal. */
-  | { readonly undoes: number; readonly carried?: Readonly<Record<string, string>> }
-  | { readonly redoes: number; readonly carried?: Readonly<Record<string, string>> };
+  | {
+      readonly undoes?: number;
+      readonly redoes?: number;
+      readonly carried?: Readonly<Record<string, string>>;
+    };
 
 /** The event log as it was when the store was opened. */
 export interface LogSize {

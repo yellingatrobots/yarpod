@@ -119,7 +119,10 @@ export async function post<T>(url: string, body: object, options: RequestInit = 
 export const getState = () => get<State>("/api/state");
 /** Undo the last edit, or do it again. */
 export const stepHistory = (direction: "undo" | "redo", revision: number) =>
-  post<{ state: State; label: string; decision: string | null }>(`/api/${direction}`, { revision });
+  post<{ state: State; label: string; decision: string | null; kept: string[] }>(
+    `/api/${direction}`,
+    { revision },
+  );
 export const getPlace = () => get<Place>("/api/place");
 export const withoutPath = (id: string) => `/api/without/${encodeURIComponent(id)}`;
 export async function withoutCut(state: State, id: string): Promise<State> {

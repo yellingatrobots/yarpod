@@ -5,6 +5,9 @@ header {
 header nav {
   gap: 3px;
 }
+header .step {
+  padding-inline: 4px;
+}
 header .busy,
 [aria-expanded="true"] {
   color: var(--accent);

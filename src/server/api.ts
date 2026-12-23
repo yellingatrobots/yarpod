@@ -55,6 +55,8 @@ export interface HistoryStep {
   readonly label: string;
   /** The decision it put back or changed; null when it took one away, or was a proposal. */
   readonly decision: string | null;
+  /** Decisions that stay though the change had brought them, by name: something was made for them since. */
+  readonly kept: readonly string[];
 }
 
 /** A decision as a request states it: checked for an id only, the rest is `parseDecisions`' job. */

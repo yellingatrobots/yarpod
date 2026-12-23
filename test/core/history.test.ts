@@ -11,11 +11,17 @@ import {
   type RawDecision,
   type StoredEvent,
 } from "../../src/core/events.ts";
-import { HistoryError, projectHistory, swapOf } from "../../src/core/history.ts";
+import { projectHistory, swapOf, type Keep } from "../../src/core/history.ts";
 
 const NONE: ReadonlySet<string> = new Set();
 const segment = (id: string, title: string, slot: object = {}) =>
   ({ id, kind: "segment", title, slot }) as RawDecision;
+const append: Keep = (decisions, decision) => {
+  const id = decisions.some((each) => each.id === decision.id)
+    ? `${decision.id}-kept`
+    : decision.id;
+  return { decisions: [...decisions, { ...decision, id }], id };
+};
 const put = (decision: RawDecision): DecisionOp => ({ op: "put", decision });
 
 /** A log as it grows, with the decisions it gives. */
@@ -32,7 +38,7 @@ function logOf(start: readonly RawDecision[]) {
   function step(direction: "undo" | "redo", used = NONE) {
     const entry = projectHistory(events())[direction].at(-1);
     if (entry === undefined) return null;
-    const { ops, carried } = swapOf(entry, direction, decisions, used);
+    const { ops, carried } = swapOf(entry, direction, decisions, used, append);
     const by = direction === "undo" ? { undoes: entry.revision } : { redoes: entry.revision };
     change(ops, { ...by, ...(carried && { carried }) });
     return entry.label;
@@ -85,12 +91,48 @@ it("keeps what a job put in the slot meanwhile, and does not undo the job", () =
   expect(log.now()).toEqual([segment("a", "one", { stillPrompt: "A hand.", video: "v" })]);
 });
 
-it("does not take away a segment that a job filled since it was added", () => {
-  const log = logOf([]);
-  log.change([put(segment("a", "one", { video: null }))]);
-  log.change([put(segment("a", "one", { video: "v" }))], { job: "video-1" });
-  expect(() => log.step("undo")).toThrow(HistoryError);
-  expect(log.now()).toHaveLength(1);
+it.each([
+  [
+    "filled",
+    (log: ReturnType<typeof logOf>) =>
+      log.change([put(segment("a", "one", { video: "v" }))], { job: "video-1" }),
+    NONE,
+  ],
+  ["is recorded for", () => {}, new Set(["a"])],
+])(
+  "keeps a segment that a job %s since it was added, and goes on past it",
+  (_what, meanwhile, used) => {
+    const log = logOf([segment("z", "first")]);
+    log.change([put(segment("z", "second"))]);
+    log.change([put(segment("a", "one", { video: null }))]);
+    meanwhile(log);
+    const there = log.now().find(({ id }) => id === "a");
+    log.step("undo", used);
+    expect(log.now()).toContainEqual(there);
+    log.step("undo", used);
+    expect(log.now()).toContainEqual(segment("z", "first"));
+    // Nor does doing it again put the empty one over it.
+    log.step("redo", used);
+    log.step("redo", used);
+    expect(log.now()).toContainEqual(there);
+    expect(log.now()).toHaveLength(2);
+  },
+);
+
+it("takes back a trim though the recording was finalized since", () => {
+  const voiceOver = (start: number, finalized: string | null, recorded = "r.wav") => ({
+    voiceOver: { recorded: { path: recorded }, range: { start, end: 90 }, finalized },
+  });
+  const log = logOf([segment("a", "one", voiceOver(0, null))]);
+  log.change([put(segment("a", "one", voiceOver(10, null)))]);
+  log.change([put(segment("a", "one", voiceOver(10, "f.wav")))], { job: "finalize-1" });
+  log.step("undo");
+  expect(log.now()).toEqual([segment("a", "one", voiceOver(0, "f.wav"))]);
+  log.step("redo");
+  // Another recording has a trim of its own.
+  log.change([put(segment("a", "one", voiceOver(3, null, "new.wav")))], { job: "voice-over-2" });
+  log.step("undo");
+  expect(log.now()).toEqual([segment("a", "one", voiceOver(3, null, "new.wav"))]);
 });
 
 it("has nothing to do again once something else was edited", () => {
@@ -116,11 +158,15 @@ it("takes back a whole proposal, with what is in its slots now", () => {
   ];
   log.change(ops, { proposal: 2, carried: { a: "b" } });
   log.change([put(segment("b", "new", { video: "newer" }))], { job: "video-1" });
-  // Stills were made for one that the proposal brought: they would be listed nowhere.
-  expect(() => log.step("undo", new Set(["b", "c"]))).toThrow("“other”");
+  const after = log.now();
   expect(log.step("undo", new Set(["b"]))).toBe("proposal 2 applied");
   expect(log.now()).toEqual([segment("a", "one", { video: "newer" }), art]);
   log.step("redo", new Set(["a"]));
-  expect(byId(log.now()).map(({ id }) => id)).toEqual(["art", "b", "c"]);
-  expect(log.now()).toContainEqual(segment("b", "new", { video: "newer" }));
+  expect(byId(log.now())).toEqual(byId(after));
+  // Stills were made for one that the proposal brought: it stays, to list them.
+  log.step("undo", new Set(["b", "c"]));
+  expect(byId(log.now()).map(({ id }) => id)).toEqual(["a", "art", "c"]);
+  // And it is that one again when the proposal is, not a second one beside it.
+  log.step("redo", new Set(["a", "c"]));
+  expect(byId(log.now())).toEqual(byId(after));
 });

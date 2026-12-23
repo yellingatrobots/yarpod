@@ -98,3 +98,37 @@ it("takes back a proposal, and the stills go back to the slot they were made for
   await step(harness, "redo", 3);
   expect(await slotOfStills()).toBe("b");
 });
+
+it("puts an Enhance where its prompt went when a proposal is undone while it works", async () => {
+  const decisions = [show(0, 60), segment("b", 32, "The audit"), segment("a", 50, "Other")];
+  const asked: ((made: { text: string; log: unknown }) => void)[] = [];
+  const harness = await server({
+    overrides: {
+      propose: async () => ({ decisions, log: { runner: "codex" } }),
+      enhance: () => new Promise((done) => asked.push(done)),
+    },
+  });
+  const prompted = (id: string, at: number, still: string) =>
+    segment(id, at, id, { ...slot(), motionPrompt: "It rises.", stillPrompt: still });
+  const puts = [prompted("a", 30, "one"), prompted("c", 55, "two")];
+  await change(harness, 0, ...puts.map((decision) => ({ op: "put", decision })));
+  await postJson(`${harness.url}/api/starting-point`, {});
+  await vi.waitFor(async () => {
+    expect((await getJson(`${harness.url}/api/proposals/1`)).status).toBe(200);
+  });
+  // The proposal's a holds what c had.
+  await postJson(`${harness.url}/api/proposals/1/apply`, { revision: 1 });
+  const box = { decision: "a", prompt: "motionPrompt" };
+  const enhanced = postJson(`${harness.url}/api/enhance`, {
+    text: "It rises.",
+    target: "video",
+    ...box,
+  });
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  expect((await step(harness, "undo", 2)).status).toBe(200);
+  asked[0]!({ text: "It rises, slowly.", log: {} });
+  expect((await enhanced).status).toBe(200);
+  const now = (await stateOf(harness)).decisions;
+  const motion = (id: string) => now.find((each: any) => each.id === id).slot.motionPrompt;
+  expect([motion("a"), motion("c")]).toEqual(["It rises.", "It rises, slowly."]);
+});

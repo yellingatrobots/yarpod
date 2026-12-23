@@ -174,9 +174,11 @@ by hand.
   the timeline derived from them, for comparing with the current one.
 - `POST /api/undo` and `POST /api/redo`, body `{ revision: number }`: undo the
   owner's last change, or do again the last one he undid.
-  `{ state: State; label: string; decision: string | null }`: what it was, and
-  the decision to be at. 409 when there is none, when the page shows an older
-  revision, and when something was made since that would be lost. `history` in
+  `{ state: State; label: string; decision: string | null; kept: string[] }`:
+  what it was, and the decision to be at. A segment that something was made
+  for since stays when the change that brought it is undone: `kept` has the
+  names, and the next Undo goes on past it. 409 when there is nothing to undo
+  and when the page shows an older revision. `history` in
   the `State` has `{ undo, redo }`: what the next of each is about, or null.
   - What a job put in a slot is not the owner's change: it is not undone, and
     it stays when an edit beside it is.
