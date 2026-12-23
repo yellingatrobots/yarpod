@@ -115,7 +115,10 @@ export interface LedgerView {
 }
 
 /** One set of stills. `GET /api/stills` lists every one, the newest first. Paths are absolute. */
-export type StillsView = Omit<StillsSet, "files" | "sent" | "line" | "candidates"> & {
+export type StillsView = Omit<
+  StillsSet,
+  "files" | "sent" | "directions" | "line" | "candidates"
+> & {
   /** `filed`: where a candidate was filed as the episode's art, when it was. */
   readonly candidates: readonly ((StillCandidate & { readonly filed?: string }) | null)[];
 };

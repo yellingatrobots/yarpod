@@ -10,6 +10,7 @@ import type { Candidate, StillsSet } from "../../src/ui/api.ts";
 import { stillTiles } from "../../src/ui/slots.ts";
 import { StandInNode } from "./nodes.ts";
 import {
+  arrowTo,
   countField,
   galleryDrawer,
   generateLabel,
@@ -465,3 +466,17 @@ it("runs one clock while any set is being made, and stops it when none is", asyn
   await read([]);
   expect(clocks).toMatchObject({ started: 1, stopped: 1 });
 });
+
+test.prop([fc.integer({ min: 1, max: 30 }), fc.nat(), fc.array(fc.constantFrom(1, -1))])(
+  "goes round all the large pictures with the arrows, and back the same way",
+  (count, start, steps) => {
+    const from = start % count;
+    let at = from;
+    for (const step of steps) at = arrowTo(step === 1 ? "ArrowRight" : "ArrowLeft", at, count)!;
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(at).toBeLessThan(count);
+    for (const step of steps) at = arrowTo(step === 1 ? "ArrowUp" : "ArrowDown", at, count)!;
+    expect(at).toBe(from);
+    expect(arrowTo("Enter", from, count)).toBeNull();
+  },
+);

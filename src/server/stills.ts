@@ -70,7 +70,13 @@ export async function stillsViews(store: Pick<Store, "dir" | "events">): Promise
   const now = slotNow(store.events());
   const filed = filedArt(store);
   const views = projectStills(store.events()).map(
-    async ({ files: _files, sent: _sent, line, ...set }): Promise<StillsView> => ({
+    async ({
+      files: _files,
+      sent: _sent,
+      directions: _directions,
+      line,
+      ...set
+    }): Promise<StillsView> => ({
       ...set,
       for: "slot" in set.for ? { slot: now(set.for.slot, line) } : set.for,
       candidates: await Promise.all(set.candidates.map((each) => shown(store.dir, each, filed))),

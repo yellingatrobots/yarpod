@@ -100,6 +100,51 @@ const SCAFFOLDS: Readonly<Record<StillKind, KindScaffold>> = {
   },
 };
 
+/**
+ * What makes the alternates of one set differ: how the scene is seen, and by
+ * what light. Never what is in it, which is the owner's.
+ */
+const SCENE_DIRECTIONS = [
+  "From the floor: extreme low angle, wide lens, the main subject towering over the camera, " +
+    "something near the lens huge in the foreground. One hard coloured light in deep darkness.",
+  "Epic and far away: a very wide shot from a great distance, the subjects small in an enormous " +
+    "place, the scale is the joke. Low hard sun, long shadows, open air when the request allows it.",
+  "Caught by a paparazzo: mid-action and off-centre, tilted handheld camera, seen past a dark " +
+    "blurred shape in the foreground, harsh direct flash, startled faces.",
+  "From straight above: the camera looks down from the ceiling or the sky, people and props make " +
+    "a pattern on the ground. Flat, bright, even light and one dominant floor colour.",
+  "Close: the main subject's face and upper body fill the frame, with the one funniest detail " +
+    "beside it; everyone else is only shapes and reactions out of focus behind. Warm lamps at night.",
+  "Deadpan: perfectly symmetrical, flat, at eye level, everybody rigid and staring into the lens " +
+    "without expression. Pale pastel colours under cold fluorescent office light.",
+  "From the side, in profile, moving across the frame from left to right like a procession, " +
+    "strung out over the whole width. Overcast daylight, mist, muted colours.",
+  "A second too late: the same action as it goes wrong, things in the air, balance lost, only the " +
+    "main subject has not noticed. Fast diagonal composition, bright stage light, saturated colours.",
+] as const;
+
+/** The same for the plush cover, which is read at the size of a stamp. */
+const COVER_DIRECTIONS = [
+  "One character huge in front, the other small and far behind. Two flat colours only.",
+  "Both in mid-leap across a strong diagonal. Bright yellow background, hard shadows.",
+  "Seen from below like a monument, dark sky behind, one coloured rim light.",
+  "The two faces edge to edge, filling the square completely. Deep red background.",
+  "Back to back in strict symmetry, stern. Pale pastel background, flat light.",
+  "Seen from above in the middle of a mess they made. Cool blue floor, one warm spotlight.",
+] as const;
+
+/**
+ * A direction for each alternate of a set. The first is the prompt as it is
+ * written: "". Each other one has its own, and goes on after the `used` ones
+ * that earlier sets for the same place had, so more stills are other stills.
+ */
+export function stillDirections(kind: StillKind, count: number, used: number): string[] {
+  const all: readonly string[] = kind === "cover" ? COVER_DIRECTIONS : SCENE_DIRECTIONS;
+  return Array.from({ length: count }, (_, index) =>
+    index === 0 ? "" : all[(used + index - 1) % all.length]!,
+  );
+}
+
 export interface StillPrompt {
   readonly kind: StillKind;
   /** The owner's text, used as written. */
@@ -108,6 +153,8 @@ export interface StillPrompt {
   readonly references?: readonly string[];
   /** Text to render in the picture, verbatim. Seeds for video carry none. */
   readonly title?: string;
+  /** How this alternate sees the scene; the prompt as it is written when empty or left out. */
+  readonly direction?: string;
 }
 
 /** The image request: the owner's prompt inside the show's scaffold for this kind. */
@@ -123,11 +170,20 @@ export function scaffold(request: StillPrompt): string {
           .map((path) => `${basename(path)}: appearance reference, broad resemblance only`)
           .join("; ");
   const title = request.title?.trim() ?? "";
+  const direction = request.direction ?? "";
   return [
     `Context: ${SATIRE_FRAMING}`,
     `Use case: ${kind.useCase}`,
     `Asset type: ${kind.assetType}`,
     `Primary request: ${prompt}`,
+    ...(direction === ""
+      ? []
+      : [
+          "Direction for this version: it is one of several that must look clearly different. " +
+            "Keep every person, costume, prop, action, joke and named place of the primary request. " +
+            "Where the primary request says anything of camera, distance, angle, framing, staging, " +
+            `light or colour, ignore that and do this instead: ${direction}`,
+        ]),
     `Input images: ${inputs}`,
     `Style/medium: ${kind.style}`,
     `Composition/framing: ${kind.framing}`,
@@ -211,6 +267,8 @@ export interface StillsRequest extends StillPrompt {
    * For a set of which others are there already.
    */
   readonly only?: readonly number[];
+  /** The direction of each alternate, by its place; none has one when left out. */
+  readonly directions?: readonly string[];
   /** Where the pictures go, as `<name>_<n>.<ext>`. Never a library folder: these are candidates. */
   readonly outDir: string;
   /** A bare stem for the files. */
@@ -418,12 +476,15 @@ export async function generateStills(
   };
   const outDir = resolve(request.outDir);
   await mkdir(outDir, { recursive: true });
-  const instructions = codexInstructions(scaffold({ ...request, references }), references);
+  const instructionsFor = (index: number) => {
+    const direction = request.directions?.[index] ?? "";
+    return codexInstructions(scaffold({ ...request, references, direction }), references);
+  };
   watch.started?.();
   const places = request.only ?? Array.from({ length: count }, (_, index) => index);
   const alternates = places.map(async (index) => {
     const alternate = await generateOne(
-      instructions,
+      instructionsFor(index),
       join(outDir, `${request.name}_${index + 1}`),
       settled,
     ).catch((error: unknown): StillAlternate => ({

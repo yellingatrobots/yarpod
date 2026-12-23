@@ -581,6 +581,15 @@ meter::-moz-meter-bar {
   padding: 0;
   cursor: zoom-out;
 }
+#large small {
+  position: fixed;
+  bottom: 8px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  color: var(--muted);
+  pointer-events: none;
+}
 #large img {
   width: 96vw;
   height: 96vh;

@@ -15,6 +15,7 @@ import {
   placeOf,
   projectBakeoffs,
   projectStills,
+  type StillsSet,
   projectVideos,
   recordingChanged,
   slotCarried,
@@ -69,7 +70,12 @@ import {
 import { createFilePeaks } from "./file-peaks.ts";
 import { createFineWindows } from "./fine.ts";
 import { trimToEpisode } from "./fit.ts";
-import { UnrecordedJobError, VideoOverError, type BakeoffEnd } from "../generate/index.ts";
+import {
+  stillDirections,
+  UnrecordedJobError,
+  VideoOverError,
+  type BakeoffEnd,
+} from "../generate/index.ts";
 import { assetsDirOf, type GenerateDeps } from "./generation.ts";
 import { createJobs, type JobReport } from "./jobs.ts";
 import { acceptLesson, lessonsInLog, openLessons, runLearn, type LearnDeps } from "./learn.ts";
@@ -964,6 +970,18 @@ export function createApp(deps: AppDeps): App {
     return slottedOf(current.decisions, slot)?.kind === "closing" ? "closing" : "bumper";
   }
 
+  /** How many directions the sets for a target have had: the next set goes on after them. */
+  function directionsUsed(target: StillsTarget): number {
+    const now = slotNow(store.events());
+    const isSame = (set: StillsSet) =>
+      "art" in target
+        ? "art" in set.for && set.for.art === target.art
+        : "slot" in set.for && now(set.for.slot, set.line) === target.slot;
+    return projectStills(store.events())
+      .filter(isSame)
+      .flatMap(({ directions }) => directions.filter((direction) => direction !== "")).length;
+  }
+
   /**
    * Ask for a set of stills: alternates of one kind, each made by its own
    * agent and ending as a picture, a refusal or a failure. Any number of sets
@@ -976,12 +994,15 @@ export function createApp(deps: AppDeps): App {
     target: StillsTarget,
   ): Promise<{ job: string }> {
     const { prompt, count = STILLS_COUNT_DEFAULT } = request;
-    // The owner's prompt goes out inside a scaffold; the log keeps both.
-    const sent = deps.generate.sent({ kind: stillKindOf(target, Infinity), prompt });
+    const kind = stillKindOf(target, Infinity);
+    // The owner's prompt goes out inside a scaffold; the log keeps both, and what makes each differ.
+    const sent = deps.generate.sent({ kind, prompt });
+    const directions = stillDirections(kind, count, directionsUsed(target));
     const job = jobs.name("stills");
     async function asked() {
       const dir = inLog(await scratch("stills"));
-      return { type: "stills-requested" as const, job, prompt, sent, count, dir, name };
+      const what = { job, prompt, sent, directions, count, dir, name };
+      return { type: "stills-requested" as const, ...what };
     }
     if ("art" in target) await record({ ...(await asked()), for: target });
     else {
@@ -998,7 +1019,7 @@ export function createApp(deps: AppDeps): App {
   function runStills(job: string): void {
     const set = projectStills(store.events()).find((one) => one.job === job);
     assert(set !== undefined && set.files !== null, `${job} is in the log, with its folder`);
-    const { prompt, candidates, files } = set;
+    const { prompt, candidates, directions, files } = set;
     const count = candidates.length;
     const only = candidates.flatMap((candidate, index) => (candidate === null ? [index] : []));
     const agents = `${count} ${count === 1 ? "agent" : "agents"}`;
@@ -1027,6 +1048,7 @@ export function createApp(deps: AppDeps): App {
             prompt,
             count,
             only,
+            directions,
             outDir,
             name: files!.name,
           },

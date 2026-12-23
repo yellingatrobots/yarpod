@@ -54,6 +54,11 @@ owner then watches the show down and changes what he disagrees with.
      2026-12-23). Each alternate is one agent. The page shows every agent
      from the moment the set is asked for, and each picture when its agent
      ends. Other routes only when Codex refuses.
+   - The alternates of a set are to differ (the owner, 2026-12-23: "way too
+     much alike"). The first is his prompt as written. Each other one gets a
+     direction of its own for camera, staging and light, which replaces what
+     the prompt and Enhance say of those and nothing else. A later set for
+     the same slot goes on with other directions.
    - Video: Comfy Cloud, quality first. Every model picker shows each
      model's gate. A bake-off view runs one still through any models the
      owner ticks.

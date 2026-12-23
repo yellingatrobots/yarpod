@@ -79,23 +79,54 @@ export function pictureTile(
       <button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="${pressed}" ${disabled ? "disabled " : ""}title="${esc(picture.reply)}"><b>${label}</b></button></div>`;
 }
 
-/** Show a picture over the whole page when it is clicked, until the next click or Escape. */
+/** The place that an arrow key goes to from a place among `count`, round the ends; null for another key. */
+export function arrowTo(key: string, at: number, count: number): number | null {
+  const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[key];
+  return by === undefined || count === 0 ? null : (at + by + count) % count;
+}
+
+/**
+ * Show a picture over the whole page when it is clicked, until the next click
+ * or Escape. The arrow keys go round all the pictures of its gallery.
+ */
 export function largeStill() {
   const dialog = el<HTMLDialogElement>("#large");
   const large = el<HTMLImageElement>("#large img");
+  const count = el("#large small");
+  let gallery: Element | null = null;
+  let shown: HTMLElement | undefined;
+  // Asked each time: an agent can end, and add a picture, while one is shown.
+  const all = () => [...(gallery?.querySelectorAll<HTMLElement>("[data-large]") ?? [])];
+  const pictureOf = (button: HTMLElement) => button.querySelector("img")!;
+  function show(button: HTMLElement) {
+    const buttons = all();
+    shown = button;
+    large.src = pictureOf(button).src;
+    large.alt = pictureOf(button).alt;
+    count.textContent = `${buttons.indexOf(button) + 1} / ${buttons.length}`;
+  }
   const open = (event: Event) => {
     const button =
       event.target instanceof Element ? event.target.closest<HTMLElement>("[data-large]") : null;
-    const picture = button?.querySelector("img");
-    if (!picture) return;
+    if (!button) return;
     // It is no action of the panel the picture is in.
     event.stopPropagation();
-    large.src = picture.src;
-    large.alt = picture.alt;
+    gallery = button.closest("#candidates, .candidates");
+    show(button);
     dialog.showModal();
   };
   document.addEventListener("click", open, { capture: true });
   dialog.onclick = () => dialog.close();
+  dialog.onkeydown = (event) => {
+    const buttons = all();
+    const at = buttons.findIndex((button) => pictureOf(button).src === large.src);
+    const next = arrowTo(event.key, at, buttons.length);
+    if (next === null) return;
+    event.preventDefault();
+    show(buttons[next]!);
+  };
+  // The page goes on at the picture he ended on, with its Pick beside it.
+  dialog.onclose = () => shown?.focus();
 }
 
 /** The place of an alternate whose agent has not ended, or never will. */

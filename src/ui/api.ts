@@ -13,7 +13,10 @@ export type { StillsTarget };
 /** `filed`: where a candidate for the art was filed, when it was. */
 export type Candidate = StillCandidate & { filed?: string };
 /** One set of stills. A null candidate's agent has not ended. */
-export type StillsSet = Omit<ProjectedSet, "files" | "sent" | "line" | "candidates"> & {
+export type StillsSet = Omit<
+  ProjectedSet,
+  "files" | "sent" | "directions" | "line" | "candidates"
+> & {
   candidates: readonly (Candidate | null)[];
 };
 export type BakeResult = BakeoffResult;

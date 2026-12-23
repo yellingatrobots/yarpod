@@ -31,6 +31,8 @@ export interface StillsSet {
   readonly prompt: string;
   /** The whole text the image model was handed. */
   readonly sent: string;
+  /** What each alternate was told besides, by its place: "" is the prompt as written. Empty in older events. */
+  readonly directions: readonly string[];
   /** When the set was asked for. Of a set from before 2026-12-23: when it ended. */
   readonly time: string;
   /** One for each alternate, in order. Null while that alternate has not ended. */
@@ -139,6 +141,15 @@ export function stillsEnded({ state }: Pick<StillsSet, "state">): boolean {
   return state === "done" || state === "failed" || state === "interrupted";
 }
 
+function directionsOf(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new EventError("its directions are not a list");
+  return value.map((direction: unknown) => {
+    if (typeof direction !== "string") throw new EventError("a direction is not text");
+    return direction;
+  });
+}
+
 /** A set's candidates with one more ended. */
 function settled(set: StillsSet, fields: Fields, candidate: StillCandidate): StillsSet {
   const index = countOf(fields, "index", 0);
@@ -159,6 +170,7 @@ function wholeSet({ fields, line }: StoredEvent, taken: (job: string) => boolean
     job: taken(named) ? `${named}@${line}` : named,
     prompt: textOf(fields, "prompt"),
     sent: textOf(fields, "sent"),
+    directions: [],
     time: textOf(fields, "time"),
     files: null,
     line,
@@ -190,6 +202,7 @@ export function projectStills(events: readonly StoredEvent[]): StillsSet[] {
           state: "waiting",
           prompt: textOf(fields, "prompt"),
           sent: textOf(fields, "sent"),
+          directions: directionsOf(fields.directions),
           time: textOf(fields, "time"),
           candidates: Array.from({ length: countOf(fields, "count", 1) }, () => null),
           files: { dir: textOf(fields, "dir"), name: textOf(fields, "name") },

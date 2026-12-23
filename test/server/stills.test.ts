@@ -391,3 +391,28 @@ describe("a server that was stopped", () => {
     expect(sets).toHaveLength(2);
   });
 });
+
+it("gives each alternate another direction, the next set too, and a restart the same ones", async () => {
+  const { sets, handed, generate } = byHand();
+  const harness = await withSlots(generate);
+  await ask(harness, "A hand.", 3);
+  await handed(1);
+  await ask(harness, "A hand.", 3);
+  await handed(2);
+  await ask(harness, "A hand.", 3, "slots/closing");
+  await handed(3);
+  const [first, second, other] = sets.map(({ request }) => request.directions!);
+  // The first of each set is the prompt as he wrote it.
+  expect([first![0], second![0], other![0]]).toEqual(["", "", ""]);
+  expect(new Set([...first!.slice(1), ...second!.slice(1)]).size).toBe(4);
+  expect(other).toEqual(first);
+
+  await close(harness);
+  const again = byHand();
+  await server({
+    stateDir: harness.stateDir,
+    overrides: { generate: again.generate, jobRun: "r2" },
+  });
+  await again.handed(3);
+  expect(again.sets.map(({ request }) => request.directions)).toEqual([first, second, other]);
+});

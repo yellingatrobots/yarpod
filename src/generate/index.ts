@@ -40,7 +40,7 @@ export {
 export type { CreditLedger } from "./ledger.ts";
 export { STILL_ROUTES, stillRouteOf } from "./routes.ts";
 export type { StillRoute } from "./routes.ts";
-export { generateStills, scaffold, STILL_KINDS } from "./stills.ts";
+export { generateStills, scaffold, stillDirections, STILL_KINDS } from "./stills.ts";
 export type { StillAlternate, StillKind, StillsRequest, StillsWatch } from "./stills.ts";
 export {
   collectVideo,

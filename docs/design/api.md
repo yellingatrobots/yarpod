@@ -434,10 +434,12 @@ into a prompt, or quoted in an error, is `<redacted>` in both.
   of a `POST /api/place`.
 - `setup-made`: `{ segment, key, topic, bullets }`.
 - Stills, written as they go. `job` ties the events of one set together.
-  - `stills-requested`: `{ job, for, prompt, sent, count, dir, name }`,
+  - `stills-requested`: `{ job, for, prompt, sent, directions, count, dir, name }`,
     before the request is answered. `for` is `{ slot: <decision id> }` or
     `{ art: "cover" | "thumbnail" }`; `prompt` is the owner's text and `sent`
-    the whole text the image model was handed; the pictures go to
+    the whole text the image model was handed; `directions` has for each
+    alternate how it sees the scene, "" for the prompt as it is written (left
+    out in older events); the pictures go to
     `<dir>/<name>_<n>.<ext>`.
   - `stills-started`: `{ job }`, when its turn came.
   - `still-made`: `{ job, index, file, reply, thread }`; `still-refused`:

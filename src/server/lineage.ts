@@ -74,6 +74,8 @@ export type LogLine =
       readonly for: StillsTarget;
       readonly prompt: string;
       readonly sent: string;
+      /** For each alternate how it sees the scene; "" is the prompt as written. */
+      readonly directions?: readonly string[];
       readonly count: number;
       readonly dir: string;
       readonly name: string;
