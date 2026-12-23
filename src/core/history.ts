@@ -289,12 +289,16 @@ function swapProposal(
   current: readonly RawDecision[],
   from: readonly RawDecision[],
   to: readonly RawDecision[],
-  moves: Readonly<Record<string, string>>,
+  allMoves: Readonly<Record<string, string>>,
   used: ReadonlySet<string>,
   keep: Keep,
 ): Swap {
   const isArt = (decision: RawDecision) => fieldsOf(decision).kind === "art";
   const slotOf = (decision: RawDecision | undefined) => decision && fieldsOf(decision).slot;
+  // What stayed at the last Undo went to no decision of this side: it stays again.
+  const moves = Object.fromEntries(
+    Object.entries(allMoves).filter(([, right]) => find(to, right) !== undefined),
+  );
   const source = new Map(Object.entries(moves).map(([left, right]) => [right, left]));
   let next: readonly RawDecision[] = to
     .filter((decision) => !isArt(decision))
@@ -308,7 +312,8 @@ function swapProposal(
   for (const decision of current) {
     const slot = slotOf(decision);
     if (slot === undefined || Object.hasOwn(moves, decision.id)) continue;
-    if (!used.has(decision.id) && same(slot, slotOf(find(from, decision.id)))) continue;
+    const stayed = Object.hasOwn(allMoves, decision.id);
+    if (!stayed && !used.has(decision.id) && same(slot, slotOf(find(from, decision.id)))) continue;
     const stays = keep(next, decision);
     next = stays.decisions;
     carried[decision.id] = stays.id;

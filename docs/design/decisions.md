@@ -281,6 +281,10 @@ the two items below differ. Not built.
 
 Found by the reviews in `docs/research/` (26 to 34) and not fixed:
 
+- Undo stops at a step when the segments that have to stay have no free frame
+  in the show that comes back. The edits themselves are in the log.
+- Redo of a segment's move can leave it where it is, when Undo had to put it
+  beside another segment that stands where it was.
 - A key escaped twice survives redaction, and the event log's redaction is
   off when the key file cannot be read.
 - A video that is copied to the library when the server stops can be there

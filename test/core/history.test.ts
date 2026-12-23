@@ -170,3 +170,16 @@ it("takes back a whole proposal, with what is in its slots now", () => {
   log.step("redo", new Set(["a", "c"]));
   expect(byId(log.now())).toEqual(byId(after));
 });
+
+it("keeps a segment that stayed when a proposal was undone, when the proposal is done again", () => {
+  const log = logOf([segment("a", "one", { video: "v" })]);
+  const ops: DecisionOp[] = [{ op: "remove", id: "a" }, put(segment("b", "new", { video: "v" }))];
+  log.change(ops, { proposal: 1, carried: { a: "b" } });
+  log.change([put(segment("s", "mine", { video: null }))]);
+  const used = new Set(["a", "b", "s"]);
+  log.step("undo", used);
+  log.step("undo", used);
+  expect(byId(log.now()).map(({ id }) => id)).toEqual(["a", "s"]);
+  log.step("redo", new Set());
+  expect(byId(log.now()).map(({ id }) => id)).toEqual(["b", "s"]);
+});
