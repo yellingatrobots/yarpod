@@ -71,6 +71,7 @@ describe("state", () => {
         ],
       },
       decisions: [show(0, 100)],
+      undo: {},
       timeline: {
         frames: 100,
         shots: [{ out: { start: 0, end: 100 }, source: { kind: "black" }, decision: null }],
@@ -122,7 +123,10 @@ describe("state", () => {
       expect(stale.body.error).toContain(`revision ${revision}`);
     }
     expect((await getJson(`${harness.url}/api/state`)).body).toEqual(before);
-    expect(await logLines(harness)).toHaveLength(1);
+    expect((await logLines(harness)).map((line) => line.type)).toEqual([
+      "episode-started",
+      "change",
+    ]);
   });
 
   it("refuses an invalid set with 422 and the parser's message, and changes nothing", async () => {
@@ -177,7 +181,7 @@ describe("state", () => {
     expect(await logLines(harness)).toEqual([]);
   });
 
-  it("adds exactly one log line per accepted change, with its time, revision and ops", async () => {
+  it("adds one event per accepted change, after one that says what the first was made to", async () => {
     const harness = await server();
     const url = `${harness.url}/api/decisions`;
     const first = [{ op: "put", decision: cut("a", 10, 20) }];
@@ -192,6 +196,13 @@ describe("state", () => {
 
     const lines = await logLines(harness);
     expect(lines).toEqual([
+      {
+        time: "2026-12-16T00:00:01.000Z",
+        type: "episode-started",
+        from: "defaults",
+        revision: 0,
+        decisions: [show(0, 100)],
+      },
       { time: "2026-12-16T00:00:01.000Z", type: "change", revision: 1, ops: first },
       { time: "2026-12-16T00:00:02.000Z", type: "change", revision: 2, ops: second },
     ]);
@@ -218,7 +229,7 @@ describe("state", () => {
     });
     expect(next.status).toBe(200);
     expect(next.body.revision).toBe(3);
-    expect((await logLines(second)).map((line) => line.revision)).toEqual([1, 2, 3]);
+    expect((await logLines(second)).map((line) => line.revision)).toEqual([0, 1, 2, 3]);
     expect((await readdir(second.stateDir)).sort()).toEqual(["decisions.json", "events.jsonl"]);
   });
 
@@ -236,7 +247,7 @@ describe("state", () => {
     const state = (await getJson(`${harness.url}/api/state`)).body as any;
     expect(state.revision).toBe(1);
     expect(state.decisions).toHaveLength(2);
-    expect(await logLines(harness)).toHaveLength(1);
+    expect((await logLines(harness)).map((line) => line.revision)).toEqual([0, 1]);
   });
 
   it("answers 500 and changes nothing when the change cannot be saved", async () => {
@@ -245,6 +256,11 @@ describe("state", () => {
         store: {
           dir: "/nowhere",
           saved: null,
+          size: { events: 0, bytes: 0, types: [] },
+          close: () => undefined,
+          safely: async (value) => value,
+          events: () => [],
+          adopt: () => Promise.reject(new Error("nothing was saved")),
           commit: () => Promise.reject(new Error("disk full")),
           record: () => Promise.resolve(),
         },

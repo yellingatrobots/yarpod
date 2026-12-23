@@ -35,6 +35,7 @@ const max = episode.assets.transitionMusic.frames - MUSIC_HEAD_START;
 function screen(...decisions: Decision[]) {
   return {
     revision: 1,
+    undo: {},
     episode: {
       number: episode.number,
       frames: episode.frames,
@@ -248,7 +249,7 @@ it.each(["refusal", "recording", "selection", "revision"])(
 
 it("replaySting replaces a looping transition with a loop through the full sting", async () => {
   const { preview, hearing, world, reach, settle } = await stage({
-    "yarpod.transition.before": "1",
+    transitionRoll: { before: 1, after: 2 },
   });
   const bumper = segment(second.id, second.at, {
     video,

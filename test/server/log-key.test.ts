@@ -35,7 +35,13 @@ describe("the event log and the Comfy key", () => {
     "no line holds the key, wherever it was put",
     async (secret, holders) => {
       const dir = await tempDir("log-key");
-      const store = await openStore({ dir, now, secret: async () => secret });
+      const store = await openStore({
+        dir,
+        now,
+        secret: async () => secret,
+        defaults: [],
+        log: () => undefined,
+      });
       const held = holders.map((hold) => hold(secret));
       const text = (index: number): string => held[index]!;
 
@@ -43,36 +49,53 @@ describe("the event log and the Comfy key", () => {
       await store.commit({ revision: 1, decisions: [decision], ops: [{ op: "put", decision }] });
       await store.record({ type: "enhanced", target: "still", before: text(3), error: text(4) });
       await store.record({
-        type: "stills",
+        type: "stills-requested",
         job: "stills-1",
         for: { slot: text(5) },
         prompt: text(6),
         sent: text(7),
-        candidates: [{ file: text(8), reply: text(9) }, { refused: text(10) }],
+        count: 1,
+        dir: text(8),
+        name: text(9),
       });
+      await store.record({ type: "still-refused", job: "stills-1", index: 0, words: text(10) });
       await store.record({
-        type: "bakeoff",
+        type: "bakeoff-requested",
         job: "bakeoff-1",
+        slot: "seg-1",
         still: text(11),
         prompt: text(0),
         seconds: 8,
         models: [text(1)],
-        results: [{ model: text(1), failed: text(2), seconds: 1 }],
       });
 
       const written = await readFile(join(dir, "events.jsonl"), "utf8");
       expect(written).not.toContain(secret);
       const lines = written.trimEnd().split("\n");
-      expect(lines).toHaveLength(4);
+      // The start of the episode, the change and the four recorded.
+      expect(lines).toHaveLength(6);
+      // What is projected now is what a restart projects.
+      expect(store.events().map(({ fields }) => fields)).toEqual(
+        lines.map((line) => JSON.parse(line)),
+      );
       for (const line of lines) {
         for (const string of stringsOf(JSON.parse(line))) expect(string).not.toContain(secret);
       }
+      // The projection on disk says what the log says, so it does not hold the key either.
+      const projected = await readFile(join(dir, "decisions.json"), "utf8");
+      for (const string of stringsOf(JSON.parse(projected))) expect(string).not.toContain(secret);
     },
   );
 
   it("writes a line as it is when this machine has no key", async () => {
     const dir = await tempDir("log-no-key");
-    const store = await openStore({ dir, now, secret: async () => null });
+    const store = await openStore({
+      dir,
+      now,
+      secret: async () => null,
+      defaults: [],
+      log: () => undefined,
+    });
     await store.record({
       type: "enhanced",
       target: "still",

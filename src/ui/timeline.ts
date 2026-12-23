@@ -1,3 +1,4 @@
+import type { Undo } from "../core/editor.ts";
 import { CHUNK_FRAMES, COVER_LEG_FRAMES_DEFAULT } from "../core/rules.ts";
 import { contains, intersect, lengthOf, type Frame, type Range } from "../core/time.ts";
 import type {
@@ -25,6 +26,8 @@ export interface State {
   };
   decisions: Decision[];
   timeline: Timeline;
+  /** What Undo puts in each prompt. */
+  undo: Undo;
 }
 export type Op = { op: "put"; decision: Decision } | { op: "remove"; id: string };
 export type Track = ChunkRequest["kind"];

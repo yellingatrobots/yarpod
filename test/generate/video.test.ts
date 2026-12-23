@@ -20,7 +20,14 @@ import type { ComfyClient, ComfyJobState } from "../../src/generate/comfy.ts";
 import { Jobs } from "../../src/generate/jobs.ts";
 import type { Job, JobEnd } from "../../src/generate/jobs.ts";
 import { CeilingError, Ledger } from "../../src/generate/ledger.ts";
-import { DeadlineError, generateVideo, isModelRefusal } from "../../src/generate/video.ts";
+import {
+  collectVideo,
+  DeadlineError,
+  generateVideo,
+  isModelRefusal,
+  UnrecordedJobError,
+  VideoOverError,
+} from "../../src/generate/video.ts";
 import type { VideoDeps, VideoRequest } from "../../src/generate/video.ts";
 
 const catalogue = loadCatalogue();
@@ -40,12 +47,17 @@ interface Script {
   readonly uploadError?: Error;
   readonly statusError?: Error;
   readonly cancelError?: Error;
+  /** What a status check answers once a cancel was taken; that it stopped when left out. */
+  readonly afterCancel?: ComfyJobState;
   /** Called on every status check, before it answers. */
   readonly onStatus?: () => void;
 }
 
 function standIn(script: Script = {}) {
   const calls: string[] = [];
+  let afterCancel: ComfyJobState | null = null;
+  /** What was read of a job, in order: a wait asks the same many times. */
+  const asked: string[] = [];
   const graphs = new Map<string, Graph>();
   const classOf = (jobId: string): string => graphs.get(jobId)?.["2"]?.class_type ?? "";
   const client: ComfyClient = {
@@ -62,15 +74,18 @@ function standIn(script: Script = {}) {
       return jobId;
     },
     async status(jobId) {
+      asked.push(`status ${jobId}`);
       script.onStatus?.();
       if (script.statusError) throw script.statusError;
+      if (afterCancel !== null) return { state: afterCancel, message: "cancelled" };
       const state = script.ends?.[classOf(jobId)] ?? script.ends?.["*"] ?? "running";
       return { state, message: state };
     },
     async errorOf() {
       return script.errorText ?? null;
     },
-    async outputsOf() {
+    async outputsOf(jobId, saveNode) {
+      asked.push(`outputs ${jobId} ${saveNode}`);
       return [{ filename: "video/out_00001_.mp4", subfolder: "video", type: "output" }];
     },
     async download(_file, target) {
@@ -80,9 +95,10 @@ function standIn(script: Script = {}) {
     async cancel(jobId) {
       calls.push(`cancel ${jobId}`);
       if (script.cancelError) throw script.cancelError;
+      afterCancel = script.afterCancel ?? "failed";
     },
   };
-  return { client, calls, graphs };
+  return { client, calls, graphs, asked };
 }
 
 function depsFor(client: ComfyClient, ceilingCredits = 6330): VideoDeps & { ledger: Ledger } {
@@ -211,6 +227,94 @@ describe("generateVideo", () => {
   });
 });
 
+describe("a video that is written down as it goes", () => {
+  it("waits for the job only when it is written down that Comfy took it", async () => {
+    const order: string[] = [];
+    const { client } = standIn({
+      ends: { "*": "succeeded" },
+      onStatus: () => order.push("status"),
+    });
+    const deps = depsFor(client);
+    const outcome = await generateVideo(await requestFor("seedance-2-5"), deps, {
+      async submitted(comfyJob, credits) {
+        await new Promise((done) => setTimeout(done, 5));
+        order.push(`written ${comfyJob} ${credits === deps.ledger.totalCredits}`);
+      },
+    });
+    expect(outcome.kind).toBe("accepted");
+    expect(order).toEqual(["written job-1 true", "status"]);
+  });
+
+  it("is not sent when it cannot be written that it is about to be, and its credits are given back", async () => {
+    const { client, calls } = standIn({ ends: { "*": "succeeded" } });
+    const deps = depsFor(client);
+    const made = generateVideo(await requestFor("seedance-2-5"), deps, {
+      submitting: () => Promise.reject(new Error("the disk is full")),
+    });
+    await expect(made).rejects.toThrow("the disk is full");
+    expect(calls.filter((call) => call.startsWith("submit"))).toEqual([]);
+    expect(deps.ledger.totalCredits).toBe(0);
+  });
+
+  it("is told to stop when it cannot be written that Comfy took it, and named when it may go on", async () => {
+    const full = { submitted: () => Promise.reject(new Error("the disk is full")) };
+    const stopped = standIn();
+    const over = generateVideo(await requestFor("seedance-2-5"), depsFor(stopped.client), full);
+    await expect(over).rejects.toThrow(VideoOverError);
+    await expect(over).rejects.toThrow(
+      /could not be written down: the disk is full; it was cancelled/,
+    );
+    expect(stopped.calls.at(-1)).toBe("cancel job-1");
+
+    const { client } = standIn({ cancelError: new Error("HTTP 504") });
+    const deps = depsFor(client);
+    const error: unknown = await generateVideo(await requestFor("seedance-2-5"), deps, full).catch(
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(UnrecordedJobError);
+    expect(error).toMatchObject({ comfyJob: "job-1", credits: deps.ledger.totalCredits });
+  });
+
+  it("is fetched by its job alone, with nothing reserved, uploaded or submitted", async () => {
+    const { client, calls, asked } = standIn({ ends: { "*": "succeeded" } });
+    const deps = depsFor(client);
+    const { outDir } = await requestFor("seedance-2-5");
+    const job = { modelId: "seedance-2-5", seconds: 8, credits: 560.8, outDir } as const;
+    const outcome = await collectVideo({ ...job, comfyJob: "job-of-before", name: "hand" }, deps);
+    const file = join(outDir, "hand.mp4");
+    expect(outcome).toEqual({
+      kind: "accepted",
+      modelId: "seedance-2-5",
+      file,
+      credits: 560.8,
+    });
+    expect(calls).toEqual([`download ${file}`]);
+    const { saveNode } = catalogue.models.find(({ id }) => id === "seedance-2-5")!;
+    expect(asked).toEqual(["status job-of-before", `outputs job-of-before ${saveNode}`]);
+    expect(deps.ledger.totalCredits).toBe(0);
+  });
+
+  it("ends as a refusal, or at a deadline from now, as one of this run does", async () => {
+    const { outDir } = await requestFor("seedance-2-5");
+    const job = {
+      modelId: "seedance-2-5",
+      seconds: 8,
+      credits: 1,
+      comfyJob: "job-of-before",
+      outDir,
+      name: "hand",
+    } as const;
+    const refusing = standIn({ ends: { "*": "failed" }, errorText: SEEDANCE_REFUSAL });
+    expect(await collectVideo(job, depsFor(refusing.client))).toMatchObject({
+      kind: "refused",
+      words: SEEDANCE_REFUSAL,
+    });
+    const running = standIn();
+    await expect(collectVideo(job, depsFor(running.client))).rejects.toThrow(DeadlineError);
+    expect(running.calls).toEqual(["cancel job-of-before"]);
+  });
+});
+
 describe("a submission that got no clear refusal", () => {
   // The real client against a stand-in network: the upload is taken, and the
   // submission is answered as `answer` says.
@@ -277,11 +381,35 @@ describe("a submission that got no clear refusal", () => {
 });
 
 describe("a job that is given up on", () => {
-  it("is cancelled when its status cannot be read, and the error says so", async () => {
+  it.each<[string, Script, boolean]>([
+    ["over when Comfy says that it stopped", {}, true],
+    ["not over when the cancel failed", { cancelError: new Error("HTTP 504") }, false],
+    ["not over when it runs on after the cancel", { afterCancel: "running" }, false],
+    ["not over when Comfy says nothing", { statusError: new Error("HTTP 503") }, false],
+  ])("is %s", async (_what, script, over) => {
+    const { client } = standIn(script);
+    const made = generateVideo(await requestFor("minimax-h3-open"), depsFor(client));
+    const error: unknown = await made.catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(Error);
+    expect(error instanceof VideoOverError).toBe(over);
+  });
+
+  it("gives its video when it had ended just before it was told to stop", async () => {
+    const { client, calls } = standIn({ afterCancel: "succeeded" });
+    const request = await requestFor("minimax-h3-open");
+    const outcome = await generateVideo(request, depsFor(client));
+    expect(outcome).toMatchObject({ kind: "accepted", file: join(request.outDir, "hand.mp4") });
+    expect(calls.slice(-2)).toEqual([
+      "cancel job-1",
+      `download ${join(request.outDir, "hand.mp4")}`,
+    ]);
+  });
+
+  it("is told to stop when its status cannot be read, and the error says what is known", async () => {
     const { client, calls } = standIn({ statusError: new Error("HTTP 503") });
     const deps = depsFor(client);
     await expect(generateVideo(await requestFor("minimax-h3-open"), deps)).rejects.toThrow(
-      /lost contact with MiniMax.* after 5 status checks; it was cancelled\..*HTTP 503/,
+      /lost contact with MiniMax.* after 5 status checks,.*HTTP 503; it was told to stop, and Comfy does not say that job job-1 did/,
     );
     expect(calls).toContain("cancel job-1");
     expect(deps.ledger.totalCredits).toBeGreaterThan(0);
@@ -306,7 +434,8 @@ describe("a job that is given up on", () => {
       await requestFor("minimax-h3-open"),
       depsFor(client),
     ).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(DeadlineError);
+    // It may still end with a video: it is not over, as one that was cancelled is.
+    expect(error).not.toBeInstanceOf(VideoOverError);
     expect(error instanceof Error && error.message).toMatch(
       /CANCELLING FAILED, cancel job job-1 by hand: HTTP 504/,
     );
@@ -328,7 +457,8 @@ describe("a job that is given up on", () => {
     await expect(generateVideo(await requestFor("minimax-h3-open"), deps)).rejects.toThrow(
       DeadlineError,
     );
-    expect(statusChecks).toBe(0);
+    // One, after the cancel: whether it stopped.
+    expect(statusChecks).toBe(1);
     expect(calls).toContain("cancel job-1");
   });
 

@@ -1,22 +1,20 @@
 /**
- * The episode's lineage: one line in the event log for each thing that was
- * generated or filed, written when the work ends, well or badly. A line holds
- * what the work was given and what came of it, as the browser was told it,
- * and nothing else.
+ * The events the server writes besides the changes to the decisions. An event
+ * holds what the work was given or what came of it, and nothing else. Work
+ * that takes time is written as it goes: `src/core/work.ts` says how.
  */
 
+import type { PromptName } from "../core/editor.ts";
+import type { BakeoffResult, CreditEntry, StillsTarget, VideoOutcome } from "../core/generation.ts";
+import type { Setup } from "../core/setups.ts";
 import type { Range } from "../core/time.ts";
-import type { BakeoffResult, StillCandidate } from "./api.ts";
+import type { Decision } from "../core/types.ts";
+import type { WorkKind } from "../core/work.ts";
 import type { ArtKind } from "./art.ts";
+import type { PlaceEvent } from "./place.ts";
 
 /** What stands in a line where the work's result would, when the work failed. */
 type Failed = { readonly error: string };
-
-/** How a video job ended: filed and placed, refused in the model's words, or failed. */
-export type VideoOutcome =
-  | { readonly file: string; readonly credits: number | null }
-  | { readonly refused: string }
-  | { readonly failed: string };
 
 /**
  * A line of the event log, before its time is put on it: every line the
@@ -25,12 +23,44 @@ export type VideoOutcome =
  * `docs/design/api.md` says what each field means.
  */
 export type LogLine =
-  | ({ readonly type: "proposer"; readonly note: string } & (
-      | { readonly runner: string; readonly proposal: number }
-      | ({ readonly runner: string | null } & Failed)
-    ))
+  | PlaceEvent
+  | {
+      readonly type: "starting-point-requested";
+      readonly job: string;
+      readonly note: string;
+      readonly runner?: string;
+      readonly applyOver: number | null;
+    }
+  | {
+      readonly type: "proposal-made";
+      readonly job: string;
+      readonly n: number;
+      readonly note: string;
+      readonly runner: string;
+      readonly createdAt: string;
+      readonly decisions: readonly Decision[];
+    }
   | { readonly type: "proposal-applied"; readonly proposal: number; readonly revision: number }
+  | {
+      readonly type: "learn-requested";
+      readonly job: string;
+      readonly runner?: string;
+      readonly replay: boolean;
+    }
+  | {
+      readonly type: "lesson-drafted";
+      readonly lesson: number;
+      readonly instructions: string;
+      /** The hash of the instructions it was drafted from. */
+      readonly base: string;
+      readonly createdAt: string;
+    }
   | { readonly type: "lesson-accepted"; readonly lesson: number }
+  | { readonly type: "lesson-dismissed"; readonly job: string }
+  | ({ readonly type: "setup-made"; readonly segment: string; readonly key: string } & Setup)
+  | { readonly type: "credits-imported"; readonly entries: readonly CreditEntry[] }
+  | { readonly type: "credits-reserved"; readonly id: string; readonly credits: number }
+  | { readonly type: "credits-released"; readonly id: string; readonly reason: string }
   | {
       readonly type: "decisions-trimmed";
       readonly revision: number;
@@ -38,53 +68,143 @@ export type LogLine =
       readonly trimmed: readonly { id: string; kind: string; from: Range; to: Range | null }[];
       readonly dropped: readonly { id: string; kind: string; from: Range }[];
     }
-  | ({
-      readonly type: "stills";
+  | {
+      readonly type: "stills-requested";
       readonly job: string;
-      readonly for: { readonly slot: string } | { readonly art: ArtKind };
+      readonly for: StillsTarget;
       readonly prompt: string;
       readonly sent: string;
-    } & ({ readonly candidates: readonly StillCandidate[] } | Failed))
+      readonly count: number;
+      readonly dir: string;
+      readonly name: string;
+    }
+  | { readonly type: "stills-started"; readonly job: string }
   | {
-      readonly type: "video";
+      readonly type: "still-made";
+      readonly job: string;
+      readonly index: number;
+      readonly file: string;
+      readonly reply: string;
+      /** The Codex session; absent for a picture that was found after a restart. */
+      readonly thread?: string;
+    }
+  | {
+      readonly type: "still-refused";
+      readonly job: string;
+      readonly index: number;
+      readonly words: string;
+    }
+  | {
+      readonly type: "still-failed";
+      readonly job: string;
+      readonly index: number;
+      readonly error: string;
+    }
+  | { readonly type: "stills-ended"; readonly job: string; readonly error?: string }
+  | { readonly type: "stills-interrupted"; readonly job: string }
+  | {
+      readonly type: "video-requested";
       readonly job: string;
       readonly slot: string;
       readonly model: string;
       readonly seconds: 8 | 12;
       readonly still: string;
       readonly prompt: string;
-      readonly outcome: VideoOutcome;
+      readonly name: string;
     }
-  | ({
-      readonly type: "bakeoff";
+  | { readonly type: "video-submitting"; readonly job: string }
+  | {
+      readonly type: "video-submitted";
       readonly job: string;
+      readonly comfyJob: string;
+      readonly credits: number;
+    }
+  | { readonly type: "video-made"; readonly job: string; readonly file: string }
+  | { readonly type: "video-filed"; readonly job: string; readonly file: string }
+  | { readonly type: "video-stalled"; readonly job: string; readonly error: string }
+  | { readonly type: "video-ended"; readonly job: string; readonly outcome: VideoOutcome }
+  | {
+      readonly type: "bakeoff-requested";
+      readonly job: string;
+      readonly slot: string;
       readonly still: string;
       readonly prompt: string;
       readonly seconds: 8 | 12;
       readonly models: readonly string[];
-    } & ({ readonly results: readonly BakeoffResult[] } | Failed))
-  | ({ readonly type: "enhanced"; readonly target: "still" | "video"; readonly before: string } & (
-      { readonly after: string } | Failed
-    ))
+    }
+  | { readonly type: "bakeoff-submitting"; readonly job: string; readonly model: string }
+  | {
+      readonly type: "bakeoff-submitted";
+      readonly job: string;
+      readonly model: string;
+      readonly comfyJob: string;
+      readonly credits: number;
+    }
+  | {
+      readonly type: "bakeoff-made";
+      readonly job: string;
+      readonly model: string;
+      readonly file: string;
+    }
+  | {
+      readonly type: "bakeoff-stalled";
+      readonly job: string;
+      readonly model: string;
+      readonly error: string;
+    }
+  | { readonly type: "bakeoff-result"; readonly job: string; readonly result: BakeoffResult }
+  | { readonly type: "bakeoff-ended"; readonly job: string; readonly error?: string }
+  | ({
+      readonly type: "enhanced";
+      readonly target: "still" | "video";
+      /** The prompt's box, when the server put the answer in it. */
+      readonly decision?: string;
+      readonly prompt?: PromptName;
+      readonly before: string;
+    } & ({ readonly after: string } | Failed))
   | ({ readonly type: "art-filed"; readonly kind: ArtKind; readonly still: string } & (
       { readonly file: string } | Failed
     ))
   | ({ readonly type: "still-filed"; readonly slot: string; readonly still: string } & (
       { readonly file: string } | Failed
     ))
-  | ({ readonly type: "voice-over"; readonly slot: string } & ({ readonly file: string } | Failed))
-  | ({
-      readonly type: "voice-over-finalized";
+  | {
+      readonly type: "voice-over-requested";
+      readonly job: string;
+      readonly slot: string;
+      readonly raw: string;
+    }
+  | { readonly type: "voice-over-stopped"; readonly job: string }
+  | {
+      readonly type: "finalize-made";
+      readonly job: string;
+      readonly file: string;
+      readonly bleeps: number;
+    }
+  | {
+      readonly type: "finalize-requested";
+      readonly job: string;
       readonly slot: string;
       readonly recorded: string;
-    } & ({ readonly file: string; readonly bleeps: number } | Failed))
+    }
   | {
-      readonly type: "rendered";
+      readonly type: "render-requested";
+      readonly job: string;
       readonly revision: number;
-      readonly mov: string;
-      readonly mastered?: string;
-      readonly error?: string;
+      readonly master: boolean;
+    }
+  | { readonly type: "render-made"; readonly job: string; readonly mov: string }
+  | ({ readonly type: `${PlainKind}-ended`; readonly job: string } & (
+      { readonly result: unknown } | Failed
+    ))
+  | {
+      readonly type: `${PlainKind}-interrupted`;
+      readonly job: string;
+      readonly reason: string;
     };
+
+/** The kinds of work that are asked for, run and end, with nothing else to tell them apart. */
+export type PlainKind = Exclude<WorkKind, "stills" | "video" | "bakeoff">;
 
 /** How work ended: with its result, or with the message of the error it threw. */
 export type Ended<Result> = { readonly result: Result } | { readonly error: string };

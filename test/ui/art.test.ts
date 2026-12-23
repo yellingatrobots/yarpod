@@ -33,15 +33,19 @@ const setOf = (list: StillsSet["candidates"], state: StillsSet["state"] = "done"
   time: "2026-12-16T12:00:00.000Z",
   candidates: list,
 });
-const artCandidates = (...[list, picks, busy]: [Candidate[], Map<string, string>, boolean]) =>
-  artTiles(setOf(list), picks, busy).join("");
+const artCandidates = (list: Candidate[], filed: Map<string, string>, busy: boolean) =>
+  artTiles(
+    setOf(
+      list.map((each) => {
+        const at = "file" in each ? filed.get(each.file) : undefined;
+        return at === undefined ? each : { ...each, filed: at };
+      }),
+    ),
+    busy,
+  ).join("");
 
 it("has one tile for each alternate, an agent at work in the place of a picture not made yet", () => {
-  const tiles = artTiles(
-    setOf([candidates[0]!, null, candidates[2]!, null], "running"),
-    new Map(),
-    false,
-  );
+  const tiles = artTiles(setOf([candidates[0]!, null, candidates[2]!, null], "running"), false);
   expect(tiles).toHaveLength(4);
   expect(tiles[0]).toContain('data-candidate="0"');
   expect(tiles[1]).toBe('<span class="agent running"><b>Agent 2</b>working…</span>');
@@ -133,6 +137,7 @@ it("is not listed among the decisions, and a proposal is not shown as removing i
   const art: Decision = { ...emptyArt(), coverPrompt: "Two plush hosts." };
   const state: State = {
     revision: 3,
+    undo: {},
     episode: { number: 29, frames: 900, parts: [] },
     decisions: [art, segment, show],
     timeline: {

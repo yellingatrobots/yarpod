@@ -36,6 +36,7 @@ function hosts(start: number, end: number, local: number, part = "b"): Shot {
 function state(...shots: Shot[]): State {
   return {
     revision: 0,
+    undo: {},
     decisions: [],
     episode,
     timeline: { frames: shots.at(-1)!.out.end, shots, sounds: [], markers: [] },

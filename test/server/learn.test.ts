@@ -5,12 +5,12 @@
 // is 404.
 // Method: real HTTP with stand-ins for assist's Learn functions that record
 // what they are given, over a real state folder and a real instructions file.
-import { chmod, readFile, readdir, writeFile } from "node:fs/promises";
+import { chmod, readFile, readdir, writeFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EpisodeState, Score } from "../../src/assist/index.ts";
 import type { LearnDeps } from "../../src/server/learn.ts";
-import { appliedProposalNumber, scoreText, stateWithApplied } from "../../src/server/learn.ts";
+import { scoreText, stateWithApplied } from "../../src/server/learn.ts";
 import {
   PROPOSED,
   cut,
@@ -69,7 +69,8 @@ async function rig(
   const seen: Rig["seen"] = { states: [], drafts: [], replays: [] };
   const learn: LearnDeps = {
     instructionsPath,
-    readState: async () => STATE,
+    // As the log says once the proposal was applied.
+    readState: async () => ({ ...STATE, applied: 1 }),
     correctionsOf: (state) => {
       seen.states.push(state);
       return [{ kind: "removed", decision: "cut", id: "proposed-cut", text: "removed a cut" }];
@@ -225,6 +226,38 @@ describe("Learn", () => {
     expect(await readFile(instructionsPath, "utf8")).toBe(STANDING);
   });
 
+  it("keeps a lesson waiting until it is accepted or dismissed", async () => {
+    const { harness } = await rig();
+    const waiting = async () => ((await getJson(`${harness.url}/api/learn`)).body as any).job;
+    expect(await waiting()).toBeNull();
+    const first = await learnOnce(harness, {});
+    expect(await waiting()).toMatchObject({ job: first.job, state: "done", result: first.result });
+    const dismiss = (job: string) => postJson(`${harness.url}/api/learn/dismiss`, { job });
+    expect((await dismiss(first.job)).body).toEqual({ job: null });
+    expect(await waiting()).toBeNull();
+    const second = await learnOnce(harness, {});
+    expect((await waiting()).job).toBe(second.job);
+    // A page that still shows the first one closes that one, not this.
+    expect((await dismiss(first.job)).body).toMatchObject({ job: { job: second.job } });
+    expect((await waiting()).job).toBe(second.job);
+    expect((await postJson(`${harness.url}/api/learn/dismiss`, {})).status).toBe(400);
+    // Nor can that page accept it: this one was made from the same instructions.
+    const older = { lesson: first.result.lesson };
+    expect((await postJson(`${harness.url}/api/learn/accept`, older)).status).toBe(409);
+    // The draft is in the log: its file is for the owner to read.
+    await rm(lessonsDir(harness), { recursive: true });
+    const { lesson } = second.result;
+    expect((await postJson(`${harness.url}/api/learn/accept`, { lesson })).status).toBe(200);
+    expect(await waiting()).toBeNull();
+  });
+
+  it("gives a draft a number that no draft ever had, though the files of older ones are gone", async () => {
+    const { harness } = await rig();
+    expect((await learnOnce(harness, {})).result.lesson).toBe("1");
+    await rm(lessonsDir(harness), { recursive: true });
+    expect((await learnOnce(harness, {})).result.lesson).toBe("2");
+  });
+
   it("answers 404 for a draft that does not exist, and writes nothing", async () => {
     const { harness, instructionsPath } = await rig();
     expect((await learnOnce(harness, {})).result.lesson).toBe("1");
@@ -246,6 +279,9 @@ describe("Learn", () => {
     const second = await postJson(`${harness.url}/api/learn`, {});
     expect(first.status).toBe(200);
     expect(second.status).toBe(409);
+    // A lesson accepted now would change what the one that runs drafts from.
+    const accepted = await postJson(`${harness.url}/api/learn/accept`, { lesson: "1" });
+    expect(accepted.status).toBe(409);
     release();
     expect((await jobEnd(harness, first.body.job)).state).toBe("done");
     expect((await postJson(`${harness.url}/api/learn`, {})).status).toBe(200);
@@ -253,23 +289,6 @@ describe("Learn", () => {
 });
 
 describe("Learn's reading of the state", () => {
-  it("takes the last applied proposal's number from the event log", async () => {
-    const dir = await tempDir("events");
-    const path = join(dir, "events.jsonl");
-    expect(await appliedProposalNumber(path)).toBeNull();
-    await writeFile(path, '{"type":"change","revision":1,"ops":[]}\n');
-    expect(await appliedProposalNumber(path)).toBeNull();
-    await writeFile(
-      path,
-      '{"type":"proposal-applied","proposal":3,"revision":1}\n' +
-        '{"type":"change","revision":2,"ops":[]}\n' +
-        '{"type":"proposal-applied","proposal":2,"revision":3}\n\n',
-    );
-    expect(await appliedProposalNumber(path)).toBe(2);
-    await writeFile(path, '{"type":"proposal-applied"}\n');
-    await expect(appliedProposalNumber(path)).rejects.toThrow("without its number");
-  });
-
   it("stops when the applied proposal is not kept", () => {
     expect(() => stateWithApplied(STATE, 9)).toThrow("no such proposal is kept");
   });

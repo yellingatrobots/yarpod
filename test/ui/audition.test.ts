@@ -28,6 +28,7 @@ function hosts(start: number, end: number, source: number): Shot {
 }
 const restored: State = {
   revision: 1,
+  undo: {},
   decisions: [],
   episode: {
     number: 29,

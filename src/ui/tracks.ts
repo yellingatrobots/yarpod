@@ -3,6 +3,7 @@ import { FRAME_RATE, timecode, type Range } from "../core/time.ts";
 import type { CutDecision, HostId, Layout, Peaks, Sound, SoundSource } from "../core/types.ts";
 import { get } from "./api.ts";
 import { bleepMarker, type Tone } from "./bleeps.ts";
+import type { Places } from "./place.ts";
 import type { State } from "./timeline.ts";
 import { el, errorText, hostName, icon, layoutName, nameOf, resumeAt } from "./view.ts";
 import { visible, waves, type HostBlock } from "./waves.ts";
@@ -237,8 +238,11 @@ export function filePeaks(
   return { read, retain };
 }
 
-function trackMenu(draw: () => void, notify: (message: string) => void) {
-  const hidden = new Set<TrackId>();
+/** Which tracks are not shown, as the owner prefers it in this episode. */
+export type TrackPreference = Pick<Places, "preferences" | "prefer">;
+
+function trackMenu(draw: () => void, places: TrackPreference) {
+  const hidden = new Set<TrackId>(places.preferences.hiddenTracks);
   for (const group of groups) {
     const menu = el(group.menu);
     for (const key of group.keys) {
@@ -248,34 +252,28 @@ function trackMenu(draw: () => void, notify: (message: string) => void) {
       input.name = `track-${key}`;
       label.append(input, names[key]);
       menu.append(label);
-      const setting = `yarpod.track.${key}`;
-      try {
-        if (localStorage.getItem(setting) === "hidden") hidden.add(key);
-      } catch (error) {
-        notify(`Cannot read track settings: ${errorText(error)}`);
-      }
       input.checked = !hidden.has(key);
       input.onchange = () => {
         if (input.checked) hidden.delete(key);
         else hidden.add(key);
         draw();
-        try {
-          localStorage.setItem(setting, input.checked ? "shown" : "hidden");
-        } catch (error) {
-          notify(`Cannot remember track settings: ${errorText(error)}`);
-        }
+        places.prefer("hiddenTracks", [...hidden]);
       };
     }
   }
   return hidden;
 }
 
-export function drawTracks(peaks: Peaks, notify: (message: string) => void) {
+export function drawTracks(
+  peaks: Peaks,
+  notify: (message: string) => void,
+  places: TrackPreference,
+) {
   const files = filePeaks(notify);
   const hosts = waves(peaks, notify);
   const root = el("#tracks");
   const labels = el("#track-labels");
-  const hidden = trackMenu(draw, notify);
+  const hidden = trackMenu(draw, places);
   let blocks: ReturnType<typeof tracks>;
   let view: Viewport;
   let state: State;

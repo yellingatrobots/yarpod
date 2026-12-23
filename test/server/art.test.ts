@@ -75,8 +75,9 @@ describe("the cover and the thumbnail", () => {
     expect(harness.calls.stillSets[1]).toMatchObject({
       kind: "thumbnail",
       name: "video_thumbnail",
+      // As many as there are when nothing was said.
+      count: 3,
     });
-    expect(harness.calls.stillSets[1]).not.toHaveProperty("count");
 
     expect((await postJson(`${harness.url}/api/art/poster/stills`, { prompt: "x" })).status).toBe(
       404,

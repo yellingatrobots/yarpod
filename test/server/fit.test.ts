@@ -69,8 +69,18 @@ describe("decisions that no longer fit the recording", () => {
     });
 
     const events = await eventsOf(dir);
-    expect(events.map((event) => event.type)).toEqual(["change", "decisions-trimmed"]);
+    expect(events.map((event) => event.type)).toEqual([
+      "episode-started",
+      "change",
+      "decisions-trimmed",
+    ]);
+    // The decisions as they were found, before the trim.
     expect(events[0]).toMatchObject({
+      from: "decisions.json",
+      revision: 3,
+      decisions: [{ range: { end: END + 3 } }, {}, {}, { id: "gone" }],
+    });
+    expect(events[1]).toMatchObject({
       revision: 4,
       ops: [
         { op: "put", decision: show(0, END) },
@@ -78,7 +88,7 @@ describe("decisions that no longer fit the recording", () => {
         { op: "remove", id: "gone" },
       ],
     });
-    expect(events[1]).toMatchObject({
+    expect(events[2]).toMatchObject({
       revision: 4,
       frames: END,
       trimmed: [
@@ -106,7 +116,7 @@ describe("decisions that no longer fit the recording", () => {
     const after = (await getJson(`${again.url}/api/state`)) as { body: any };
     expect(after.body.revision).toBe(4);
     expect(again.calls.log).toEqual([]);
-    expect(await eventsOf(dir)).toHaveLength(2);
+    expect(await eventsOf(dir)).toHaveLength(3);
   });
 
   it("still stops on decisions that trimming does not make valid, and leaves them alone", async () => {
@@ -140,7 +150,10 @@ describe("decisions that no longer fit the recording", () => {
       cut("tail", END - 4, END + 1),
       segment("s", 40, "A"),
     ]);
-    const store = await fitSaved({ ...options, store: await openStore({ dir, now, secret }) });
+    const store = await fitSaved({
+      ...options,
+      store: await openStore({ dir, now, secret, defaults: [], log: () => undefined }),
+    });
     expect(store.saved).toEqual({
       revision: 4,
       decisions: [show(5, END), cut("tail", END - 4, END), segment("s", 40, "A")],
@@ -148,7 +161,13 @@ describe("decisions that no longer fit the recording", () => {
 
     // A segment is a point, not a range: one past the end is not trimmed.
     const pointDir = await saved([show(5, END + 3), segment("s", END + 1, "A")]);
-    const unchanged = await openStore({ dir: pointDir, now, secret });
+    const unchanged = await openStore({
+      dir: pointDir,
+      now,
+      secret,
+      defaults: [],
+      log: () => undefined,
+    });
     expect(await fitSaved({ ...options, store: unchanged })).toBe(unchanged);
   });
 
@@ -167,7 +186,13 @@ describe("decisions that no longer fit the recording", () => {
     // Ten frames, and each host's audio as far from the cut as ten frames allow.
     const audio = { josh: { in: -10, out: -10 }, ian: { in: 10, out: 12 } };
     const dir = await saved([show(0, END + 1), withAudio(END - 9, END + 1, audio)]);
-    const opened = await openStore({ dir, now: () => new Date(0), secret: async () => null });
+    const opened = await openStore({
+      dir,
+      now: () => new Date(0),
+      secret: async () => null,
+      defaults: [],
+      log: () => undefined,
+    });
     const store = await fitSaved({ ...options, store: opened });
     // Only what the cut's length bounds is pulled: an Out before the cut, an In after it.
     const pulled = { josh: { in: -10, out: -9 }, ian: { in: 9, out: 12 } };
@@ -178,7 +203,7 @@ describe("decisions that no longer fit the recording", () => {
     expect(lines[1]).toBe(
       `yarpod: cut "tail" (frames 991..1001) reached 1 frame(s) past the end of the episode at 1000: trimmed to 991..1000, its audio pulled inside it: josh out -10 to -9, ian in 10 to 9`,
     );
-    expect((await eventsOf(dir))[1].trimmed[1].audio).toEqual([
+    expect((await eventsOf(dir))[2].trimmed[1].audio).toEqual([
       { host: "josh", edge: "out", from: -10, to: -9 },
       { host: "ian", edge: "in", from: 10, to: 9 },
     ]);
@@ -208,7 +233,13 @@ describe("decisions that no longer fit the recording", () => {
       const dir = await saved(stored);
       const before = await readFile(join(dir, "decisions.json"), "utf8");
       const lines: string[] = [];
-      const opened = await openStore({ dir, now: () => new Date(0), secret: async () => null });
+      const opened = await openStore({
+        dir,
+        now: () => new Date(0),
+        secret: async () => null,
+        defaults: [],
+        log: () => undefined,
+      });
       const store = await fitSaved({
         episode,
         parseDecisions,

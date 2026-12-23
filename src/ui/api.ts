@@ -1,22 +1,22 @@
 import { assert } from "../core/assert.ts";
+import type { Place } from "../core/editor.ts";
+import type {
+  BakeoffResult,
+  StillCandidate,
+  StillsSet as ProjectedSet,
+  StillsTarget,
+} from "../core/generation.ts";
 import type { Decision, Media, Peaks, Timeline, Turn } from "../core/types.ts";
 import type { Op, State } from "./timeline.ts";
 
-export type Candidate = { file: string; reply: string } | { refused: string } | { failed: string };
-export type StillsTarget = { slot: string } | { art: "cover" | "thumbnail" };
-/** The newest set of stills for one target. A null candidate's agent has not ended. */
-export interface StillsSet {
-  for: StillsTarget;
-  job: string;
-  state: "waiting" | "running" | "done" | "failed";
-  prompt: string;
-  time: string;
-  candidates: (Candidate | null)[];
-  error?: string;
-}
-export type BakeResult = { model: string; seconds: number } & (
-  { media: Media } | { refused: string } | { failed: string }
-);
+export type { StillsTarget };
+/** `filed`: where a candidate for the art was filed, when it was. */
+export type Candidate = StillCandidate & { filed?: string };
+/** One set of stills. A null candidate's agent has not ended. */
+export type StillsSet = Omit<ProjectedSet, "files" | "sent" | "line" | "candidates"> & {
+  candidates: readonly (Candidate | null)[];
+};
+export type BakeResult = BakeoffResult;
 export interface Lesson {
   corrections: string[];
   reasons: string[];
@@ -26,16 +26,25 @@ export interface Lesson {
 }
 interface Results {
   "starting-point": { proposal: number };
-  "voice-over": { media: Media };
-  finalize: { media: Media; bleeps: number };
+  "voice-over": { media: Pick<Media, "path"> };
+  finalize: { media: Pick<Media, "path">; bleeps: number };
   learn: Lesson;
-  stills: { candidates: Candidate[] };
-  video: { media: Media } | { refused: string };
+  stills: { candidates: readonly (Candidate | null)[] };
+  video: { media: Pick<Media, "path"> } | { refused: string };
   bakeoff: BakeResult[];
   render: { mov: string; mastered?: string; revision: number };
 }
 export type Kind = keyof Results;
-export type Job = { type: "job"; job: string; message?: string; progress?: number } & (
+export type Job = {
+  type: "job";
+  job: string;
+  /** The slot it is for, when it is for one. */
+  slot?: string;
+  /** When it was asked for. Only the list has it. */
+  time?: string;
+  message?: string;
+  progress?: number;
+} & (
   | { kind: Kind; state: "running" | "failed" }
   | { [K in Kind]: { kind: K; state: "done"; result: Results[K] } }[Kind]
 );
@@ -75,10 +84,6 @@ export interface Proposal {
   decisions: Decision[];
   timeline: Timeline;
 }
-export interface Setup {
-  topic: string;
-  bullets: string[];
-}
 
 export async function request(url: string, options: RequestInit = {}) {
   // The short-form runners have a two-minute deadline. Allow time to return their error.
@@ -98,9 +103,10 @@ export async function request(url: string, options: RequestInit = {}) {
 export async function get<T>(url: string): Promise<T> {
   return (await request(url)).json();
 }
-export async function post<T>(url: string, body: object): Promise<T> {
+export async function post<T>(url: string, body: object, options: RequestInit = {}): Promise<T> {
   return (
     await request(url, {
+      ...options,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -108,6 +114,7 @@ export async function post<T>(url: string, body: object): Promise<T> {
   ).json();
 }
 export const getState = () => get<State>("/api/state");
+export const getPlace = () => get<Place>("/api/place");
 export const withoutPath = (id: string) => `/api/without/${encodeURIComponent(id)}`;
 export async function withoutCut(state: State, id: string): Promise<State> {
   const { revision, timeline } = await get<Pick<State, "revision" | "timeline">>(withoutPath(id));
@@ -131,7 +138,7 @@ export function listen(
   job: (event: Job) => void,
   refreshJobs: () => void,
 ) {
-  // Start the snapshot before the stream replays earlier completions as live events.
+  // Not only when a stream opens: a server that refuses it can still answer this.
   refreshJobs();
   let stream: EventSource | undefined;
   let connection: Connection | undefined;
@@ -163,10 +170,9 @@ export function listen(
       if (stream !== events) return;
       opening = refresh();
       deadline = undefined;
-      if (connection === "retrying") {
-        refreshJobs();
-        report("back");
-      }
+      // What ended while no stream was open is in the list, and nowhere else.
+      refreshJobs();
+      if (connection === "retrying") report("back");
     };
     events.onerror = () => {
       if (stream !== events) return;

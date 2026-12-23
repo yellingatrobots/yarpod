@@ -7,8 +7,19 @@
  * Codex has no use for the Comfy key: it is taken out of the environment
  * Codex starts with, and struck out of whatever Codex says.
  */
+import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, mkdir, mkdtemp, open, readdir, readFile, rm, stat } from "node:fs/promises";
+import {
+  copyFile,
+  link,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rm,
+  stat,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { assert } from "../core/assert.ts";
@@ -195,6 +206,11 @@ export type StillAlternate =
 export interface StillsRequest extends StillPrompt {
   /** How many alternates to make at once. Three unless told otherwise. */
   readonly count?: number;
+  /**
+   * The alternates to make, by their place from 0; all of them when left out.
+   * For a set of which others are there already.
+   */
+  readonly only?: readonly number[];
   /** Where the pictures go, as `<name>_<n>.<ext>`. Never a library folder: these are candidates. */
   readonly outDir: string;
   /** A bare stem for the files. */
@@ -293,6 +309,22 @@ async function newestFile(directory: string): Promise<string | null> {
   return newest?.path ?? null;
 }
 
+/**
+ * Copy a picture to its place in one step, so a file under a candidate's name
+ * is always a whole picture, also when this process is killed. A candidate is
+ * never replaced.
+ */
+async function placeWhole(source: string, file: string): Promise<void> {
+  // A name of its own: a run that was killed can have left one behind.
+  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
+  await copyFile(source, part, constants.COPYFILE_EXCL);
+  try {
+    await link(part, file);
+  } finally {
+    await rm(part);
+  }
+}
+
 async function generateOne(
   instructions: string,
   target: string,
@@ -329,8 +361,7 @@ async function generateOne(
       return { kind: "failed", error: `Codex made no image. It said: ${reply || "(nothing)"}` };
     }
     const file = `${target}${await imageSuffix(source)}`;
-    // A candidate is never replaced.
-    await copyFile(source, file, constants.COPYFILE_EXCL);
+    await placeWhole(source, file);
     return { kind: "image", file, reply, threadId: redact(threadId) };
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -355,8 +386,8 @@ async function referencesOf(request: StillPrompt): Promise<string[]> {
 }
 
 /**
- * Make `count` alternates of one still at once. The result has one entry per
- * alternate, in order; the files are `<outDir>/<name>_<n>.<ext>`.
+ * Make `count` alternates of one still at once, or those of them that `only`
+ * names. The result has one entry for each that was made, in order; the files are `<outDir>/<name>_<n>.<ext>`.
  */
 export async function generateStills(
   request: StillsRequest,
@@ -366,6 +397,9 @@ export async function generateStills(
   const count = request.count ?? STILLS_COUNT_DEFAULT;
   if (!Number.isInteger(count) || count < 1 || count > STILLS_COUNT_MAX) {
     throw new Error(`a still has 1 to ${STILLS_COUNT_MAX} alternates, not ${count}`);
+  }
+  if (request.only?.some((index) => !Number.isInteger(index) || index < 0 || index >= count)) {
+    throw new Error(`a set of ${count} alternates has no such place`);
   }
   if (request.prompt.trim() === "") throw new Error("the still prompt is empty");
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(request.name)) {
@@ -386,7 +420,8 @@ export async function generateStills(
   await mkdir(outDir, { recursive: true });
   const instructions = codexInstructions(scaffold({ ...request, references }), references);
   watch.started?.();
-  const alternates = Array.from({ length: count }, async (_, index) => {
+  const places = request.only ?? Array.from({ length: count }, (_, index) => index);
+  const alternates = places.map(async (index) => {
     const alternate = await generateOne(
       instructions,
       join(outDir, `${request.name}_${index + 1}`),

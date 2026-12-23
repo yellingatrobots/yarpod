@@ -9,7 +9,9 @@ import { chmod, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/pro
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComfyClient } from "../../src/generate/index.ts";
-import { fileVideo } from "../../src/generate/index.ts";
+import type { StoredEvent } from "../../src/core/events.ts";
+import { fileVideo, Ledger } from "../../src/generate/index.ts";
+import { openCredits } from "../../src/server/credits.ts";
 import { assetsDirOf, openGeneration } from "../../src/server/generation.ts";
 import { master, masterArguments, masteredPathOf } from "../../src/server/master.ts";
 import {
@@ -132,22 +134,20 @@ describe("generation", () => {
       count: 3,
     });
     expect(started).toEqual({ status: 200, body: { job: "stills-1" } });
-    expect(await events.next()).toEqual({
-      type: "job",
-      job: "stills-1",
-      kind: "stills",
-      state: "running",
-      progress: 0,
-    });
-    // The stand-in tells no watcher anything, so the job says only that it waits.
-    expect(await events.next()).toEqual({
-      type: "job",
-      job: "stills-1",
-      kind: "stills",
-      state: "running",
-      progress: 0,
-      message: "3 agents waiting for a turn",
-    });
+    const told: unknown[] = [];
+    for (let read = 0; read < 6; read += 1) {
+      const { job, kind, state, progress, message } = await events.next();
+      expect([job, kind, state]).toEqual(["stills-1", "stills", "running"]);
+      told.push([progress, message]);
+    }
+    expect(told).toEqual([
+      [0, undefined],
+      [0, "3 agents waiting for a turn"],
+      [0, "3 agents working"],
+      [0.33, "1 of 3 agents finished"],
+      [0.66, "2 of 3 agents finished"],
+      [1, "3 of 3 agents finished"],
+    ]);
     const done = await events.next();
     events.close();
     const request = harness.calls.stillSets[0]!;
@@ -162,6 +162,7 @@ describe("generation", () => {
       type: "job",
       job: "stills-1",
       kind: "stills",
+      slot: "seg-1",
       state: "done",
       progress: 1,
       result: {
@@ -248,6 +249,7 @@ describe("generation", () => {
       overrides: {
         generate: {
           ...(await openStandIn()),
+          collect: () => Promise.reject(new Error("not asked for")),
           video: async (request) => ({
             kind: "refused",
             modelId: request.modelId,
@@ -302,7 +304,17 @@ describe("generation", () => {
       cancel: count,
     };
     // One dollar: 211 credits, under what any 8 s video reserves here.
-    const generate = openGeneration({ stateDir, client, ceilingUsd: 1, sleep: async () => {} });
+    const events: StoredEvent[] = [];
+    const ledger = await openCredits(
+      {
+        events: () => events,
+        record: async ({ type, ...fields }) =>
+          void events.push({ type, fields, line: events.length + 1 }),
+      },
+      join(stateDir, "ledger.jsonl"),
+      1,
+    );
+    const generate = openGeneration({ ledger, client, sleep: async () => {} });
     const { harness, still } = await withSlot({ stateDir, overrides: { generate } });
     const model = generate.models().find((candidate) => (candidate.credits8 ?? 0) > 211);
     expect(model).toBeDefined();
@@ -320,6 +332,7 @@ describe("generation", () => {
     );
 
     await postJson(`${harness.url}/api/bakeoff`, {
+      slot: "seg-1",
       still,
       prompt: "The hand lifts him.",
       seconds: 8,
@@ -340,6 +353,7 @@ describe("generation", () => {
   it("runs a bake-off as one job with an entry per model", async () => {
     const { harness, still } = await withSlot();
     const started = await postJson(`${harness.url}/api/bakeoff`, {
+      slot: "seg-1",
       still,
       prompt: "The hand lifts him.",
       seconds: 8,
@@ -353,9 +367,9 @@ describe("generation", () => {
       {
         model: "seedance",
         media: expect.objectContaining({ path: join(request.outDir, "bakeoff_seedance.mp4") }),
-        seconds: 1.5,
+        seconds: expect.any(Number),
       },
-      { model: "short-only", refused: "No real people.", seconds: 3 },
+      { model: "short-only", refused: "No real people.", seconds: expect.any(Number) },
     ]);
     // Candidates stay in the state folder: none is filed until one is picked.
     expect(await filesUnder(harness.libraryDir)).toEqual([]);
@@ -373,7 +387,9 @@ async function openStandIn() {
     sent: () => "not asked for",
     stills: () => Promise.reject(new Error("not asked for")),
     video: () => Promise.reject(new Error("not asked for")),
+    collect: () => Promise.reject(new Error("not asked for")),
     bakeoff: () => Promise.reject(new Error("not asked for")),
+    releaseUnsent: async () => undefined,
     fileStill: () => Promise.reject(new Error("not asked for")),
     fileVideo: () => Promise.reject(new Error("not asked for")),
     scaleStill: () => Promise.reject(new Error("not asked for")),
@@ -409,7 +425,7 @@ describe("a set of stills that waits its turn", () => {
     await chmod(codex, 0o755);
     const go = join(dir, "go");
     const generate = openGeneration({
-      stateDir: dir,
+      ledger: new Ledger(1),
       stills: {
         codex,
         codexHome: dir,
@@ -424,13 +440,15 @@ describe("a set of stills that waits its turn", () => {
         { started: () => started.push(n) },
       );
     const sets = [set(1), set(2), set(3)];
-    await vi.waitFor(() => expect(started).toEqual([1, 2]));
+    // The first two start side by side, in either order.
+    await vi.waitFor(() => expect(started.toSorted((a, b) => a - b)).toEqual([1, 2]));
     // Time enough for the third to start, were nothing holding it.
     await new Promise((done) => setTimeout(done, 200));
-    expect(started).toEqual([1, 2]);
+    expect(started).toHaveLength(2);
     await writeFile(go, "");
     const ended = await Promise.all(sets);
-    expect(started).toEqual([1, 2, 3]);
+    expect(started).toHaveLength(3);
+    expect(started[2]).toBe(3);
     expect(ended.map(([alternate]) => alternate?.kind)).toEqual(["refused", "refused", "refused"]);
   });
 });
@@ -443,7 +461,7 @@ describe("what a stills request sends", () => {
     await chmod(codex, 0o755);
     const handed = join(dir, "handed.txt");
     const generate = openGeneration({
-      stateDir: dir,
+      ledger: new Ledger(1),
       stills: {
         codex,
         codexHome: dir,

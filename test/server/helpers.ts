@@ -24,6 +24,7 @@ import type { ArtSize } from "../../src/server/art.ts";
 import { fitSaved } from "../../src/server/fit.ts";
 import type { GenerateDeps } from "../../src/server/generation.ts";
 import { openProposals } from "../../src/server/proposals.ts";
+import { VideoOverError } from "../../src/generate/index.ts";
 import { openStore } from "../../src/server/store.ts";
 
 export function media(path: string, frames: Frame): Media {
@@ -88,7 +89,16 @@ export function cut(id: string, start: Frame, end: Frame): Decision {
 }
 
 export function slot(video: Media | null = null): Slot {
-  return { video, voiceOver: null, musicHeadFrames: 149, stillPrompt: "", motionPrompt: "" };
+  return {
+    video,
+    voiceOver: null,
+    musicHeadFrames: 149,
+    still: null,
+    model: null,
+    seconds: null,
+    stillPrompt: "",
+    motionPrompt: "",
+  };
 }
 
 export function segment(id: string, at: Frame, title: string, filled: Slot = slot()): Decision {
@@ -161,6 +171,8 @@ export interface Calls {
   stillSets: Parameters<GenerateDeps["stills"]>[0][];
   videos: Parameters<GenerateDeps["video"]>[0][];
   bakeoffs: Parameters<GenerateDeps["bakeoff"]>[0][];
+  /** What was given back because it was never sent. */
+  released: string[];
   filed: string[];
   /** `size` is null where the picture was to keep its own size. */
   scales: { source: string; target: string; size: ArtSize | null }[];
@@ -253,6 +265,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
     stillSets: [],
     videos: [],
     bakeoffs: [],
+    released: [],
     filed: [],
     scales: [],
     masters: [],
@@ -271,34 +284,54 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
     models: () => MODELS,
     ledger: () => ({ creditsPerUsd: 211, ceilingCredits: 6330, reservedCredits: 560.8 }),
     sent: (request) => `the ${request.kind} scaffold around: ${request.prompt}`,
-    stills: async (request) => {
+    // As many alternates as asked for: a picture, a refusal, a failure, and round again.
+    stills: async (request, watch) => {
       calls.stillSets.push(request);
-      const file = join(request.outDir, `${request.name}_1.png`);
-      await writeFile(file, "png");
-      return [
-        { kind: "image", file, reply: "A hand.", threadId: "t-1" },
-        { kind: "refused", words: "I can't create that image." },
-        { kind: "failed", error: "codex exited with 1" },
-      ];
+      watch?.started?.();
+      const alternates: Awaited<ReturnType<GenerateDeps["stills"]>> = [];
+      for (let index = 0; index < (request.count ?? 3); index += 1) {
+        const file = join(request.outDir, `${request.name}_${index + 1}.png`);
+        if (index % 3 === 0) await writeFile(file, "png");
+        const alternate = (
+          [
+            { kind: "image", file, reply: "A hand.", threadId: "t-1" },
+            { kind: "refused", words: "I can't create that image." },
+            { kind: "failed", error: "codex exited with 1" },
+          ] as const
+        )[index % 3]!;
+        alternates.push(alternate);
+        watch?.settled?.(index, alternate);
+      }
+      return alternates;
     },
-    video: async (request) => {
+    video: async (request, watch) => {
       calls.videos.push(request);
+      await watch?.submitting?.();
+      await watch?.submitted?.(`comfy-${calls.videos.length}`, 560.8);
       const file = join(request.outDir, `${request.name}.mp4`);
       await writeFile(file, "mp4");
       return { kind: "accepted", modelId: request.modelId, file, credits: 560.8 };
     },
-    bakeoff: async (request) => {
+    collect: notStoodIn("generate.collect"),
+    // The first model makes a video, the second refuses, any other loses contact.
+    bakeoff: async (request, watch) => {
       calls.bakeoffs.push(request);
-      const file = join(request.outDir, `${request.name}_${request.modelIds[0]}.mp4`);
-      await writeFile(file, "mp4");
-      return request.modelIds.map((model, index) => ({
-        model,
-        file: index === 0 ? file : null,
-        refused: index === 1 ? "No real people." : null,
-        failed: index > 1 ? "lost contact" : null,
-        elapsedMs: 1500 * (index + 1),
-      }));
+      for (const [index, model] of request.modelIds.entries()) {
+        await watch.submitting(model);
+        await watch.submitted(model, `comfy-${model}`, 100);
+        const file = join(request.outDir, `${request.name}_${model}.mp4`);
+        if (index === 0) {
+          await writeFile(file, "mp4");
+          await watch.ended(model, { kind: "accepted", modelId: model, file, credits: 100 });
+        } else if (index === 1) {
+          const words = "No real people.";
+          await watch.ended(model, { kind: "refused", modelId: model, stage: "execution", words });
+        } else {
+          await watch.ended(model, { kind: "failed", error: new VideoOverError("lost contact") });
+        }
+      }
     },
+    releaseUnsent: async (model, label) => void calls.released.push(`${model}/${label}`),
     fileStill: fileInto("GFX"),
     fileVideo: fileInto("BUMPERS"),
     // Writes what it was asked for instead of a picture, so a test can read the size back.
@@ -315,6 +348,8 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
       dir: stateDir,
       now: () => new Date((clock += 1000)),
       secret: async () => options.secret ?? null,
+      defaults: [show(0, options.showFrames ?? 100)],
+      log: (message) => calls.log.push(message),
     }),
     episode: options.overrides?.episode ?? episode,
     parseDecisions: options.overrides?.parseDecisions ?? parseDecisions,

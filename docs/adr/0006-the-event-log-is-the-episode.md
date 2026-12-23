@@ -50,7 +50,7 @@ There is one aggregate: the episode.
 - **The aggregate** is the state of the episode. The server rebuilds it when
   it starts, by replaying the log. For an episode that has no log,
   `decisions.json` is the starting state where there is one, and is
-  imported as the first event.
+  written to the log as the event that starts it.
 - **Projections.** All that the server serves and the page shows is a
   projection of the log: the decisions, the timeline, every set of stills of
   a slot, the jobs, the credits spent, the place of the editor.
@@ -61,15 +61,15 @@ There is one aggregate: the episode.
   details: what was asked, the prompt as it was sent, the model, the ids
   that another service gave, where its files go. Each result is an event.
   Its end is an event. Work that has a start and no end when the server
-  starts is picked up again where that is possible (a video that is running
-  in Comfy, by its id). Other work is ended by an event that says it was
-  interrupted.
+  starts is gone on with, under the same job: a video that is running in
+  Comfy by its id, other work from its last step. What cannot be gone on
+  with is ended by an event that says why.
 - **The page** keeps no state that a refresh loses. It sends commands and
   shows projections. An action of the owner that is not an edit of a
   decision (to select, to mark, to pick) is an event too. When the editor
   starts it opens at the decision that was made or changed last.
 - **Files** (pictures, videos, recordings) are named by events, with a path
-  from the episode folder. The log says which files matter.
+  from the folder the log is in. The log says which files matter.
 - **Old events** are read by upcasting: an event of an earlier shape is
   turned into the present shape when it is read. The log is never rewritten.
 - **The size of the log** is measured and reported at every start. Episode
@@ -105,5 +105,5 @@ not used.
   cannot be read stops the start.
 - A test of behaviour that this removes (state held by the page, a memory
   that the server rebuilds by itself) is deleted with that behaviour.
-- The inventory of what is not in the log yet, the events to come and the
-  build order are in `docs/design/event-log.md`.
+- What is in the log, what is not, and why, is in
+  `docs/design/event-log.md`.

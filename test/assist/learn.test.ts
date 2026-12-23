@@ -53,7 +53,16 @@ const segment = (at: number, title: string, id = `segment-${at}`): SegmentDecisi
   kind: "segment",
   at: at * 24,
   title,
-  slot: { video: null, voiceOver: null, musicHeadFrames: 149, stillPrompt: "", motionPrompt: "" },
+  slot: {
+    video: null,
+    voiceOver: null,
+    musicHeadFrames: 149,
+    still: null,
+    model: null,
+    seconds: null,
+    stillPrompt: "",
+    motionPrompt: "",
+  },
 });
 
 /** Josh says `w<n>` at second n, so a quote names the seconds it covers. */

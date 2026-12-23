@@ -161,7 +161,11 @@ export async function fitSaved(options: {
       throw error;
     }
   };
-  if (parsed(saved.decisions) !== null) return store;
+  const fitting = parsed(saved.decisions);
+  if (fitting !== null) {
+    await store.adopt(fitting);
+    return store;
+  }
   const { decisions: trimmed, trims } = trimToEpisode(saved.decisions, episode.frames);
   if (trims.length === 0) return store;
   const decisions = parsed(trimmed);

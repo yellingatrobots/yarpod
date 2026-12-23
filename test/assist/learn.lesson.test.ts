@@ -187,20 +187,22 @@ it("replays other instructions with the proposer's own prompt and scores both si
 async function scratchEpisode(dir: string, current: Decision[], proposed: Decision[]) {
   const state = join(dir, "yarpod");
   await mkdir(join(state, "proposals"), { recursive: true });
-  await writeFile(
-    join(state, "decisions.json"),
-    JSON.stringify({ revision: 2, decisions: current }),
-  );
-  const applied = {
-    time: "2026-12-16T22:13:01.821Z",
-    type: "change",
-    revision: 1,
-    ops: proposed.map((decision) => ({ op: "put", decision })),
-  };
-  const removed = { type: "change", revision: 2, ops: [{ op: "remove", id: "cut-1200" }] };
+  const time = "2026-12-16T22:13:01.821Z";
+  const put = (decisions: Decision[]) => decisions.map((decision) => ({ op: "put", decision }));
+  const gone = proposed.filter(({ id }) => !current.some((decision) => decision.id === id));
+  const events = [
+    { time, type: "episode-started", from: "defaults", revision: 0, decisions: [] },
+    { time, type: "change", revision: 1, ops: put(proposed) },
+    {
+      time,
+      type: "change",
+      revision: 2,
+      ops: [...gone.map(({ id }) => ({ op: "remove", id })), ...put(current)],
+    },
+  ];
   await writeFile(
     join(state, "events.jsonl"),
-    `${JSON.stringify(applied)}\n${JSON.stringify(removed)}\n`,
+    events.map((event) => `${JSON.stringify(event)}\n`).join(""),
   );
   const log = {
     runner: "claude",
@@ -254,6 +256,84 @@ it("uses the last application event even when a newer unapplied proposal has ide
   );
   await applied(1.5);
   await expect(read()).rejects.toThrow(/events.jsonl line .*proposal/);
+});
+
+it("counts no change that an older yarpod wrote and refused", async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "yarpod-refused-"));
+  const state = join(dir.path, "yarpod");
+  await mkdir(join(state, "proposals"), { recursive: true });
+  const recording = { ...talking(), dir: dir.path };
+  const show = (reason: string): Decision => ({
+    kind: "show",
+    id: "show",
+    origin: "user",
+    reason,
+    range: { start: 0, end: 2400 },
+  });
+  const change = (revision: number, id: string) => ({
+    type: "change",
+    revision,
+    ops: [{ op: "put", decision: { ...show(id), id } }],
+  });
+  const events = [
+    change(1, "first"),
+    // Written twice: the first of the two could not be saved.
+    change(2, "refused"),
+    change(2, "second"),
+    // Written, refused, and the server stopped.
+    change(3, "refused-last"),
+    { type: "episode-started", revision: 2, decisions: [show("as it was")] },
+    change(3, "show"),
+  ];
+  await writeFile(
+    join(state, "events.jsonl"),
+    events.map((event) => `${JSON.stringify(event)}\n`).join(""),
+  );
+  const { changes, decisions } = await readState(state, recording, parseDecisions);
+  expect(changes.map(({ put }) => put)).toEqual([["first"], ["second"], ["show"]]);
+  expect(decisions).toEqual([{ ...show("show"), id: "show" }]);
+});
+
+it("reads what was applied, and what was proposed, from the log alone", async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "yarpod-log-alone-"));
+  const recording = { ...talking(), dir: dir.path };
+  const state = join(dir.path, "yarpod");
+  await mkdir(state);
+  const show: Decision = {
+    kind: "show",
+    id: "show",
+    origin: "proposer",
+    reason: "",
+    range: { start: 0, end: 2400 },
+  };
+  const made = (n: number) => ({
+    type: "proposal-made",
+    n,
+    note: ` note ${n} `,
+    runner: "codex",
+    createdAt: "",
+    decisions: [show],
+  });
+  const put = [{ op: "put", decision: show }];
+  const events = [
+    { type: "episode-started", revision: 0, decisions: [show] },
+    made(1),
+    made(2),
+    { type: "change", revision: 1, proposal: 1, carried: {}, ops: put },
+    { type: "proposal-applied", proposal: 1, revision: 1 },
+    // The server stopped before it wrote that this one was applied.
+    { type: "change", revision: 2, proposal: 2, carried: {}, ops: put },
+  ];
+  await writeFile(
+    join(state, "events.jsonl"),
+    events.map((event) => `${JSON.stringify(event)}\n`).join(""),
+  );
+  const read = await readState(state, recording, parseDecisions);
+  expect(read.applied).toBe(2);
+  expect(read.proposals.map(({ n, note }) => [n, note])).toEqual([
+    [1, "note 1"],
+    [2, "note 2"],
+  ]);
 });
 
 it("accepts only the saved draft against its original base without calling a model", async () => {

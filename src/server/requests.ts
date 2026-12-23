@@ -1,5 +1,6 @@
 /** The bodies of the routes that start work, from untrusted JSON to typed values. */
 import type { RunnerChoice } from "../assist/index.ts";
+import { PROMPTS, type PromptName } from "../core/editor.ts";
 import { STILLS_COUNT_MAX } from "../core/rules.ts";
 import { RequestError } from "./ops.ts";
 
@@ -67,6 +68,8 @@ export function parseEnhance(value: unknown): {
   text: string;
   target: "still" | "video";
   still?: string;
+  /** The prompt's box, when the server is to put the answer in it. */
+  box?: { decision: string; prompt: PromptName };
 } {
   const fields = fieldsOf(value);
   const target = fields.target;
@@ -74,7 +77,20 @@ export function parseEnhance(value: unknown): {
     throw new RequestError(400, 'target is neither "still" nor "video"');
   }
   const still = optionalTextOf(fields, "still");
-  return { text: textOf(fields, "text"), target, ...(still === undefined ? {} : { still }) };
+  const decision = optionalTextOf(fields, "decision");
+  const prompt = PROMPTS.find((name) => name === fields.prompt);
+  if ((decision === undefined) !== (fields.prompt === undefined)) {
+    throw new RequestError(400, "a prompt's box is a decision and a prompt, or neither");
+  }
+  if (decision !== undefined && prompt === undefined) {
+    throw new RequestError(400, "there is no such prompt");
+  }
+  return {
+    text: textOf(fields, "text"),
+    target,
+    ...(still === undefined ? {} : { still }),
+    ...(decision === undefined || prompt === undefined ? {} : { box: { decision, prompt } }),
+  };
 }
 
 export function parseStills(value: unknown): { prompt: string; count?: number } {
@@ -109,6 +125,7 @@ export function parseVideo(value: unknown): {
 }
 
 export function parseBakeoff(value: unknown): {
+  slot: string;
   still: string;
   prompt: string;
   seconds: 8 | 12;
@@ -130,6 +147,7 @@ export function parseBakeoff(value: unknown): {
   });
   if (new Set(ids).size !== ids.length) throw new RequestError(400, "models lists a model twice");
   return {
+    slot: textOf(fields, "slot"),
     still: textOf(fields, "still"),
     prompt: textOf(fields, "prompt"),
     seconds: secondsOf(fields),
@@ -162,6 +180,13 @@ export function parseLearn(value: unknown): { runner?: RunnerChoice; replay: boo
     throw new RequestError(400, "replay is not true or false");
   }
   return { ...(runner === undefined ? {} : { runner }), replay: replay === true };
+}
+
+/** The Learn job a `POST /api/learn/dismiss` names. */
+export function learnJobOf(value: unknown): string {
+  const { job } = fieldsOf(value);
+  if (typeof job !== "string") throw new RequestError(400, "job is not a string");
+  return job;
 }
 
 /** The draft a `POST /api/learn/accept` names. */

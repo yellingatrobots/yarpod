@@ -509,13 +509,37 @@ meter::-moz-meter-bar {
 #setup button {
   width: 100%;
 }
-:is(#candidates, .candidates):not(:empty) {
+:is(#candidates, .candidates) {
+  max-height: 460px;
+  overflow: auto;
+}
+.still-set {
+  display: grid;
+  gap: 5px;
+}
+.still-set + .still-set {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.still-set details {
+  font-size: 12px;
+  color: var(--muted);
+}
+.still-set details p {
+  margin: 4px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.still-set .tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
 }
-:is(#candidates, .candidates) button,
-:is(#candidates, .candidates) span {
+.tiles button,
+.tiles span {
   font-size: 12px;
   padding: 4px;
   border-radius: 5px;
@@ -524,23 +548,23 @@ meter::-moz-meter-bar {
   flex-direction: column;
   overflow-wrap: anywhere;
 }
-:is(#candidates, .candidates) button:is(:hover, [aria-pressed="true"]) {
+.tiles button:is(:hover, [aria-pressed="true"]) {
   border-color: var(--accent);
   color: var(--accent);
 }
-:is(#candidates, .candidates) span {
+.tiles span {
   overflow: auto;
   color: var(--coral);
   max-height: 135px;
 }
-:is(#candidates, .candidates) img {
+.tiles img {
   display: block;
   width: 100%;
   aspect-ratio: 16/9;
   object-fit: contain;
 }
 /* An alternate whose agent has not ended holds the place of its picture. */
-:is(#candidates, .candidates) .agent {
+.tiles .agent {
   display: grid;
   place-content: center;
   justify-items: center;
@@ -556,7 +580,7 @@ meter::-moz-meter-bar {
 .agent.running {
   animation: agent-working 1.4s ease-in-out infinite;
 }
-.agent.failed {
+.agent:is(.failed, .interrupted) {
   color: var(--coral);
 }
 @keyframes agent-working {

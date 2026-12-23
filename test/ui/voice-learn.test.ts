@@ -25,6 +25,7 @@ const voiceOver = { recorded: media, finalized: null, range: { start: 0, end: 78
 const filled = { ...segment, slot: { ...segment.slot, voiceOver } };
 const saved: State = {
   revision: 3,
+  undo: {},
   decisions: [filled, closing],
   episode: { number: 29, frames: 240, parts: [] },
   timeline: { frames: 240, markers: [], sounds: [], shots: [] },
@@ -56,6 +57,7 @@ function session(failure?: Error) {
         finishes.push(watch!.finish);
         return "voice-over-1";
       },
+      subscribe: (_job, finish) => finishes.push(finish),
     },
     {
       draw() {},
@@ -178,4 +180,21 @@ it("renders a unified diff, literal sentences and multiline scores without inter
   expect(body).toContain("cuts: 1\n&lt;before&gt;");
   expect(body).toContain("&lt;after&gt;");
   expect(body).toContain("&lt;change&gt;");
+});
+
+it("has the Stop of a recording that runs after the page was loaded again", async () => {
+  const { mic, requests, applied, finishes } = session();
+  mic.adopt({ id: segment.id, label: "Part" }, "voice-over-1", 40);
+  expect(mic.operation).toMatchObject({ phase: "recording", since: 60 });
+  // One microphone: nothing else is recorded, and nothing takes its place.
+  await mic.start(closing, null);
+  mic.adopt({ id: closing.id, label: "Closing" }, "voice-over-2", 0);
+  expect(finishes).toHaveLength(1);
+  await mic.stop();
+  expect(requests).toEqual([{ url: "/api/slots/part%20%232/voice-over/stop", method: "POST" }]);
+  expect(applied).toEqual([saved]);
+
+  mic.adopt({ id: segment.id, label: "Part" }, "voice-over-3", 0);
+  finishes.at(-1)!(failed);
+  expect(mic.operation).toBeUndefined();
 });

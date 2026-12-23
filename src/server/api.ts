@@ -2,15 +2,18 @@
  * The shapes of `docs/design/api.md` that `src/core/types.ts` does not hold:
  * what the browser and the server say to each other.
  */
+import type { DecisionOp } from "../core/events.ts";
+import type { Undo } from "../core/editor.ts";
+import type {
+  BakeoffResult,
+  BakeoffWork,
+  StillCandidate,
+  StillsSet,
+  VideoWork,
+} from "../core/generation.ts";
+import type { WorkKind } from "../core/work.ts";
 import { FRAME_RATE, type Frame, type Range } from "../core/time.ts";
-import {
-  HOSTS,
-  type Decision,
-  type Episode,
-  type HostId,
-  type Media,
-  type Timeline,
-} from "../core/types.ts";
+import { HOSTS, type Decision, type Episode, type HostId, type Timeline } from "../core/types.ts";
 
 /** A stretch podio replaced with a tone, on the source clock. */
 export interface BleepView {
@@ -39,35 +42,29 @@ export interface State {
   readonly episode: EpisodeView;
   readonly decisions: readonly Decision[];
   readonly timeline: Timeline;
+  /** What Undo puts in each prompt: what it said before. */
+  readonly undo: Undo;
 }
 
 /** A decision as a request states it: checked for an id only, the rest is `parseDecisions`' job. */
-export type PutOp = { readonly op: "put"; readonly decision: { readonly id: string } };
-export type RemoveOp = { readonly op: "remove"; readonly id: string };
-export type Op = PutOp | RemoveOp;
+export type Op = DecisionOp;
 
 export interface ChangeRequest {
   readonly revision: number;
   readonly ops: readonly Op[];
 }
 
-export const JOB_KINDS = [
-  "starting-point",
-  "stills",
-  "video",
-  "bakeoff",
-  "render",
-  "voice-over",
-  "finalize",
-  "learn",
-] as const;
-export type JobKind = (typeof JOB_KINDS)[number];
+export type JobKind = WorkKind;
 
 /** The last word on a job: what `/api/events` sends and `/api/jobs` lists. */
 export interface JobEvent {
   readonly type: "job";
   readonly job: string;
   readonly kind: JobKind;
+  /** The slot it is for, when it is for one. */
+  readonly slot?: string;
+  /** When it was asked for. Only in the list: the page has it from there. */
+  readonly time?: string;
   readonly state: "running" | "done" | "failed";
   readonly progress?: number;
   readonly message?: string;
@@ -117,38 +114,38 @@ export interface LedgerView {
   readonly reservedCredits: number;
 }
 
-/**
- * One alternate of a stills job. `failed` is not in `docs/design/api.md`: it
- * is an alternate that broke, which is neither a picture nor a refusal.
- */
-export type StillCandidate =
-  | { readonly file: string; readonly reply: string }
-  | { readonly refused: string }
-  | { readonly failed: string };
+/** One set of stills. `GET /api/stills` lists every one, the newest first. Paths are absolute. */
+export type StillsView = Omit<StillsSet, "files" | "sent" | "line" | "candidates"> & {
+  /** `filed`: where a candidate was filed as the episode's art, when it was. */
+  readonly candidates: readonly ((StillCandidate & { readonly filed?: string }) | null)[];
+};
 
-/** What a set of stills is for: a slot's decision, or the episode's cover or thumbnail. */
-export type StillsTarget = { readonly slot: string } | { readonly art: "cover" | "thumbnail" };
-
-/** The newest set of stills for one target. `GET /api/stills` lists one for each target. */
-export interface StillsView {
-  readonly for: StillsTarget;
-  readonly job: string;
-  /** `waiting` until its turn comes among the sets being made. */
-  readonly state: "waiting" | "running" | "done" | "failed";
-  /** The owner's prompt, as the set was asked for. */
-  readonly prompt: string;
-  /** When the set was asked for. Of a set of an earlier run: when it ended. */
-  readonly time: string;
-  /** One for each alternate, in order. Null while that alternate's agent has not ended. */
-  readonly candidates: readonly (StillCandidate | null)[];
-  /** Why the set as a whole failed, when it did. */
+/** Where a video is, as the page shows it. Paths are absolute. */
+export type VideoView = Pick<
+  VideoWork,
+  "job" | "slot" | "model" | "seconds" | "still" | "prompt" | "time" | "outcome"
+> & {
+  /** `stalled` is one that is paid for and that the next start goes on with. */
+  readonly state: "running" | "stalled" | "done";
   readonly error?: string;
-}
+};
 
-/** How one model of a bake-off ended: with a video, a refusal in its words, or a failure. */
-export type BakeoffResult = { readonly model: string; readonly seconds: number } & (
-  { readonly media: Media } | { readonly refused: string } | { readonly failed: string }
-);
+export type BakeoffView = Pick<
+  BakeoffWork,
+  "job" | "slot" | "still" | "prompt" | "seconds" | "time" | "error"
+> & {
+  /** `stalled`: every model that is left is paid for, and the next start goes on with it. */
+  readonly state: BakeoffWork["state"] | "stalled";
+  readonly models: readonly string[];
+  /** The models that have ended, in the order they were asked for. */
+  readonly results: readonly BakeoffResult[];
+};
+
+/** `GET /api/videos`: every one there ever was, the newest first. */
+export interface VideosView {
+  readonly videos: readonly VideoView[];
+  readonly bakeoffs: readonly BakeoffView[];
+}
 
 /**
  * A part's bleeps in frames: each rounded outwards, so the range holds every

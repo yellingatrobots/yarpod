@@ -1,16 +1,17 @@
-import { defaultCutAudio } from "../core/defaults.ts";
-import { MUSIC_HEAD_FRAMES_DEFAULT } from "../core/rules.ts";
+import { defaultCutAudio, emptySlot } from "../core/defaults.ts";
+import { PANELS } from "../core/editor.ts";
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
-import type { Decision, Slot } from "../core/types.ts";
-import { getPeaks, getState, getTurns, listen, save } from "./api.ts";
+import type { Decision } from "../core/types.ts";
+import { getPeaks, getPlace, getState, getTurns, listen, save } from "./api.ts";
 import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
 import { connectionStatus, withRetry, type Dispatch } from "./connection.ts";
-import { bindInspector, type History } from "./inspector.ts";
+import { bindInspector } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
 import { focusOf, focusedAction, holding, leavesPage, trimTarget } from "./keys.ts";
 import { learn } from "./learn.ts";
 import { listening } from "./listening.ts";
+import { places } from "./place.ts";
 import { startingPoint } from "./proposals.ts";
 import { slots } from "./slots.ts";
 import { player } from "./player.ts";
@@ -20,6 +21,7 @@ import { moveSting } from "./sting.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
 import { stillSets } from "./stills.ts";
 import { trimming } from "./trim.ts";
+import { videoLists } from "./videos.ts";
 import {
   audition,
   clock,
@@ -28,6 +30,8 @@ import {
   errorText,
   icon,
   marker,
+  nameOf,
+  onPanel,
   ordered,
   panel,
 } from "./view.ts";
@@ -81,27 +85,32 @@ function shortcuts(act: Dispatch) {
 }
 
 async function start() {
-  const [initial, turns, peaks] = await Promise.all([getState(), getTurns(), getPeaks()]);
+  const [initial, turns, peaks, place] = await Promise.all([
+    getState(),
+    getTurns(),
+    getPeaks(),
+    getPlace(),
+  ]);
   let state = initial;
-  let board = new URLSearchParams(location.search).get("view") === "review";
-  let scriptOpen = board;
-  const first = ordered(state)[0]!;
-  const judgment = state.decisions.find((d) => d.kind === "cut" && d.certainty === "judgment");
-  let current = board && judgment ? judgment : first;
-  let markIn: number | null = null,
-    markOut: number | null = null;
+  // Where he was: the page starts from the log, not from a memory of its own.
+  const at = places(place, notify);
+  let board = place.view === "review";
+  let scriptOpen = place.script;
+  let current = ordered(state).find((d) => d.id === place.decision) ?? ordered(state)[0]!;
+  let markIn: number | null = place.marks?.start ?? null,
+    markOut: number | null = place.marks?.end ?? null;
   let saving = false,
     announced = state.revision;
-  const history: History = new Map();
   const video = el<HTMLVideoElement>("#monitor video");
   const preview = player(video, state, (why) => (el("#problem").textContent = why));
-  const track = ruler(state, peaks, seek, (id) => select(id, false), notify);
+  const track = ruler(state, peaks, seek, (id) => select(id, false), notify, at);
   const hearing = listening(preview, {
     show: () => state,
     selected: () => current,
     changed: timeline,
     ended: () => trim.silence(),
     notify,
+    places: at,
   });
   function seek(out: number) {
     hearing.seek(out);
@@ -113,7 +122,7 @@ async function start() {
     select: (span) => {
       markIn = span.start;
       markOut = span.end;
-      drawSelection();
+      marksChanged();
     },
   });
   for (const node of document.querySelectorAll<HTMLElement>("[data-icon]"))
@@ -130,6 +139,10 @@ async function start() {
     return markIn !== null && markOut !== null && markIn < markOut
       ? { start: markIn, end: markOut }
       : null;
+  }
+  function marksChanged() {
+    at.mark(markIn === null ? null : { start: markIn, end: marked()?.end ?? null });
+    drawSelection();
   }
   function drawSelection() {
     const selection = el("#selection");
@@ -152,7 +165,7 @@ async function start() {
     } else if (markIn === null || source <= markIn)
       return notify("Mark in first, then move forward to mark out.");
     else markOut = source;
-    drawSelection();
+    marksChanged();
   }
 
   let lastFrame = -1,
@@ -193,6 +206,10 @@ async function start() {
     notify,
     () => proposals.list(),
     () => slot.draw(),
+    (id) => {
+      const d = state.decisions.find((item) => item.id === id);
+      return d && nameOf(d);
+    },
   );
   const proposals = startingPoint(work, () => state, apply, notify);
   const voice = voiceOver(work, {
@@ -215,17 +232,32 @@ async function start() {
       if (!voice.busy) hearing.transition();
     },
   });
-  learn(work, notify, () => voice.busy);
-  const stills = stillSets(notify);
-  const artwork = art(work, { notify, decisions: () => state.decisions, put, stills });
+  const lesson = learn(work, notify, () => voice.busy);
+  const stills = stillSets(notify, {
+    get count() {
+      return at.preferences.stillsCount;
+    },
+    prefer: (count) => at.prefer("stillsCount", count),
+  });
+  const videos = videoLists(notify);
+  const artwork = art(work, {
+    notify,
+    decisions: () => state.decisions,
+    undo: () => state.undo,
+    apply,
+    put,
+    stills,
+  });
   const slot = slots(work, {
     state: () => state,
     selected: () => current,
     put,
-    history,
+    apply,
     notify,
     stills,
+    videos,
   });
+  videos.changed(() => slot.draw());
   stills.changed(() => {
     slot.draw();
     artwork.draw();
@@ -245,7 +277,7 @@ async function start() {
   function bindEditor() {
     hearing.bind();
     trim.draw();
-    bindInspector(el(".editor"), state, current, history, {
+    bindInspector(el(".editor"), state, current, {
       jump,
       notify,
       source: atPlayhead,
@@ -347,9 +379,16 @@ async function start() {
     transcript.render(screen.decisions, markers);
     drawSelection();
   }
-  function apply(next: State, selectId?: string) {
+  /** Take the decisions as they are now. `own` is an edit of this page: it gives no slot another name. */
+  function apply(next: State, selectId?: string, own = false) {
     if (next.revision <= state.revision) return;
     state = next;
+    // A proposal can: what was made for a slot is listed under its new one.
+    if (!own) {
+      void stills.refresh();
+      void videos.refresh();
+      void work.refresh();
+    }
     const previous = current;
     current = next.decisions.find((d) => d.id === (selectId ?? current.id)) ?? ordered(state)[0]!;
     hearing.revise(previous.id === current.id);
@@ -380,13 +419,17 @@ async function start() {
       return;
     }
     saving = true;
+    const changedTo = at.changing();
     try {
       const next = await save(state.revision, ops);
+      const changed = ops.at(-1);
+      if (changed?.op === "put") changedTo(changed.decision.id);
       if (selectId !== undefined) {
         markIn = markOut = null;
-        if (!board) scriptOpen = false;
+        marksChanged();
+        if (!board) openScript(false);
       }
-      apply(next, selectId);
+      apply(next, selectId, true);
       return next;
     } catch (error) {
       notify(errorText(error));
@@ -399,13 +442,7 @@ async function start() {
   }
   function create(kind: string) {
     const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
-    const slot: Slot = {
-      stillPrompt: "",
-      motionPrompt: "",
-      musicHeadFrames: MUSIC_HEAD_FRAMES_DEFAULT,
-      video: null,
-      voiceOver: null,
-    };
+    const slot = emptySlot();
     let decision: Decision;
     const ops: Op[] = [];
     if (kind === "segment") {
@@ -434,6 +471,10 @@ async function start() {
     ops.push({ op: "put", decision });
     void commit(ops, decision.id);
   }
+  function openScript(open: boolean) {
+    scriptOpen = open;
+    at.look({ script: open });
+  }
   function select(id: string, seek: boolean) {
     const decision = state.decisions.find((d) => d.id === id);
     if (!decision) throw Error(`Missing decision ${id}`);
@@ -441,11 +482,12 @@ async function start() {
     trim.silence();
     hearing.leave();
     current = decision;
-    if (!board) scriptOpen = false;
-    const at = marker(state, current);
+    at.select(id);
+    if (!board) openScript(false);
+    const out = marker(state, current);
     const span = audition(state, current, "around", hearing.roll);
     if (!seek) preview.setLoop(null);
-    else if (at === undefined || !span) {
+    else if (out === undefined || !span) {
       preview.setLoop(null);
       notify("This decision has no frames in the finished show.");
     } else if (looping && current.kind === "cut") void hearing.play("around", true);
@@ -457,17 +499,15 @@ async function start() {
     )
       hearing.transition(true);
     else if (looping) preview.audition(span, true);
-    else preview.seek(current.kind === "cut" ? span.start : at);
+    else preview.seek(current.kind === "cut" ? span.start : out);
     if (seek) updateTrack();
     render(true);
   }
   function switchView(toBoard: boolean) {
     if (board === toBoard) return;
     board = toBoard;
-    scriptOpen = board;
-    const url = new URL(location.href);
-    url.searchParams.set("view", board ? "review" : "watch");
-    window.history.replaceState(null, "", url);
+    at.look({ view: board ? "review" : "watch" });
+    openScript(board);
     render(true);
     updateTrack();
   }
@@ -493,7 +533,7 @@ async function start() {
       case "switch":
         return switchView(action === "switch" ? !board : action === "review");
       case "script":
-        scriptOpen = !scriptOpen;
+        openScript(!scriptOpen);
         render();
         return;
       case "follow":
@@ -502,7 +542,7 @@ async function start() {
         return;
       case "escape":
         if (scriptOpen) {
-          scriptOpen = false;
+          openScript(false);
           render();
           return;
         }
@@ -552,7 +592,7 @@ async function start() {
         return mark(action);
       case "clear":
         markIn = markOut = null;
-        return drawSelection();
+        return marksChanged();
       case "cut":
       case "picture":
       case "segment":
@@ -638,9 +678,18 @@ async function start() {
     if (action === "loop" || action === "preview") return playEdit(action === "loop");
     act(action, id);
   }
-  if (board) preview.seek(audition(state, current, "around", hearing.roll)?.start ?? 0);
+  if (board || place.decision !== null) {
+    const start = audition(state, current, "around", hearing.roll)?.start;
+    preview.seek((board || current.kind === "cut" ? start : marker(state, current)) ?? 0);
+  }
   timeline();
   render(true);
+  // The panel he had open, by its own button: that also reads what it shows.
+  const panelButton = { proposals: "#starting", artwork: "#art", lesson: "#learn", tray: "#jobs" };
+  onPanel((id) => at.look({ panel: PANELS.find((name) => name === id) ?? null }));
+  // The lesson's opens when the server has said that it still waits.
+  let lessonOpen = place.panel === "lesson";
+  if (place.panel !== null && !lessonOpen) el(panelButton[place.panel]).click();
   const retry = listen(
     refresh,
     connectionStatus(state.episode.number),
@@ -649,10 +698,17 @@ async function start() {
       voice.observe(job);
       // Every word of a stills job means its set moved.
       if (job.kind === "stills") void stills.refresh();
+      if (job.kind === "video" || job.kind === "bakeoff") void videos.refresh();
     },
     () => {
-      void work.refresh();
       void stills.refresh();
+      void videos.refresh();
+      void work.refresh().then((list) => {
+        if (!list) return;
+        voice.adopt(list);
+        void lesson.adopt(list, lessonOpen);
+        lessonOpen = false;
+      });
     },
   );
   shortcuts(withRetry(retry, edit));

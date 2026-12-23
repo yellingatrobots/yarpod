@@ -1,26 +1,11 @@
-import {
-  contains,
-  FRAME_RATE,
-  frameToSeconds,
-  timecode,
-  type Frame,
-  type Range,
-} from "../core/time.ts";
+import { contains, FRAME_RATE, timecode, type Frame, type Range } from "../core/time.ts";
 import type { CutDecision, Decision, SegmentDecision } from "../core/types.ts";
 import { withoutCut } from "./api.ts";
 import type { player } from "./player.ts";
+import type { Places } from "./place.ts";
 import { stingReplay } from "./sting.ts";
 import type { State } from "./timeline.ts";
-import {
-  audition,
-  cutEdges,
-  defaultRoll,
-  el,
-  errorText,
-  icon,
-  modeNames,
-  type Mode,
-} from "./view.ts";
+import { audition, cutEdges, el, errorText, icon, modeNames, type Mode } from "./view.ts";
 
 interface Actions {
   show: () => State;
@@ -29,6 +14,7 @@ interface Actions {
   /** Playback left the pass, by Esc or by going elsewhere. */
   ended: () => void;
   notify: (message: string) => void;
+  places: Pick<Places, "preferences" | "prefer">;
 }
 interface Pass {
   mode: Mode;
@@ -38,22 +24,7 @@ interface Pass {
 }
 const sides = ["before", "after"] as const;
 type RollGroup = "cut" | "transition";
-const key = (group: RollGroup, side: (typeof sides)[number]) =>
-  `yarpod.${group === "cut" ? "roll" : group}.${side}`;
-
-function readRoll(group: RollGroup, notify: Actions["notify"]) {
-  const roll = { ...defaultRoll };
-  try {
-    for (const side of sides) {
-      const seconds = Number(localStorage.getItem(key(group, side)));
-      if (seconds >= 0.25 && seconds <= 30 && Number.isInteger(seconds * 4))
-        roll[side] = seconds * FRAME_RATE;
-    }
-  } catch (error) {
-    notify(`Cannot read ${group} replay settings: ${errorText(error)}`);
-  }
-  return roll;
-}
+const preferenceOf = { cut: "cutRoll", transition: "transitionRoll" } as const;
 
 export function rollControls(label: "Play around" | "Replay") {
   const roll = sides.map(
@@ -74,28 +45,25 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
   let pass: Pass | { mode: "transition"; source: Range; span: Range } | null = null;
   let pending: Mode | null = null;
   let serial = 0;
-  const rolls = {
-    cut: readRoll("cut", actions.notify),
-    transition: readRoll("transition", actions.notify),
+  const { places } = actions;
+  /** The preference is in seconds; a pass is in frames. */
+  const rollOf = (group: RollGroup) => {
+    const { before, after } = places.preferences[preferenceOf[group]];
+    return { before: before * FRAME_RATE, after: after * FRAME_RATE };
   };
   const currentGroup = () => (actions.selected().kind === "cut" ? "cut" : "transition");
 
   function bind() {
     if (!document.querySelector(".listen .roll")) return;
     const group = currentGroup();
-    const roll = rolls[group];
     for (const side of sides) {
       const input = el<HTMLInputElement>(`[name="${side}Roll"]`);
-      input.value = String(frameToSeconds(roll[side]));
+      input.value = String(places.preferences[preferenceOf[group]][side]);
       input.onchange = (event) => {
         event.stopPropagation();
         if (!input.reportValidity()) return;
-        roll[side] = input.valueAsNumber * FRAME_RATE;
-        try {
-          localStorage.setItem(key(group, side), input.value);
-        } catch (error) {
-          actions.notify(`Cannot remember replay settings: ${errorText(error)}`);
-        }
+        const name = preferenceOf[group];
+        places.prefer(name, { ...places.preferences[name], [side]: input.valueAsNumber });
       };
     }
     buttons();
@@ -130,7 +98,7 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
     if (!("slot" in d) || !d.slot.voiceOver) throw Error("No voice-over selected");
     if (d.kind === "segment" && !d.slot.video)
       return actions.notify("Add a video to hear this voice-over in the show.");
-    const span = audition(actions.show(), d, "around", rolls.transition);
+    const span = audition(actions.show(), d, "around", rollOf("transition"));
     if (!span) return actions.notify("The slot has no frames in the show.");
     pass = { mode: "transition", source: d.slot.voiceOver.range, span };
     preview.audition(span, repeat, true);
@@ -149,7 +117,7 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
       const same = preview.state.without === (restored ? cut.id : undefined);
       const screen = same ? preview.state : restored ? await withoutCut(show, cut.id) : show;
       if (request !== serial) return;
-      const span = audition(screen, cut, mode, rolls.cut)!;
+      const span = audition(screen, cut, mode, rollOf("cut"))!;
       pass = { cut, mode, span, edges: cutEdges(screen, cut, mode) };
       if (!same) preview.replace(screen, restored ? cut.id : undefined);
       preview.audition(span, repeat, true);
@@ -189,7 +157,7 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
       return;
     }
     if (mode && selected.kind === "cut") return void play(mode, true);
-    preview.setLoop(audition(show, selected, "around", rolls[currentGroup()]));
+    preview.setLoop(audition(show, selected, "around", rollOf(currentGroup())));
   }
   function leave() {
     if (!pass && !pending) return false;
@@ -218,7 +186,7 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
   function replaySting(segment: SegmentDecision) {
     const repeat = preview.looping;
     leave();
-    preview.audition(stingReplay(actions.show(), segment, rolls.transition), repeat, true);
+    preview.audition(stingReplay(actions.show(), segment, rollOf("transition")), repeat, true);
   }
   return {
     bind,
@@ -239,7 +207,7 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
     leave,
     revise,
     get roll() {
-      return rolls[currentGroup()];
+      return rollOf(currentGroup());
     },
     get mode() {
       return pending ?? (pass?.mode === "transition" ? undefined : pass?.mode);

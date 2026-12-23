@@ -3,6 +3,7 @@
 // server that answers chunk and without-cut requests. Playback is advanced by
 // hand: set the playhead, then tick.
 import { defaultCutAudio } from "../../src/core/defaults.ts";
+import { PREFERENCES_DEFAULT, type Preferences } from "../../src/core/editor.ts";
 import { vi } from "vitest";
 import { frameToSeconds, range, type Frame } from "../../src/core/time.ts";
 import type { CutDecision, Decision, Shot } from "../../src/core/types.ts";
@@ -35,6 +36,7 @@ const episode: State["episode"] = {
 /** The finished show: 400 frames with the cut's 150 taken out at frame 100. */
 export const show: State = {
   revision: 1,
+  undo: {},
   decisions: [cut],
   episode,
   timeline: {
@@ -76,7 +78,7 @@ class Source {
   endOfStream() {}
 }
 
-export async function stage(settings: Record<string, string> = {}) {
+export async function stage(preferences: Partial<Preferences> = {}) {
   const events = new EventTarget();
   const video = {
     muted: false,
@@ -106,7 +108,6 @@ export async function stage(settings: Record<string, string> = {}) {
   };
   vi.stubGlobal("MediaSource", Source);
   vi.stubGlobal("document", { querySelectorAll: () => [] });
-  vi.stubGlobal("localStorage", { getItem: (key: string) => settings[key] ?? null, setItem() {} });
   vi.stubGlobal("fetch", async (url: string) => ({
     ok: true,
     arrayBuffer: async () => new TextEncoder().encode(url).buffer,
@@ -126,6 +127,7 @@ export async function stage(settings: Record<string, string> = {}) {
     changed: () => world.draws++,
     ended: () => world.ended++,
     notify: (note) => world.notes.push(note),
+    places: { preferences: { ...PREFERENCES_DEFAULT, ...preferences }, prefer() {} },
   });
   /** Let every request and buffer update in flight finish. */
   const settle = () => new Promise<void>((done) => setTimeout(done, 0));

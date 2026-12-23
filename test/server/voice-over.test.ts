@@ -243,7 +243,12 @@ describe("voice-over", () => {
     expect((await postJson(`${slotUrl(harness)}/start`, {})).status).toBe(500);
     // Not 409: the failed start left nothing recording.
     const again = await postJson(`${slotUrl(harness)}/start`, {});
-    expect(again).toEqual({ status: 200, body: { job: "voice-over-1" } });
+    expect(again).toEqual({ status: 200, body: { job: "voice-over-2" } });
+    const jobs = (await getJson(`${harness.url}/api/jobs`)).body as any[];
+    expect(jobs.map(({ job, state }) => [job, state])).toEqual([
+      ["voice-over-1", "failed"],
+      ["voice-over-2", "running"],
+    ]);
   });
 
   it("records, stops, prepares and places the voice-over as a new revision", async () => {
@@ -296,9 +301,9 @@ describe("voice-over", () => {
     // And after it, the line that says which file was placed where.
     expect(JSON.parse(log.at(-1)!)).toEqual({
       time: expect.any(String),
-      type: "voice-over",
-      slot: "seg-1",
-      file: recorded.path,
+      type: "voice-over-ended",
+      job: "voice-over-1",
+      result: { media: recorded },
     });
     expect((await getJson(`${harness.url}/api/state`)).body).toEqual(stopped.body);
 
@@ -435,11 +440,9 @@ describe("finalize", () => {
     });
     expect(log.at(-1)).toEqual({
       time: expect.any(String),
-      type: "voice-over-finalized",
-      slot: "seg-1",
-      recorded: placed.recorded.path,
-      file: finalized.path,
-      bleeps: 1,
+      type: "finalize-ended",
+      job: "finalize-1",
+      result: { media: finalized, bleeps: 1 },
     });
 
     // There is nothing left to finalize.
@@ -516,9 +519,8 @@ describe("finalize", () => {
     expect(voiceOverOf(again).finalized).toBeNull();
     expect((await logLines(harness)).at(-1)).toEqual({
       time: expect.any(String),
-      type: "voice-over-finalized",
-      slot: "seg-1",
-      recorded: was,
+      type: "finalize-ended",
+      job: started.body.job,
       error: job.message,
     });
   });
@@ -724,7 +726,7 @@ describe("finalize", () => {
     expect(job.message).toMatch(/finalized.*6 frames.*12/);
     expect((await getJson(`${harness.url}/api/state`)).body).toEqual(before);
     expect((await logLines(harness)).at(-1)).toMatchObject({
-      type: "voice-over-finalized",
+      type: "finalize-ended",
       error: job.message,
     });
   });
@@ -786,8 +788,7 @@ describe("finalize", () => {
     });
     expect((await getJson(`${harness.url}/api/state`)).body).toEqual(before);
     expect((await logLines(harness)).at(-1)).toMatchObject({
-      type: "voice-over-finalized",
-      slot: "seg-1",
+      type: "finalize-ended",
       error: failed.message,
     });
     // What it left is half a file and a manifest of three words.

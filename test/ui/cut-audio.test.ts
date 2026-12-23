@@ -19,6 +19,7 @@ const both = { josh: { in: -21, out: -18 }, ian: { in: 16, out: 23 } };
 function screen(decisions: Decision[], recording: Episode = episode): State {
   return {
     revision: 1,
+    undo: {},
     episode: {
       number: recording.number,
       frames: recording.frames,

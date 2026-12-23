@@ -2,13 +2,13 @@
 // nothing until it is applied, and applying it loses nothing that was made.
 // Method: `carrySlots` by property; the routes through real HTTP with a
 // stand-in proposer and the real proposal files in a temporary state folder.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fc, test as propertyTest } from "@fast-check/vitest";
 import { afterEach, describe, expect, it } from "vitest";
 import { emptyArt } from "../../src/core/index.ts";
 import type { Decision } from "../../src/core/types.ts";
-import { carrySlots, isFilled, sameButArt } from "../../src/server/proposals.ts";
+import { carriedSlots, carrySlots, isFilled, sameButArt } from "../../src/server/proposals.ts";
 import {
   EPISODE_FRAMES,
   PROPOSED,
@@ -109,6 +109,64 @@ describe("carrySlots", () => {
     ]);
   });
 
+  it.each([
+    ["a still that was picked", { still: "/a.png" }],
+    ["a model", { model: "kling" }],
+    ["a length", { seconds: 12 as const }],
+    ["a prompt", { stillPrompt: "A hand." }],
+    ["a sting that was moved", { musicHeadFrames: 120 }],
+  ])("keeps a slot that holds only %s, and says where it went", (_what, parts) => {
+    const filled = { ...slot(), ...parts };
+    const before = [show(0, 500), segment("a", 100, "A", filled)];
+    const after = carrySlots(before, [show(0, 500), segment("x", 120, "X")]);
+    expect(after[1]).toEqual(segment("x", 120, "X", filled));
+    expect(carriedSlots(before, after)).toEqual({ a: "x" });
+  });
+
+  it("keeps an empty slot that something was made for, and says where it went", () => {
+    const before = [show(0, 500), segment("a", 100, "A"), segment("b", 300, "B")];
+    const proposed = [show(0, 500), segment("x", 120, "X")];
+    const used = new Set(["a"]);
+    const after = carrySlots(before, proposed, used);
+    expect(after).toEqual(proposed);
+    expect(carriedSlots(before, after, used)).toEqual({ a: "x" });
+    // With no segment to go to it stays: its stills are listed under it.
+    expect(carrySlots(before, [show(0, 500)], used)).toEqual([show(0, 500), before[1]]);
+  });
+
+  const spans = fc
+    .uniqueArray(fc.integer({ min: 0, max: 60 }), { maxLength: 8 })
+    .map((edges) => edges.toSorted((a, b) => a - b))
+    .map((edges) =>
+      edges.flatMap((start, at) =>
+        at % 2 === 0 && edges[at + 1] !== undefined
+          ? [{ id: `c${at}`, start, end: edges[at + 1]! }]
+          : [],
+      ),
+    );
+  propertyTest.prop([
+    fc.uniqueArray(fc.integer({ min: 0, max: 80 }), { minLength: 1, maxLength: 5 }),
+    spans,
+  ])("puts a slot the proposal has no place for where the decisions stay valid", (ats, cuts) => {
+    const before = [
+      show(0, 100),
+      ...ats.map((at) => segment(`s${at}`, at, "", filledSlot(`v${at}`))),
+    ];
+    // The show is shorter, and the cuts can lie anywhere in it.
+    const inShow = cuts.filter(({ end }) => end <= 60);
+    const proposed = [show(0, 60), ...inShow.map(({ id, start, end }) => cut(id, start, end))];
+    const kept = inShow.reduce((left, { start, end }) => left - (end - start), 60);
+    fc.pre(kept >= ats.length);
+    const after = carrySlots(before, proposed);
+    const segments = after.filter((decision) => decision.kind === "segment");
+    expect(segments).toHaveLength(ats.length);
+    expect(new Set(segments.map(({ at }) => at)).size).toBe(ats.length);
+    for (const { at } of segments) {
+      expect(at).toBeLessThan(60);
+      expect(inShow.some(({ start, end }) => start <= at && at < end)).toBe(false);
+    }
+  });
+
   propertyTest.prop([fc.string(), fc.string(), fc.boolean(), fc.boolean()])(
     "keeps the art decision as it is, once, whatever the proposal holds",
     (coverPrompt, thumbnailPrompt, proposesSegment, proposesArt) => {
@@ -139,6 +197,7 @@ describe("the starting point", () => {
       type: "job",
       job: "starting-point-1",
       kind: "starting-point",
+      time: expect.stringMatching(/^2026-12-16T/),
       state: "done",
       result: { proposal: 1 },
     });
@@ -164,8 +223,27 @@ describe("the starting point", () => {
     expect((await getJson(`${harness.url}/api/proposals/2`)).status).toBe(404);
 
     expect(await logLines(harness)).toMatchObject([
-      { type: "proposer", note: "keep the bit about tax", runner: "codex", proposal: 1 },
+      {
+        type: "starting-point-requested",
+        job: "starting-point-1",
+        note: "keep the bit about tax",
+        runner: "codex",
+        applyOver: null,
+      },
+      {
+        type: "proposal-made",
+        job: "starting-point-1",
+        n: 1,
+        note: "keep the bit about tax",
+        runner: "codex",
+        decisions: PROPOSED,
+      },
+      { type: "starting-point-ended", job: "starting-point-1", result: { proposal: 1 } },
     ]);
+    // What was proposed is in the log: the file is there for the conversation.
+    await rm(join(harness.stateDir, "proposals"), { recursive: true });
+    expect((await getJson(`${harness.url}/api/proposals`)).body).toHaveLength(1);
+    expect((await getJson(`${harness.url}/api/proposals/1`)).body).toEqual(one);
   });
 
   it("logs a run that failed, with its note, and fails the job with the proposer's words", async () => {
@@ -178,7 +256,8 @@ describe("the starting point", () => {
       message: "the model said nothing",
     });
     expect(await logLines(harness)).toMatchObject([
-      { type: "proposer", note: "shorter", error: "the model said nothing" },
+      { type: "starting-point-requested", note: "shorter" },
+      { type: "starting-point-ended", error: "the model said nothing" },
     ]);
     expect((await getJson(`${harness.url}/api/proposals`)).body).toEqual([]);
   });
@@ -291,7 +370,8 @@ describe("the starting point", () => {
       stateDir: harness.stateDir,
       overrides: { proposeOnFirstOpen: true },
     });
-    expect((await getJson(`${again.url}/api/jobs`)).body).toEqual([]);
+    const known = (await getJson(`${again.url}/api/jobs`)).body as any[];
+    expect(known.map(({ job, state }) => [job, state])).toEqual([["starting-point-1", "done"]]);
     expect(again.calls.proposes).toEqual([]);
     expect(((await getJson(`${again.url}/api/state`)).body as any).decisions).toEqual(PROPOSED);
   });

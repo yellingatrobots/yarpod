@@ -29,7 +29,8 @@ import { master } from "./master.ts";
 import { checkPreparedLoaded, prepare, wordlessTakes } from "./prepare.ts";
 import { probeVideo } from "./probe.ts";
 import { openProposals } from "./proposals.ts";
-import { openStore, stateDirOf } from "./store.ts";
+import { openCredits } from "./credits.ts";
+import { openStore, stateDirOf, type LogSize } from "./store.ts";
 import { openVoice } from "./voice.ts";
 
 const PORT_DEFAULT = 4930;
@@ -150,6 +151,13 @@ function answerStarting(response: ServerResponse): void {
   response.end("yarpod is starting\n");
 }
 
+/** What the event log holds and how large it is: watched, since every action adds to it. */
+export function sizeLine({ events, bytes, types }: LogSize): string {
+  const each = types.map(([type, count]) => `${count} ${type}`).join(", ");
+  const kilobytes = (bytes / 1000).toFixed(1);
+  return `yarpod: event log: ${events} events, ${kilobytes} KB${each === "" ? "" : ` (${each})`}`;
+}
+
 /**
  * Serve one episode. `assist` holds the two functions that are loaded by
  * name; `prepared` the takes the episode must be found to use.
@@ -207,12 +215,16 @@ export async function serve(
         now: () => new Date(),
         // The Comfy key, as generation finds it, is struck out of every line of the log.
         secret: () => apiKeyIfAny(),
+        defaults: modules.defaultDecisions(episode),
+        log: (message) => console.error(message),
       }),
       episode,
       parseDecisions: modules.parseDecisions,
       DecisionError: modules.DecisionError,
       log: (message) => console.error(message),
     });
+    console.log(sizeLine(store.size));
+    const ledger = await openCredits(store, join(stateDir, "ledger.jsonl"));
     const cacheDir = join(stateDir, "cache");
     await mkdir(cacheDir, { recursive: true });
     serving = createApp({
@@ -220,7 +232,7 @@ export async function serve(
       store,
       ...modules,
       ...assist,
-      generate: openGeneration({ stateDir }),
+      generate: openGeneration({ ledger }),
       master: (mov) => master(mov),
       probe: probeVideo,
       proposals: openProposals(join(stateDir, "proposals")),

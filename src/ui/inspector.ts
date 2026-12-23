@@ -13,7 +13,6 @@ import type { State } from "./timeline.ts";
 import { esc, hostName, icon, signedFrames } from "./view.ts";
 
 type Prompt = "stillPrompt" | "motionPrompt";
-export type History = Map<string, Partial<Record<Prompt, string>>>;
 interface Actions {
   put: (decision: Decision) => Promise<Decision | undefined>;
   jump: (source: number) => void;
@@ -181,7 +180,6 @@ function change(
   state: State,
   d: Decision,
   input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
-  history: History,
 ): Decision {
   const { name, value } = input;
   if (d.kind === "segment" && name === "title") return { ...d, title: value };
@@ -215,7 +213,6 @@ function change(
     if (name === "musicHeadFrames")
       return { ...d, slot: { ...d.slot, musicHeadFrames: Number(value) } };
     if (name === "stillPrompt" || name === "motionPrompt") {
-      history.set(d.id, { ...history.get(d.id), [name]: d.slot[name] });
       return { ...d, slot: { ...d.slot, [name]: value } };
     }
   }
@@ -234,7 +231,6 @@ export function bindInspector(
   root: HTMLElement,
   state: State,
   selected: Decision,
-  history: History,
   actions: Actions,
 ) {
   let fieldSave: Promise<Decision | undefined> | undefined;
@@ -247,7 +243,7 @@ export function bindInspector(
     ))
       return;
     if (!input.reportValidity()) return;
-    fieldSave = actions.put(change(state, selected, input, history));
+    fieldSave = actions.put(change(state, selected, input));
   };
   root.onclick = async (event) => {
     if (!(event.target instanceof Element)) return;
@@ -261,10 +257,9 @@ export function bindInspector(
       return actions.slot(button, d, count);
     const undo = button.dataset.undo;
     if ((undo === "stillPrompt" || undo === "motionPrompt") && "slot" in d) {
-      const value = history.get(d.id)?.[undo];
+      const value = state.undo[d.id]?.[undo];
       if (value === undefined) return actions.notify("No prompt edit to undo");
-      if (await actions.put({ ...d, slot: { ...d.slot, [undo]: value } }))
-        delete history.get(d.id)?.[undo];
+      await actions.put({ ...d, slot: { ...d.slot, [undo]: value } });
       return;
     }
     const field = button.closest<HTMLElement>(".timing")?.dataset.field;

@@ -24,6 +24,7 @@ import {
 function screen(decisions: readonly Decision[], episode = episodeOf([{ frames: 800 }])): State {
   return {
     revision: 1,
+    undo: {},
     episode: {
       number: episode.number,
       frames: episode.frames,

@@ -13,10 +13,6 @@ const labels: Record<Kind, string> = {
 };
 
 type Finish = (event: Job) => void;
-interface Owner {
-  id: string;
-  label: string;
-}
 export type Jobs = ReturnType<typeof jobs>;
 
 /** A completion can beat its POST response. A snapshot can arrive after either. */
@@ -32,10 +28,18 @@ export function jobBook() {
   return {
     latest,
     receive(event: Job, snapshot = false) {
-      const previous = latest.get(event.job);
-      if (previous && (previous.state !== "running" || (snapshot && event.state === "running")))
-        return false;
-      latest.set(event.job, event);
+      const known = latest.get(event.job);
+      // Only the list says when a job was asked for, and what its slot is called now.
+      const about = snapshot ? event : known;
+      const { slot = event.slot, time } = about ?? {};
+      if (known) latest.set(event.job, { ...known, ...(slot && { slot }), ...(time && { time }) });
+      const previous = known;
+      // What is done stays done. What failed can be gone on with by the next start of the
+      // server, under the same job. A list can be older than what the stream said since.
+      if (previous?.state === "done") return false;
+      if (previous && snapshot && event.state === "running") return false;
+      if (previous?.state === "failed" && event.state === "failed") return false;
+      latest.set(event.job, { ...event, ...(slot && { slot }), ...(time && { time }) });
       deliver(event);
       return true;
     },
@@ -68,7 +72,7 @@ function detail(event: Job) {
         ? `<span title="${esc(event.result.media.path)}">Video in slot</span>`
         : esc(event.result.refused);
     case "stills":
-      return `${event.result.candidates.filter((c) => "file" in c).length} of ${event.result.candidates.length} stills ready`;
+      return `${event.result.candidates.filter((c) => c && "file" in c).length} of ${event.result.candidates.length} stills ready`;
     case "bakeoff":
       return `${event.result.filter((c) => "media" in c).length} of ${event.result.length} videos ready`;
   }
@@ -86,9 +90,10 @@ export function jobs(
   notify: (message: string) => void,
   proposed: () => void,
   pricesChanged: () => void,
+  /** What a slot is called now; undefined for one that is gone. */
+  slotName: (id: string) => string | undefined = () => undefined,
 ) {
   const book = jobBook();
-  const owners = new Map<string, Owner>();
   const tray = el("#tray");
   const render = el<HTMLButtonElement>("#render");
   const refusal = el("#render-error");
@@ -115,20 +120,23 @@ export function jobs(
     if (rate !== ledger?.creditsPerUsd) pricesChanged();
   }
   function row(event: Job) {
-    const { state, kind, progress, job } = event;
-    const owner = owners.get(job);
+    const { state, kind, progress, slot } = event;
+    const owner = slot === undefined ? undefined : slotName(slot);
     const refused = event.state === "done" && event.kind === "video" && "refused" in event.result;
     const status = refused ? "refused" : state;
     const percent = progress === undefined ? "" : ` · ${Math.round(progress * 100)}%`;
     return `<article class="${status}"><div class="row"><b>${labels[kind]}</b><span>${status}${percent}</span></div>
       ${state === "running" && progress !== undefined ? `<progress max="1" value="${progress}"></progress>` : ""}
-      <div>${detail(event)}</div>${owner ? `<button data-act="inspect" data-id="${esc(owner.id)}">Open · ${esc(owner.label)}</button>` : ""}</article>`;
+      <div>${detail(event)}</div>${owner !== undefined && slot !== undefined ? `<button data-act="inspect" data-id="${esc(slot)}">Open · ${esc(owner)}</button>` : ""}</article>`;
   }
   function draw() {
-    const events = [...book.latest.values()].reverse();
+    // The newest first. One without a time was asked for in this page: it is newer than the list.
+    const events = [...book.latest.values()]
+      .reverse()
+      .toSorted((a, b) => (b.time ?? "9").localeCompare(a.time ?? "9"));
     const active = events.filter((job) => job.state === "running");
     const count = el("#jobs .count");
-    count.textContent = String(active.length || events.length);
+    count.textContent = String(active.length);
     count.classList.toggle("busy", active.length > 0);
     const final = active.find((job) => job.kind === "render");
     render.disabled = !!final;
@@ -167,14 +175,12 @@ export function jobs(
     kind: Kind,
     url: string,
     body: object,
-    watch?: { owner?: Owner; finish: Finish },
+    watch?: { slot?: string; finish: Finish },
   ) {
     const { job } = await post<{ job: string }>(url, body);
-    if (watch) {
-      if (watch.owner) owners.set(job, watch.owner);
-      book.subscribe(job, watch.finish);
-    }
-    if (!book.latest.has(job)) receive({ type: "job", job, kind, state: "running" });
+    if (watch) book.subscribe(job, watch.finish);
+    const slot = watch?.slot === undefined ? {} : { slot: watch.slot };
+    if (!book.latest.has(job)) receive({ type: "job", job, kind, ...slot, state: "running" });
     else draw();
     return job;
   }
@@ -203,6 +209,7 @@ export function jobs(
       const snapshot = await get<Job[]>("/api/jobs");
       for (const event of snapshot) receive(event, true);
       draw();
+      return snapshot;
     } catch (error) {
       notify(errorText(error));
     }
@@ -212,6 +219,7 @@ export function jobs(
     refresh,
     receive,
     start,
+    subscribe: (job: string, finish: Finish) => book.subscribe(job, finish),
     balance,
     get ledger() {
       return ledger;

@@ -425,6 +425,10 @@ function voiceOverOf(value: unknown, where: string, fail: Fail): VoiceOver {
   };
 }
 
+function choiceOf<Choice>(value: unknown, read: (value: unknown) => Choice): Choice | null {
+  return value === undefined || value === null ? null : read(value);
+}
+
 function slotOf(value: unknown, where: string, fail: Fail): Slot {
   const fields = fieldsOf(value, where, fail);
   return {
@@ -434,6 +438,13 @@ function slotOf(value: unknown, where: string, fail: Fail): Slot {
         ? null
         : voiceOverOf(fields["voiceOver"], `${where}.voiceOver`, fail),
     musicHeadFrames: frameOf(fields["musicHeadFrames"], `${where}.musicHeadFrames`, fail),
+    // Slots from before 2026-12-24 do not have the three choices.
+    still: choiceOf(fields["still"], (value) => textOf(value, `${where}.still`, fail)),
+    model: choiceOf(fields["model"], (value) => textOf(value, `${where}.model`, fail)),
+    seconds: choiceOf(fields["seconds"], (value) => {
+      if (value !== 8 && value !== 12) return fail(`${where}.seconds`, "is neither 8 nor 12");
+      return value;
+    }),
     stillPrompt: textOf(fields["stillPrompt"], `${where}.stillPrompt`, fail),
     motionPrompt: textOf(fields["motionPrompt"], `${where}.motionPrompt`, fail),
   };

@@ -15,11 +15,11 @@ import {
   correctionsOf,
   draftLesson,
   notesOf,
+  readDecisions,
   readState,
   replay,
   scoreLines,
 } from "./learn.ts";
-import { isObject } from "./schema.ts";
 import { setupFor } from "./setup.ts";
 import { line, plainText } from "./text.ts";
 
@@ -203,10 +203,7 @@ export async function main(
     }
     const { loadEpisode, parseDecisions = parseSavedDecisions } = dependencies ?? (await modules());
     const episode = await loadEpisode(resolve(folder));
-    const path = join(episode.dir, "yarpod", "decisions.json");
-    const saved: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (!isObject(saved)) throw new Error(`Invalid saved decisions: ${path}`);
-    const decisions = parseDecisions(saved.decisions, episode);
+    const { decisions } = await readDecisions(join(episode.dir, "yarpod"), episode, parseDecisions);
     const { topic, bullets } = await setupFor(episode, decisions, input, { runner });
     return [topic, ...bullets.map((bullet) => `- ${bullet}`)].join("\n");
   }

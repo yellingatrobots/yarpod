@@ -1,7 +1,7 @@
 // Goal: what a click in a slot's inspector asks for is what was on the screen
-// when it was made. Generate sends the number that was in the box at the
-// click and leaves the owner's chosen number alone; a click on a candidate
-// whose set was replaced picks nothing.
+// when it was made, and more stills can be asked for at any time. Generate
+// sends the number that was in the box at the click and leaves the owner's
+// chosen number alone; a click on a candidate picks its own set's picture.
 // Method: the slot panel itself over a stand-in page whose every element
 // takes what is written to it, a stand-in list of sets, and jobs that keep
 // what they were asked to start.
@@ -13,6 +13,8 @@ import type { Jobs } from "../../src/ui/jobs.ts";
 import { slots } from "../../src/ui/slots.ts";
 import { COUNT_HELP, type StillSets } from "../../src/ui/stills.ts";
 import type { State } from "../../src/ui/timeline.ts";
+import type { VideoLists, Videos } from "../../src/ui/videos.ts";
+import { StandInNode } from "./nodes.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -55,33 +57,25 @@ const setOf = (job: string, file: string): StillsSet => ({
 });
 
 async function panel(chosen: number) {
-  const element = (): Record<string, unknown> => ({
-    innerHTML: "",
-    textContent: "",
-    children: [],
-    dataset: {},
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    setAttribute() {},
-    removeAttribute() {},
-  });
-  const elements = new Map<string, Record<string, unknown>>();
+  const elements = new Map<string, StandInNode>();
   vi.stubGlobal("document", {
     activeElement: null,
+    createElement: () => new StandInNode(),
     querySelectorAll: () => [],
     querySelector(selector: string) {
-      if (!elements.has(selector)) elements.set(selector, element());
+      if (!elements.has(selector)) elements.set(selector, new StandInNode());
       return elements.get(selector);
     },
   });
+  const answers: Record<string, unknown> = { "/api/models": [model], "/api/setups": {} };
   vi.stubGlobal("fetch", async (url: string) => {
-    expect(url).toBe("/api/models");
-    return { ok: true, json: async () => [model] };
+    expect(answers).toHaveProperty([url]);
+    return { ok: true, json: async () => answers[url] };
   });
   const starts: { kind: string; url: string; body: unknown }[] = [];
-  const expected: unknown[][] = [];
   const notes: string[] = [];
-  const shown: { set: StillsSet | undefined } = { set: undefined };
+  const shown = { sets: [] as StillsSet[], reads: 0, made: { videos: [], bakeoffs: [] } as Videos };
+  let selected = segment;
   const jobs = {
     ledger: { creditsPerUsd: 211, ceilingCredits: 6330, reservedCredits: 0 },
     async start(kind: string, url: string, body: unknown) {
@@ -93,34 +87,45 @@ async function panel(chosen: number) {
   const stills = {
     count: chosen,
     stale: undefined,
-    of: () => shown.set,
-    making: () => false,
+    of: () => shown.sets,
     take: () => true,
-    refresh: async () => {},
-    expect: (...taken: unknown[]) => expected.push(taken),
+    refresh: async () => void (shown.reads += 1),
   } as unknown as StillSets;
-  const state = { revision: 1, decisions: [show, segment] } as unknown as State;
+  const state = () => ({ revision: 1, undo: {}, decisions: [show, selected] }) as unknown as State;
+  const videos = {
+    what: "Videos",
+    stale: undefined,
+    of: () => shown.made,
+    refresh: async () => void (shown.reads += 1),
+  } as unknown as VideoLists;
   const slot = slots(jobs, {
-    state: () => state,
-    selected: () => segment,
-    put: async (d) => d,
-    history: new Map(),
+    state,
+    selected: () => selected,
+    // As the server does: what is saved is the decision from then on.
+    async put(d) {
+      selected = d as SegmentDecision;
+      return d;
+    },
+    apply() {},
     notify: (note) => notes.push(note),
     stills,
+    videos,
   });
   // The models are in: a video can be asked for once a still is picked.
   await vi.waitFor(() =>
     expect(String(elements.get('[data-slot="models"]')?.innerHTML)).toContain("Kling"),
   );
   const click = async (dataset: Record<string, string>, count?: number) => {
-    slot.action({ dataset } as unknown as HTMLButtonElement, segment, count);
+    slot.action({ dataset } as unknown as HTMLButtonElement, selected, count);
     await new Promise((done) => setTimeout(done, 0));
   };
-  return { click, starts, expected, notes, shown, stills };
+  const button = elements.get('[data-slot="stills"]') as unknown as HTMLButtonElement;
+  const text = (selector: string) => elements.get(selector)!;
+  return { click, starts, notes, shown, stills, button, text, slotNow: () => selected.slot };
 }
 
 it("asks for the number of stills that was in the box at the click, and leaves the chosen number as it is", async () => {
-  const { click, starts, expected, notes, stills } = await panel(1);
+  const { click, starts, notes, shown, stills } = await panel(1);
   await click({ slot: "stills" }, 6);
   expect(starts).toEqual([
     {
@@ -129,8 +134,8 @@ it("asks for the number of stills that was in the box at the click, and leaves t
       body: { prompt: "A hand lifts a robot.", count: 6 },
     },
   ]);
-  // The set is shown at once with six places, under the job the server named.
-  expect(expected).toEqual([[{ slot: "segment-10" }, "stills-9", "A hand lifts a robot.", 6]]);
+  // The set is in the log: the page reads it from there.
+  expect(shown.reads).toBe(1);
   expect(stills.count).toBe(1);
   expect(notes).toEqual([]);
 });
@@ -138,23 +143,40 @@ it("asks for the number of stills that was in the box at the click, and leaves t
 it.each([undefined, 0, 7, 2.5, Number.NaN])(
   "asks for no stills when the box held %s, and says what it can hold",
   async (count) => {
-    const { click, starts, expected, notes } = await panel(3);
+    const { click, starts, notes } = await panel(3);
     await click({ slot: "stills" }, count);
-    expect([starts, expected, notes]).toEqual([[], [], [COUNT_HELP]]);
+    expect([starts, notes]).toEqual([[], [COUNT_HELP]]);
   },
 );
 
-it("picks nothing with a click on a candidate of a set that was replaced, and the picture of the one shown otherwise", async () => {
-  const { click, starts, notes, shown } = await panel(3);
-  shown.set = setOf("stills-2", "newer_1");
-  // The button was drawn for stills-1, which had another picture in this place.
-  await click({ candidate: "0", job: "stills-1" });
-  expect(notes).toEqual(["These stills changed. Pick again."]);
+it("asks for another set while one is being made", async () => {
+  const { click, starts, shown, button } = await panel(2);
+  shown.sets = [{ ...setOf("stills-1", "x"), state: "running", candidates: [null, null] }];
+  await click({ slot: "stills" }, 2);
+  await click({ slot: "stills" }, 3);
+  expect(starts.map(({ body }) => body)).toMatchObject([{ count: 2 }, { count: 3 }]);
+  expect(button.disabled).toBe(false);
+  expect(button.textContent).toBe("Generate 2 stills");
+});
+
+it("saves a pick, a length and a model in the slot, so that a page loaded again has them", async () => {
+  const { click, starts, notes, shown, slotNow } = await panel(3);
+  shown.sets = [setOf("stills-2", "newer_1"), setOf("stills-1", "older_1")];
+  await click({ candidate: "0", job: "stills-9" });
+  expect(notes).toEqual(["That picture is no longer there."]);
   await click({ slot: "video" });
   expect(notes.at(-1)).toBe("A still, model and current price are required.");
-  expect(starts).toEqual([]);
 
-  await click({ candidate: "0", job: "stills-2" });
+  await click({ candidate: "0", job: "stills-1" });
+  expect(slotNow().still).toBe("/state/generated/older_1.png");
+  await click({ seconds: "12" });
+  expect(slotNow()).toMatchObject({ seconds: 12, still: "/state/generated/older_1.png" });
+  await click({ slot: "video" });
+  // The one model there is makes no 12 s video.
+  expect(notes.at(-1)).toBe("A still, model and current price are required.");
+  await click({ seconds: "8" });
+
+  shown.sets = [setOf("stills-3", "newest_1"), ...shown.sets];
   await click({ slot: "video" });
   expect(starts).toEqual([
     {
@@ -162,16 +184,40 @@ it("picks nothing with a click on a candidate of a set that was replaced, and th
       url: "/api/slots/segment-10/video",
       body: {
         prompt: "It rises.",
-        still: "/state/generated/newer_1.png",
+        still: "/state/generated/older_1.png",
         seconds: 8,
         model: "kling",
       },
     },
   ]);
+});
 
-  // A newer set takes the place of the one picked from: the pick does not carry over.
-  shown.set = setOf("stills-3", "newest_1");
-  await click({ slot: "video" });
-  expect(notes.at(-1)).toBe("A still, model and current price are required.");
-  expect(starts).toHaveLength(1);
+it("says from the server's list what is being made, and how the last video ended", async () => {
+  const { click, shown, text } = await panel(3);
+  shown.sets = [setOf("stills-1", "older_1")];
+  await click({ candidate: "0", job: "stills-1" });
+  const button = text('[data-slot="video"]') as unknown as HTMLButtonElement;
+  expect([button.disabled, button.textContent]).toEqual([false, "Generate video · $0.47"]);
+  const asked = {
+    job: "video-1",
+    slot: "segment-10",
+    model: "kling",
+    seconds: 8,
+    still: "a",
+    prompt: "p",
+    time: "2026-12-16T12:00:00.000Z",
+  } as const;
+  const show = async (...videos: Videos["videos"]) => {
+    shown.made = { videos, bakeoffs: [] };
+    await click({ candidate: "0", job: "stills-1" });
+    return text("#outcome").innerHTML;
+  };
+  expect(await show({ ...asked, state: "running", outcome: null })).toContain("Making a video");
+  expect([button.disabled, button.textContent]).toEqual([true, "Generating video…"]);
+  const refused = { ...asked, state: "done", outcome: { refused: "<No>" } } as const;
+  expect(await show(refused)).toContain("Refused: &lt;No&gt;");
+  expect(button.disabled).toBe(false);
+  // Only the last one counts, and one that is in the slot says nothing more.
+  const placed = { ...asked, state: "done", outcome: { file: "/v.mp4", credits: 1 } } as const;
+  expect(await show(placed, refused)).not.toContain("Refused");
 });

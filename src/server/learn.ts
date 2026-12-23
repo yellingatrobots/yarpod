@@ -11,7 +11,7 @@ import { frameToSeconds } from "../core/time.ts";
 import type { Decision, Episode } from "../core/types.ts";
 import { RequestError } from "./ops.ts";
 import { RUNNERS } from "./requests.ts";
-import { isNotWritable, writeWhole } from "./store.ts";
+import { isNotWritable, writeWhole, type Store } from "./store.ts";
 
 /** What the server takes from assist's Learn, and the file accepting replaces. */
 export interface LearnDeps {
@@ -67,20 +67,28 @@ export interface Draft {
 }
 
 export interface Lessons {
-  /** Keep a draft under the next number, which is returned. Never replaces one. */
-  add(draft: { instructions: string; base: string; createdAt: string }): Promise<number>;
+  /** Keep a draft under the next number, above `after` too, which is returned. Never replaces one. */
+  add(
+    draft: { instructions: string; base: string; createdAt: string },
+    after?: number,
+  ): Promise<number>;
   /** The draft with this name, or null when there is none. */
   read(name: string): Promise<Draft | null>;
+  /** Where the draft with this name is written for the owner to read. */
+  pathOf(name: string): string;
 }
 
 const DRAFT_NAME = /^[1-9]\d{0,8}$/;
 const DRAFT_FILE = /^([1-9]\d{0,8})\.md$/;
 
 export function openLessons(dir: string): Lessons {
+  const pathOf = (name: string) => join(dir, `${name}.md`);
   return {
-    async add(draft) {
+    pathOf,
+
+    async add(draft, after = 0) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      let last = 0;
+      let last = after;
       for (const name of await readdir(dir)) {
         const match = DRAFT_FILE.exec(name);
         if (match !== null) last = Math.max(last, Number(match[1]));
@@ -118,35 +126,40 @@ export function openLessons(dir: string): Lessons {
   };
 }
 
-// The job
-
-/** The number in the last `proposal-applied` line of the event log, or null when there is none. */
-export async function appliedProposalNumber(eventsPath: string): Promise<number | null> {
-  let text: string;
-  try {
-    text = await readFile(eventsPath, "utf8");
-  } catch (error) {
-    if (isMissing(error)) return null;
-    throw error;
-  }
-  let applied: number | null = null;
-  for (const [index, line] of text.split("\n").entries()) {
-    if (line.trim() === "") continue;
-    let event: unknown;
-    try {
-      event = JSON.parse(line);
-    } catch (error) {
-      throw new Error(`${eventsPath} line ${index + 1} is not JSON`, { cause: error });
-    }
-    if (typeof event !== "object" || event === null) continue;
-    if (!("type" in event) || event.type !== "proposal-applied") continue;
-    if (!("proposal" in event) || !Number.isInteger(event.proposal)) {
-      throw new Error(`${eventsPath} line ${index + 1}: a proposal was applied without its number`);
-    }
-    applied = Number(event.proposal);
-  }
-  return applied;
+/**
+ * The drafts with what each holds in the event log. The files are written as
+ * well, for the owner to read; a draft of an older yarpod has only its files.
+ */
+export function lessonsInLog(store: Pick<Store, "events" | "record">, files: Lessons): Lessons {
+  return {
+    pathOf: (name) => files.pathOf(name),
+    async add(draft) {
+      const numbers = store
+        .events()
+        .flatMap(({ type, fields }) =>
+          type === "lesson-drafted" && typeof fields.lesson === "number" ? [fields.lesson] : [],
+        );
+      const lesson = await files.add(draft, Math.max(0, ...numbers));
+      await store.record({ type: "lesson-drafted", lesson, ...draft });
+      return lesson;
+    },
+    async read(name) {
+      const event = store
+        .events()
+        .findLast(
+          ({ type, fields }) => type === "lesson-drafted" && String(fields.lesson) === name,
+        );
+      if (event === undefined) return files.read(name);
+      const { instructions, base } = event.fields;
+      if (typeof instructions !== "string" || typeof base !== "string") {
+        throw new Error(`the event log, line ${event.line}: a draft without its text or its base`);
+      }
+      return { n: Number(name), path: files.pathOf(name), instructions, base };
+    },
+  };
 }
+
+// The job
 
 /**
  * The state as Learn should read it when the log says which proposal was
@@ -205,7 +218,7 @@ export async function runLearn(
 ): Promise<LearnResult> {
   const { episode, stateDir } = context;
   const state = await deps.readState(stateDir, episode, context.parseDecisions);
-  const appliedNumber = await appliedProposalNumber(join(stateDir, "events.jsonl"));
+  const appliedNumber = state.applied ?? null;
   const applied =
     appliedNumber === null
       ? undefined

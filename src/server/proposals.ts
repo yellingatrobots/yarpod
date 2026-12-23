@@ -1,11 +1,17 @@
 /**
- * The proposer's runs as kept on disk, `<state>/proposals/<n>.json`, and what
- * applying one does to the slots the owner has already filled.
+ * The proposer's runs and what applying one does to the slots the owner has
+ * already filled. What a run proposed is in the event log. Its file,
+ * `<state>/proposals/<n>.json`, holds the whole conversation as well, for
+ * Learn and for the owner's eyes only; a run of an older yarpod, or of
+ * `src/assist/main.ts`, has only its file.
  */
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assert } from "../core/assert.ts";
+import type { StoredEvent } from "../core/events.ts";
+import { MUSIC_HEAD_FRAMES_DEFAULT } from "../core/rules.ts";
+import { contains } from "../core/time.ts";
 import type { Decision, Slot } from "../core/types.ts";
 
 /** A proposal as read back. `decisions` is untrusted until `parseDecisions` has seen it. */
@@ -31,8 +37,8 @@ export interface Proposals {
   numbers(): Promise<number[]>;
   /** The proposal with this number, or null when there is none. */
   read(n: number): Promise<StoredProposal | null>;
-  /** Keep a run under the next number, which is returned. Never replaces one. */
-  add(proposal: NewProposal): Promise<number>;
+  /** Keep a run under the next number, above `last` too, which is returned. Never replaces one. */
+  add(proposal: NewProposal, last?: number): Promise<number>;
 }
 
 const FILE = /^([1-9]\d{0,8})\.json$/;
@@ -99,12 +105,12 @@ export function openProposals(dir: string): Proposals {
       };
     },
 
-    async add(proposal) {
+    async add(proposal, last = 0) {
       // The log holds the whole conversation: the owner's eyes only.
       await mkdir(dir, { recursive: true, mode: 0o700 });
       // Another run may take a number between the listing and the write.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const n = ((await numbers()).at(-1) ?? 0) + 1;
+        const n = Math.max(last, (await numbers()).at(-1) ?? 0) + 1;
         const text = `${JSON.stringify({ n, ...proposal }, null, 2)}\n`;
         try {
           await writeFile(join(dir, `${n}.json`), text, { mode: 0o600, flag: "wx" });
@@ -123,9 +129,62 @@ export function openProposals(dir: string): Proposals {
 type Slotted = Extract<Decision, { kind: "segment" | "closing" }>;
 type Segment = Extract<Decision, { kind: "segment" }>;
 
-/** Whether a slot holds something that was made, as opposed to written. */
+/** Whether a slot holds anything that was made, picked or written for it. */
 export function isFilled(slot: Slot): boolean {
-  return slot.video !== null || slot.voiceOver !== null;
+  return (
+    slot.video !== null ||
+    slot.voiceOver !== null ||
+    slot.still !== null ||
+    slot.model !== null ||
+    slot.seconds !== null ||
+    slot.musicHeadFrames !== MUSIC_HEAD_FRAMES_DEFAULT ||
+    slot.stillPrompt !== "" ||
+    slot.motionPrompt !== ""
+  );
+}
+
+/**
+ * The frame nearest to `at` where a segment can stand among these decisions:
+ * in the show, in no cut, and where no other segment starts. `at` itself when
+ * there is none, for the parser to say what is wrong.
+ */
+function placeNear(at: number, decisions: readonly Decision[]): number {
+  const show = decisions.find((decision) => decision.kind === "show");
+  if (show === undefined) return at;
+  const cuts = decisions.filter((decision) => decision.kind === "cut");
+  const taken = new Set(
+    decisions.flatMap((decision) => (decision.kind === "segment" ? [decision.at] : [])),
+  );
+  const { start, end } = show.range;
+  const inShow = (frame: number) => start <= frame && frame < end;
+  const free = (frame: number) =>
+    inShow(frame) && !taken.has(frame) && !cuts.some(({ range }) => contains(range, frame));
+  // The nearest free frame is `at`, or beside the show's edge, a cut's edge or a run of segments.
+  const edges = [at, start, end - 1, ...cuts.flatMap(({ range }) => [range.start - 1, range.end])];
+  const near: number[] = [];
+  for (const edge of edges) {
+    for (let step = 0; step <= taken.size; step += 1) near.push(edge - step, edge + step);
+  }
+  const [nearest] = near
+    .filter(free)
+    .toSorted((a, b) => Math.abs(a - at) - Math.abs(b - at) || a - b);
+  return nearest ?? at;
+}
+
+/** For each slot whose contents are kept by `carrySlots`, the decision that holds them after it. */
+export function carriedSlots(
+  before: readonly Decision[],
+  after: readonly Decision[],
+  used: ReadonlySet<string> = new Set(),
+): Record<string, string> {
+  const carried: Record<string, string> = {};
+  for (const from of before) {
+    if (!("slot" in from) || !(isFilled(from.slot) || used.has(from.id))) continue;
+    const to = after.find((decision) => "slot" in decision && decision.slot === from.slot);
+    assert(to !== undefined, `the contents of ${from.id} are kept`);
+    carried[from.id] = to.id;
+  }
+  return carried;
 }
 
 function freeId(id: string, taken: ReadonlySet<string>): string {
@@ -141,25 +200,34 @@ function freeId(id: string, taken: ReadonlySet<string>): string {
  * The proposal's decisions, with every filled slot of the current ones
  * carried over: a segment's to the proposal's segment nearest in time that
  * no nearer filled slot has taken, the closing's to the closing. A filled
- * slot the proposal has no place for stays as the decision it was in, so
- * nothing that was made is dropped by applying a proposal. The art decision
+ * slot the proposal has no place for stays as the decision it was in, moved
+ * to the nearest frame the proposal leaves it when it would stand in a cut or
+ * outside the show: nothing is dropped by applying a proposal. The art decision
  * is kept as it is: its prompts are the owner's, and no proposer writes one.
+ * A slot that something was made for (`used`) counts as filled: its stills and
+ * videos, and a recording under way, are found by the slot.
  */
 export function carrySlots(
   current: readonly Decision[],
   proposed: readonly Decision[],
+  used: ReadonlySet<string> = new Set(),
 ): Decision[] {
+  const isKept = ({ id, slot }: Slotted) => isFilled(slot) || used.has(id);
   const offered = proposed.filter((decision) => decision.kind !== "art");
   const result: Decision[] = [...offered];
   const ids = new Set(result.map((decision) => decision.id));
   const keep = (decision: Slotted): void => {
     const id = freeId(decision.id, ids);
     ids.add(id);
-    result.push({ ...decision, id });
+    result.push(
+      decision.kind === "segment"
+        ? { ...decision, id, at: placeNear(decision.at, result) }
+        : { ...decision, id },
+    );
   };
 
   const closing = current.find((decision) => decision.kind === "closing");
-  if (closing !== undefined && isFilled(closing.slot)) {
+  if (closing !== undefined && isKept(closing)) {
     const index = result.findIndex((decision) => decision.kind === "closing");
     const target = result[index];
     if (target?.kind === "closing") result[index] = { ...target, slot: closing.slot };
@@ -167,7 +235,7 @@ export function carrySlots(
   }
 
   const filled = current.filter(
-    (decision): decision is Segment => decision.kind === "segment" && isFilled(decision.slot),
+    (decision): decision is Segment => decision.kind === "segment" && isKept(decision),
   );
   const pairs: { from: Segment; index: number; distance: number }[] = [];
   for (const from of filled) {
@@ -203,4 +271,24 @@ export function sameButArt(one: readonly Decision[], other: readonly Decision[])
   const rest = (decisions: readonly Decision[]) =>
     decisions.filter((decision) => decision.kind !== "art");
   return isDeepStrictEqual(rest(one), rest(other));
+}
+
+/** What a run proposed, from its `proposal-made` event; null for one that has only its file. */
+export function proposalInLog(events: readonly StoredEvent[], n: number): StoredProposal | null {
+  const event = events.find(({ type, fields }) => type === "proposal-made" && fields.n === n);
+  if (event === undefined) return null;
+  const { note, runner, createdAt, decisions } = event.fields;
+  if (typeof note !== "string" || typeof runner !== "string" || typeof createdAt !== "string") {
+    throw new Error(
+      `the event log, line ${event.line}: a proposal without its note, runner or time`,
+    );
+  }
+  return { n, note, runner, createdAt, decisions };
+}
+
+/** The numbers of the runs that are in the log. */
+export function proposalsInLog(events: readonly StoredEvent[]): number[] {
+  return events.flatMap(({ type, fields }) =>
+    type === "proposal-made" && typeof fields.n === "number" ? [fields.n] : [],
+  );
 }

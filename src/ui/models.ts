@@ -92,7 +92,7 @@ export function failure(result: { refused: string } | { failed: string }) {
 }
 
 export function compareVideos(
-  results: BakeResult[],
+  results: readonly BakeResult[],
   models: Model[],
   pick: (media: Media) => Promise<boolean>,
   notify: (message: string) => void,

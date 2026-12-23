@@ -89,8 +89,8 @@ owner then watches the show down and changes what he disagrees with.
     event-sourced: every action is a command that appends events, the
     state is rebuilt by replaying the log, and all that is shown is a
     projection of it. A refresh of the page changes nothing. Every still
-    and its prompt stays. The plan and what is not built are in
-    `docs/design/event-log.md`.
+    and its prompt stays. A start goes on with all work that has not ended.
+    `docs/design/event-log.md` says what is in the log and what is not.
 
 ## Assumed during the build, reviewed with the owner on 2026-12-17
 
@@ -231,16 +231,11 @@ bumpers inserted, closing.
 - The order of the model picker, once the owner has watched the bake-off
   (`explore/bakeoff/`).
 - podio as a component (ADR 0005): its interface is not designed.
-- The event log as the episode (ADR 0006) is decided and not built. Until
-  it is, the server starts from `decisions.json`, and the state listed in
-  `docs/design/event-log.md` is lost on a refresh or a restart.
-- Lineage (ADR 0004): not in the log yet are a segment's setup asked from a
-  model, a voice-over recording that was abandoned, and what each model of a
-  bake-off cost.
-- A slot does not keep which still was picked; a reload loses it. The
-  stills themselves are shown again after a reload and after a restart.
-- A new set of stills takes the place of the one before it on the page.
-  The earlier pictures stay in `generated/` and are not shown.
+- Lineage (ADR 0004): not in the log is what each model of a bake-off cost
+  in the end. What was reserved for it is.
+- `src/assist/main.ts` (the `learn` and `setup` commands) reads the state in
+  the episode folder only. An episode that cannot be written to keeps its
+  state elsewhere, and the commands do not find it.
 
 ## Queued by the owner
 
@@ -278,16 +273,13 @@ Found by the reviews in `docs/research/` (26 to 34) and not fixed:
 
 - A key escaped twice survives redaction, and the event log's redaction is
   off when the key file cannot be read.
-- A ledger file removed while the server runs resets the episode's total.
-- A job can save after its server has closed.
-- A reload loses a running recording's Stop and a finished lesson's Accept.
-- A line of the event log torn by a full disk is not repaired.
-- Enhance in one tab can overwrite a prompt saved in another.
+- A video that is copied to the library when the server stops can be there
+  twice, or in part under its final name: the next start files it again
+  under the next number.
+- A write to the event log that fails, whose removal fails too, is still in
+  the log if the server stops before its next write. It is reported.
 - A cover leg with a picture override can show one host on both sides of a
   cut.
-- The Art panel reads the filed cover and thumbnail when it opens. When that
-  answer comes after a candidate was filed, the panel shows the picture
-  filed before it (found by review, 2026-12-23).
 - Cut tuning, left from `docs/research/34-review-trim-fixes.md`: a held move
   is given up when a job's change arrives at the same moment; a correction
   made while a refused save is still out is lost with it; a loop can stop

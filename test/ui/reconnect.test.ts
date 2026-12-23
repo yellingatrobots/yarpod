@@ -201,7 +201,8 @@ it("reads state and jobs once per recovery, then follows live changes", async ()
   const { first, streams, status, refresh, refreshJobs, job } = page();
   first.open();
   expect(status).not.toHaveBeenCalled();
-  expect(refreshJobs).toHaveBeenCalledTimes(1);
+  // Before there is a stream, and when the first one opens: a job can end between the two.
+  expect(refreshJobs).toHaveBeenCalledTimes(2);
   for (const failure of [EventSource.CONNECTING, EventSource.CLOSED]) {
     vi.clearAllMocks();
     streams.at(-1)!.fail(failure);

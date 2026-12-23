@@ -1,4 +1,4 @@
-import { post, type Job, type Lesson } from "./api.ts";
+import { get, post, type Job, type Lesson } from "./api.ts";
 import type { Jobs } from "./jobs.ts";
 import { el, errorText, esc, panel } from "./view.ts";
 
@@ -31,18 +31,30 @@ export function learn(jobs: Jobs, notify: (message: string) => void, recording: 
   const accept = el<HTMLButtonElement>("#accept-lesson");
   const dismiss = el<HTMLButtonElement>("#dismiss-lesson");
   let result: Lesson | undefined;
+  /** The Learn job whose lesson is shown. */
+  let shown: string | undefined;
+  /** Which question for the waiting lesson counts: none that was asked before something changed. */
+  let asked = 0;
+  function busy() {
+    asked += 1;
+    button.disabled = true;
+    button.classList.add("busy");
+    button.textContent = "Learning…";
+  }
 
   function idle() {
+    asked += 1;
     result = undefined;
     button.disabled = false;
     button.classList.remove("busy");
     button.textContent = "Learn";
     if (!root.hidden) panel();
   }
-  function finished(job: Job) {
+  function finished(job: Job, show = true) {
     if (job.state === "failed") return idle();
     if (job.state !== "done" || job.kind !== "learn") throw Error("Expected a finished Learn job");
     result = job.result;
+    shown = job.job;
     button.disabled = false;
     button.classList.remove("busy");
     button.textContent = "Review lesson";
@@ -52,6 +64,7 @@ export function learn(jobs: Jobs, notify: (message: string) => void, recording: 
     status.textContent = accept.hidden
       ? "No changes proposed."
       : "Accept updates the proposer’s instructions.";
+    if (!show) return;
     if (recording() || document.querySelector(".panel:not([hidden]), dialog[open]"))
       notify("Learn finished · Review lesson");
     else panel("lesson");
@@ -59,17 +72,25 @@ export function learn(jobs: Jobs, notify: (message: string) => void, recording: 
   }
   button.onclick = async () => {
     if (result) return panel(root.hidden ? "lesson" : undefined);
-    button.disabled = true;
-    button.classList.add("busy");
-    button.textContent = "Learning…";
+    busy();
     try {
-      await jobs.start("learn", "/api/learn", { replay: true }, { finish: finished });
+      const finish = (job: Job) => finished(job);
+      await jobs.start("learn", "/api/learn", { replay: true }, { finish });
     } catch (error) {
       idle();
       notify(errorText(error));
     }
   };
-  dismiss.onclick = idle;
+  dismiss.onclick = async () => {
+    try {
+      const { job } = await post<{ job: Job | null }>("/api/learn/dismiss", { job: shown });
+      idle();
+      // Another page can have learned since: that lesson still waits.
+      if (job !== null) finished(job, false);
+    } catch (error) {
+      notify(errorText(error));
+    }
+  };
   accept.onclick = async () => {
     if (!result?.lesson || !result.diff) throw Error("No lesson to accept");
     dismiss.disabled = accept.disabled = true;
@@ -87,5 +108,26 @@ export function learn(jobs: Jobs, notify: (message: string) => void, recording: 
     } finally {
       dismiss.disabled = accept.disabled = false;
     }
+  };
+  return {
+    /** A page that was loaded again has the lesson that waits, or the Learn that runs. */
+    async adopt(list: readonly Job[], open = false) {
+      if (result) return;
+      const running = list.findLast(({ kind, state }) => kind === "learn" && state === "running");
+      if (running) {
+        if (button.disabled) return;
+        busy();
+        return jobs.subscribe(running.job, (job) => finished(job));
+      }
+      const mine = ++asked;
+      try {
+        const { job } = await get<{ job: Job | null }>("/api/learn");
+        if (mine !== asked || result || job === null) return;
+        finished(job, false);
+        if (open && !document.querySelector(".panel:not([hidden])")) panel("lesson");
+      } catch (error) {
+        notify(errorText(error));
+      }
+    },
   };
 }

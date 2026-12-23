@@ -27,7 +27,7 @@ export function deviceId(devices: Device[], name: string | null) {
   return devices.find((device) => device.name === name)?.id ?? "";
 }
 
-export function finalizer(jobs: Pick<Jobs, "start">, changed: (id: string) => void) {
+export function finalizer(jobs: Pick<Jobs, "start" | "subscribe">, changed: (id: string) => void) {
   type Submission = { recording: string; status: "running" | "updating" | { error: string } };
   const submitted = new Map<string, Submission>();
   const counts = new Map<string, number>();
@@ -38,6 +38,22 @@ export function finalizer(jobs: Pick<Jobs, "start">, changed: (id: string) => vo
     if (counts.has(media.path)) return false;
     counts.set(media.path, bleeps);
     return true;
+  }
+  function ended(slot: string, submission: Submission, job: Job) {
+    if (job.state === "done") {
+      observe(job);
+      submission.status = "updating";
+    } else submission.status = { error: job.message ?? "Finalize failed" };
+    changed(slot);
+  }
+  /** A page that was loaded again goes on with a Finalize that runs. */
+  function adopt(d: Slotted, job: string) {
+    const take = d.slot.voiceOver;
+    if (!take || submitted.get(d.id)?.status === "running") return;
+    const submission: Submission = { recording: take.recorded.path, status: "running" };
+    submitted.set(d.id, submission);
+    jobs.subscribe(job, (event) => ended(d.id, submission, event));
+    changed(d.id);
   }
   async function start(d: Slotted) {
     const take = d.slot.voiceOver;
@@ -54,14 +70,8 @@ export function finalizer(jobs: Pick<Jobs, "start">, changed: (id: string) => vo
         `${route(d.id)}/finalize`,
         {},
         {
-          owner: { id: d.id, label: nameOf(d) },
-          finish(job) {
-            if (job.state === "done") {
-              observe(job);
-              submission.status = "updating";
-            } else submission.status = { error: job.message ?? "Finalize failed" };
-            changed(d.id);
-          },
+          slot: d.id,
+          finish: (job) => ended(d.id, submission, job),
         },
       );
     } catch (error) {
@@ -83,7 +93,7 @@ export function finalizer(jobs: Pick<Jobs, "start">, changed: (id: string) => vo
     const error = status?.error;
     return `<small>Not finalized</small><button class="primary" id="finalize">Finalize</button>${error ? `<p role="alert">${esc(error)}</p>` : ""}`;
   }
-  return { start, view, observe };
+  return { start, view, observe, adopt };
 }
 
 export function elapsed(ms: number) {
@@ -204,11 +214,27 @@ async function changeVoice(url: string, method: "POST" | "DELETE"): Promise<Stat
 
 /** One microphone across all slots. A job belongs to a particular take, not just its slot. */
 export function recorder(
-  jobs: Pick<Jobs, "start">,
+  jobs: Pick<Jobs, "start" | "subscribe">,
   actions: Actions & { draw: () => void; now: () => number; devices: () => Promise<Device[]> },
   change = changeVoice,
 ) {
   let operation: Operation | undefined;
+  /** podio can exit (or hit its limit) before Stop, even before the POST returns. */
+  function ended(owner: Operation["owner"]) {
+    if (operation?.owner !== owner) return;
+    if (operation.phase === "preparing") operation.ended = true;
+    else {
+      operation = undefined;
+      actions.draw();
+    }
+  }
+  /** A page that was loaded again has the Stop of a recording that runs. */
+  function adopt(owner: Operation["owner"], job: string, startedMsAgo: number) {
+    if (operation) return;
+    operation = { owner, phase: "recording", since: actions.now() - startedMsAgo };
+    jobs.subscribe(job, () => ended(owner));
+    actions.draw();
+  }
   async function start(d: Slotted, name: string | null) {
     if (operation) return;
     actions.pause();
@@ -218,16 +244,8 @@ export function recorder(
     try {
       const device = resolveDevice(await actions.devices(), name, actions.notify);
       await jobs.start("voice-over", `${route(d.id)}/start`, device ? { device } : {}, {
-        owner,
-        finish() {
-          // podio can exit (or hit its limit) before Stop, even before the POST returns.
-          if (operation?.owner !== owner) return;
-          if (operation.phase === "preparing") operation.ended = true;
-          else {
-            operation = undefined;
-            actions.draw();
-          }
-        },
+        slot: d.id,
+        finish: () => ended(owner),
       });
       if (operation?.owner === owner)
         operation = { owner, phase: "recording", since: actions.now() };
@@ -278,6 +296,7 @@ export function recorder(
     start,
     stop,
     remove,
+    adopt,
     get operation() {
       return operation;
     },
@@ -285,7 +304,7 @@ export function recorder(
 }
 
 export function voiceOver(
-  jobs: Pick<Jobs, "start">,
+  jobs: Pick<Jobs, "start" | "subscribe">,
   actions: Actions & VoiceEdits & { seek: (out: number) => void },
 ) {
   const away = el<HTMLButtonElement>("#stop-take");
@@ -426,6 +445,19 @@ export function voiceOver(
     key: trim.key,
     observe(job: Job) {
       if (finalize.observe(job)) drawStatus(actions.selected().id);
+    },
+    /** What runs for a slot, as the server lists it: a page that was loaded again goes on with it. */
+    adopt(list: readonly Job[]) {
+      for (const job of list) {
+        const d = actions.state().decisions.find(({ id }) => id === job.slot);
+        if (job.state !== "running") finalize.observe(job);
+        else if (d && "slot" in d && job.kind === "finalize") finalize.adopt(d, job.job);
+        else if (d && "slot" in d && job.kind === "voice-over") {
+          const ms = job.time === undefined ? 0 : Math.max(0, Date.now() - Date.parse(job.time));
+          mic.adopt({ id: d.id, label: nameOf(d) }, job.job, ms);
+        }
+      }
+      drawStatus(actions.selected().id);
     },
     get busy() {
       return mic.operation !== undefined;

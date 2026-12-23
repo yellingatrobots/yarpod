@@ -34,6 +34,9 @@ describe("defaults", () => {
       video: null,
       voiceOver: null,
       musicHeadFrames: 149,
+      still: null,
+      model: null,
+      seconds: null,
       stillPrompt: "",
       motionPrompt: "",
     });

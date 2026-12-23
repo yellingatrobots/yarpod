@@ -111,10 +111,8 @@ it("stops a transition after the voice, repeats it on Loop, and returns to the s
 });
 it("uses transition rolls instead of the saved ten-second cut handles", async () => {
   const { hearing, preview, world, settle, reach } = await stage({
-    "yarpod.roll.before": "10",
-    "yarpod.roll.after": "10",
-    "yarpod.transition.before": "0.5",
-    "yarpod.transition.after": "1",
+    cutRoll: { before: 10, after: 10 },
+    transitionRoll: { before: 0.5, after: 1 },
   });
   world.state = { ...screen, revision: 2 };
   world.selected = bumper;

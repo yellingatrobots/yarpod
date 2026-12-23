@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
-import { defaultCutAudio } from "../core/defaults.ts";
-import {
-  COVER_LEG_FRAMES_DEFAULT,
-  MUSIC_HEAD_FRAMES_DEFAULT,
-  MUSIC_HEAD_FRAMES_MIN,
-} from "../core/rules.ts";
+import { defaultCutAudio, emptySlot } from "../core/defaults.ts";
+import { COVER_LEG_FRAMES_DEFAULT, MUSIC_HEAD_FRAMES_MIN } from "../core/rules.ts";
 import {
   contains,
   frameToSeconds,
@@ -185,20 +181,13 @@ function segmentsOf(
     } else if (segments.some((segment) => segment.at === at)) {
       dropped.push(`${key}: duplicate segment`);
     } else {
-      const slot = {
-        video: null,
-        voiceOver: null,
-        musicHeadFrames: MUSIC_HEAD_FRAMES_DEFAULT,
-        stillPrompt: "",
-        motionPrompt: "",
-      };
       segments.push({
         kind: "segment",
         id: `segment-${at}`,
         origin: "proposer",
         at,
         title,
-        slot,
+        slot: emptySlot(),
         reason: line(item.reason),
       });
     }

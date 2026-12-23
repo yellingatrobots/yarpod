@@ -27,6 +27,7 @@ export function dismissOverlay() {
 
 /** A tool can stay open while the show plays. Never leave hidden comparisons playing. */
 export function panel(id?: string) {
+  const open = document.querySelector<HTMLElement>(".panel:not([hidden])")?.id;
   for (const node of document.querySelectorAll<HTMLElement>(".panel")) {
     if (!node.hidden && node.id === "results" && id !== node.id) {
       for (const video of node.querySelectorAll("video")) video.pause();
@@ -37,6 +38,12 @@ export function panel(id?: string) {
   }
   for (const button of document.querySelectorAll<HTMLButtonElement>("header [aria-controls]"))
     button.setAttribute("aria-expanded", String(button.getAttribute("aria-controls") === id));
+  if (open !== id) for (const listener of panelListeners) listener(id);
+}
+const panelListeners: ((id: string | undefined) => void)[] = [];
+/** Hear of the panel that is open, or that none is, whenever that changes. */
+export function onPanel(listener: (id: string | undefined) => void) {
+  panelListeners.push(listener);
 }
 export function esc(value: string) {
   return value

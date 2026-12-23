@@ -1,23 +1,21 @@
-// Goal: the page can always ask what stills there are. `GET /api/stills` has
-// the newest set for each slot and each kind of art: a place for every
-// alternate from the moment the set is asked for, each filled as its agent
-// ends, and the sets of earlier runs of the server, read from the event log.
+// Goal: no set of stills is ever lost. Any number can be asked for, also at
+// once and for one slot; each is in the log before it is answered, each
+// alternate as its agent ends; and a server that was stopped shows the same
+// afterwards and goes on with the agents that had not ended.
 // Method: real HTTP over a stand-in generator whose alternates a test ends
-// one at a time; a restart on the same state folder; the registry by itself
-// under a property.
-import { fc, test } from "@fast-check/vitest";
-import { appendFile, chmod, mkdir, rm, writeFile } from "node:fs/promises";
+// one at a time; a restart is a second server on the same state folder,
+// also after the folder was moved.
+import { chmod, cp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { STILLS_COUNT_MAX } from "../../src/core/rules.ts";
-import type { StillCandidate, StillsView } from "../../src/server/api.ts";
+import type { StillsView } from "../../src/server/api.ts";
 import type { GenerateDeps } from "../../src/server/generation.ts";
-import { createStillSets, stillsInLog } from "../../src/server/stills.ts";
 import {
+  MODELS,
   closing,
   getJson,
   jobEnd,
-  openEvents,
   postJson,
   segment,
   startServer,
@@ -35,23 +33,43 @@ async function server(options?: HarnessOptions): Promise<Harness> {
   open.push(harness);
   return harness;
 }
+async function close(harness: Harness): Promise<void> {
+  open = open.filter((one) => one !== harness);
+  await harness.close();
+}
 afterEach(async () => {
   await Promise.all(open.map((harness) => harness.close()));
   open = [];
 });
 
-/** A generator whose sets wait to be started and whose alternates a test ends by hand. */
+const refusing = (name: string) => () => Promise.reject(new Error(`${name} was not asked for`));
+const idle: GenerateDeps = {
+  models: () => MODELS,
+  ledger: () => ({ creditsPerUsd: 211, ceilingCredits: 6330, reservedCredits: 0 }),
+  sent: (request) => `the ${request.kind} scaffold around: ${request.prompt}`,
+  stills: refusing("stills"),
+  video: refusing("video"),
+  collect: refusing("collect"),
+  bakeoff: refusing("bakeoff"),
+  releaseUnsent: async () => undefined,
+  fileStill: refusing("fileStill"),
+  fileVideo: refusing("fileVideo"),
+  scaleStill: refusing("scaleStill"),
+};
+
+/** A generator whose sets a test starts, and whose alternates it ends, by hand. */
 function byHand() {
   const sets: {
     request: Parameters<Stills>[0];
     start(): void;
     end(index: number, alternate: Alternate): void;
     fail(error: Error): void;
+    /** Every alternate that was asked for has ended. */
+    finish(): void;
   }[] = [];
   const stills: Stills = (request, watch) =>
     new Promise((done, fail) => {
-      const count = request.count ?? 3;
-      const ended: (Alternate | undefined)[] = Array.from({ length: count });
+      const ended: (Alternate | undefined)[] = Array.from({ length: request.count ?? 3 });
       sets.push({
         request,
         start: () => watch?.started?.(),
@@ -61,42 +79,24 @@ function byHand() {
           if (ended.every((one) => one !== undefined)) done(ended as Alternate[]);
         },
         fail,
+        finish: () => done(ended.filter((one) => one !== undefined)),
       });
     });
-  return { sets, stills };
+  const handed = (n: number) => vi.waitFor(() => expect(sets.length).toBe(n));
+  return { sets, handed, generate: { ...idle, stills } };
 }
 
-/** A generate that makes stills as a test says and does nothing else. */
-function generateWith(stills: Stills): GenerateDeps {
-  const refusing = (name: string) => () => Promise.reject(new Error(`${name} was not asked for`));
-  return {
-    models: () => [],
-    ledger: () => ({ creditsPerUsd: 211, ceilingCredits: 6330, reservedCredits: 0 }),
-    sent: (request) => `the ${request.kind} scaffold around: ${request.prompt}`,
-    stills,
-    video: refusing("video"),
-    bakeoff: refusing("bakeoff"),
-    fileStill: refusing("fileStill"),
-    fileVideo: refusing("fileVideo"),
-    scaleStill: refusing("scaleStill"),
-  };
-}
-
-async function withSlots(stills: Stills, stateDir?: string): Promise<Harness> {
-  const harness = await server({
-    ...(stateDir === undefined ? {} : { stateDir }),
-    overrides: { generate: generateWith(stills) },
+/** A server with a slot and a closing; each run has a name, as real ones do. */
+async function withSlots(generate: GenerateDeps): Promise<Harness> {
+  const harness = await server({ overrides: { generate, jobRun: "r1" } });
+  const added = await postJson(`${harness.url}/api/decisions`, {
+    revision: 0,
+    ops: [
+      { op: "put", decision: segment("seg-1", 30, "The Tax Audit!") },
+      { op: "put", decision: closing() },
+    ],
   });
-  if (stateDir === undefined) {
-    const added = await postJson(`${harness.url}/api/decisions`, {
-      revision: 0,
-      ops: [
-        { op: "put", decision: segment("seg-1", 30, "The Tax Audit!") },
-        { op: "put", decision: closing() },
-      ],
-    });
-    expect(added.status).toBe(200);
-  }
+  expect(added.status).toBe(200);
   return harness;
 }
 
@@ -105,320 +105,289 @@ async function listed(harness: Harness): Promise<StillsView[]> {
   expect(status).toBe(200);
   return body as StillsView[];
 }
-
-/** Wait for the stand-in generator to be handed its nth set. */
-async function handed(sets: readonly unknown[], n: number): Promise<void> {
-  for (let attempt = 0; attempt < 200 && sets.length < n; attempt += 1) {
-    await new Promise((done) => setTimeout(done, 5));
-  }
-  expect(sets.length).toBeGreaterThanOrEqual(n);
-}
-
+const ask = (harness: Harness, prompt: string, count?: number, target = "slots/seg-1") =>
+  postJson(`${harness.url}/api/${target}/stills`, {
+    prompt,
+    ...(count === undefined ? {} : { count }),
+  });
 const image = (file: string): Alternate => ({
   kind: "image",
   file,
   reply: "A hand.",
   threadId: "t",
 });
+const refused: Alternate = { kind: "refused", words: "No." };
 
-describe("GET /api/stills", () => {
-  it("has a place for every alternate at once, fills each as its agent ends, and says so in the job", async () => {
-    const { sets, stills } = byHand();
-    const harness = await withSlots(stills);
+describe("sets of stills", () => {
+  it("are in the log before they are answered, and each alternate when its agent ends", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots(generate);
     expect(await listed(harness)).toEqual([]);
-    const events = await openEvents(harness);
-    await events.next();
 
-    const asked = await postJson(`${harness.url}/api/slots/seg-1/stills`, {
-      prompt: "A hand lifts a robot.",
-      count: 5,
-    });
-    expect(asked).toEqual({ status: 200, body: { job: "stills-1" } });
-    await handed(sets, 1);
-    expect(sets[0]!.request.count).toBe(5);
+    const asked = await ask(harness, "A hand lifts a robot.", 3);
+    expect(asked).toEqual({ status: 200, body: { job: "stills-r1-1" } });
     const waiting = {
       for: { slot: "seg-1" },
-      job: "stills-1",
+      job: "stills-r1-1",
       state: "waiting",
       prompt: "A hand lifts a robot.",
-      time: "2026-12-16T12:00:00.000Z",
-      candidates: [null, null, null, null, null],
+      time: expect.stringMatching(/^2026-12-16T/),
+      candidates: [null, null, null],
     };
     expect(await listed(harness)).toEqual([waiting]);
+    await handed(1);
 
     sets[0]!.start();
-    expect(await listed(harness)).toEqual([{ ...waiting, state: "running" }]);
-
-    const file = join(sets[0]!.request.outDir, "the_tax_audit_4.png");
-    await writeFile(file, "png");
-    sets[0]!.end(3, image(file));
-    sets[0]!.end(0, { kind: "refused", words: "No." });
-    const part: (StillCandidate | null)[] = [
-      { refused: "No." },
-      null,
-      null,
-      { file, reply: "A hand." },
-      null,
-    ];
-    expect(await listed(harness)).toEqual([{ ...waiting, state: "running", candidates: part }]);
-
-    sets[0]!.end(1, { kind: "failed", error: "codex exited with 1" });
-    sets[0]!.end(2, { kind: "failed", error: "codex exited with 1" });
-    sets[0]!.end(4, { kind: "failed", error: "codex exited with 1" });
-    const done = await jobEnd(harness, "stills-1");
-    const whole = [
-      { refused: "No." },
-      { failed: "codex exited with 1" },
-      { failed: "codex exited with 1" },
-      { file, reply: "A hand." },
-      { failed: "codex exited with 1" },
-    ];
-    expect(done.result.candidates).toEqual(whole);
-    expect(await listed(harness)).toEqual([{ ...waiting, state: "done", candidates: whole }]);
-
-    // One event when the job starts, one for each thing it says, one when it ends: no more.
-    const told: unknown[] = [];
-    for (let read = 0; read < 9; read += 1) {
-      const { job, state, progress, message } = await events.next();
-      told.push([job, state, progress, message]);
-    }
-    events.close();
-    expect(told).toEqual([
-      ["stills-1", "running", 0, undefined],
-      ["stills-1", "running", 0, "5 agents waiting for a turn"],
-      ["stills-1", "running", 0, "5 agents working"],
-      ["stills-1", "running", 0.2, "1 of 5 agents finished"],
-      ["stills-1", "running", 0.4, "2 of 5 agents finished"],
-      ["stills-1", "running", 0.6, "3 of 5 agents finished"],
-      ["stills-1", "running", 0.8, "4 of 5 agents finished"],
-      ["stills-1", "running", 1, "5 of 5 agents finished"],
-      ["stills-1", "done", 1, undefined],
-    ]);
-  });
-
-  it("refuses a second set for a slot while its first is being made, and takes one for another target", async () => {
-    const { sets, stills } = byHand();
-    const harness = await withSlots(stills);
-    await postJson(`${harness.url}/api/slots/seg-1/stills`, { prompt: "One.", count: 1 });
-    const again = await postJson(`${harness.url}/api/slots/seg-1/stills`, { prompt: "Two." });
-    expect(again).toEqual({
-      status: 409,
-      body: { error: "stills for this are still being made" },
+    await vi.waitFor(async () => {
+      expect(await listed(harness)).toEqual([{ ...waiting, state: "running" }]);
     });
-    const other = await postJson(`${harness.url}/api/art/cover/stills`, { prompt: "Cover." });
-    expect(other.status).toBe(200);
-    const cover = await postJson(`${harness.url}/api/art/cover/stills`, { prompt: "Again." });
-    expect(cover.status).toBe(409);
-    const thumbnail = await postJson(`${harness.url}/api/art/thumbnail/stills`, { prompt: "x" });
-    expect(thumbnail.status).toBe(200);
-    await handed(sets, 3);
-    expect((await listed(harness)).map((set) => [set.for, set.candidates.length])).toEqual([
-      [{ slot: "seg-1" }, 1],
-      [{ art: "cover" }, 3],
-      [{ art: "thumbnail" }, 3],
-    ]);
-    expect(sets).toHaveLength(3);
-
-    sets[0]!.end(0, { kind: "refused", words: "No." });
-    await jobEnd(harness, "stills-1");
-    const after = await postJson(`${harness.url}/api/slots/seg-1/stills`, { prompt: "Two." });
-    expect(after.status).toBe(200);
-    await handed(sets, 4);
-    const [slot] = (await listed(harness)).filter((set) => "slot" in set.for);
-    expect(slot).toMatchObject({ job: "stills-4", state: "waiting", prompt: "Two." });
+    const file = join(sets[0]!.request.outDir, "the_tax_audit_2.png");
+    await writeFile(file, "png");
+    sets[0]!.end(1, image(file));
+    const picture = { file, reply: "A hand." };
+    await vi.waitFor(async () => {
+      expect((await listed(harness))[0]!.candidates).toEqual([null, picture, null]);
+    });
+    sets[0]!.end(2, refused);
+    sets[0]!.end(0, { kind: "failed", error: "codex exited with 1" });
+    const done = await jobEnd(harness, "stills-r1-1");
+    const candidates = [{ failed: "codex exited with 1" }, picture, { refused: "No." }];
+    expect(done.result.candidates).toEqual(candidates);
+    expect(await listed(harness)).toEqual([{ ...waiting, state: "done", candidates }]);
   });
 
-  it("takes 1 to the most stills there can be, and no other count", async () => {
-    const { stills } = byHand();
-    const harness = await withSlots(stills);
-    for (const count of [0, STILLS_COUNT_MAX + 1, 2.5, "3"]) {
-      const refused = await postJson(`${harness.url}/api/slots/seg-1/stills`, {
-        prompt: "x",
-        count,
-      });
-      expect(refused).toEqual({
+  it("can be asked for at any time: none takes the place of another, the newest is first", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots(generate);
+    // Three at once for one slot, and one for the cover.
+    for (const prompt of ["One.", "Two.", "Three."]) {
+      expect((await ask(harness, prompt, 1)).status).toBe(200);
+    }
+    expect((await ask(harness, "Cover.", undefined, "art/cover")).status).toBe(200);
+    await handed(4);
+    for (const set of sets.slice(0, 3)) set.end(0, refused);
+    for (const n of [1, 2, 3]) await jobEnd(harness, `stills-r1-${n}`);
+    expect(
+      (await listed(harness)).map(({ for: target, prompt, state, candidates }) => [
+        target,
+        prompt,
+        state,
+        candidates.length,
+      ]),
+    ).toEqual([
+      [{ art: "cover" }, "Cover.", "waiting", 3],
+      [{ slot: "seg-1" }, "Three.", "done", 1],
+      [{ slot: "seg-1" }, "Two.", "done", 1],
+      [{ slot: "seg-1" }, "One.", "done", 1],
+    ]);
+  });
+
+  it("are 1 to the most there can be, and no other count is written down", async () => {
+    const { generate } = byHand();
+    const harness = await withSlots(generate);
+    for (const count of [0, STILLS_COUNT_MAX + 1, 2.5]) {
+      expect(await ask(harness, "x", count)).toEqual({
         status: 400,
         body: { error: `count is not a whole number from 1 to ${STILLS_COUNT_MAX}` },
       });
     }
     expect(await listed(harness)).toEqual([]);
-    const most = await postJson(`${harness.url}/api/slots/seg-1/stills`, {
-      prompt: "x",
-      count: STILLS_COUNT_MAX,
-    });
-    expect(most.status).toBe(200);
+    expect((await ask(harness, "x", STILLS_COUNT_MAX)).status).toBe(200);
     expect((await listed(harness))[0]!.candidates).toHaveLength(STILLS_COUNT_MAX);
   });
 
-  it("says why a set failed as a whole, and lets the next one start", async () => {
-    const { sets, stills } = byHand();
-    const harness = await withSlots(stills);
-    await postJson(`${harness.url}/api/slots/closing/stills`, { prompt: "Goodbye.", count: 2 });
-    await handed(sets, 1);
-    sets[0]!.start();
-    sets[0]!.end(0, { kind: "refused", words: "No." });
+  it("say why one failed as a whole, with what was made before that", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots(generate);
+    await ask(harness, "Goodbye.", 2, "slots/closing");
+    await handed(1);
+    sets[0]!.end(0, refused);
     sets[0]!.fail(new Error("codex is not here"));
-    expect(await jobEnd(harness, "stills-1")).toMatchObject({ state: "failed" });
+    expect(await jobEnd(harness, "stills-r1-1")).toMatchObject({
+      state: "failed",
+      message: "codex is not here",
+    });
     expect(await listed(harness)).toMatchObject([
       { state: "failed", error: "codex is not here", candidates: [{ refused: "No." }, null] },
     ]);
-    const next = await postJson(`${harness.url}/api/slots/closing/stills`, { prompt: "Bye." });
-    expect(next.status).toBe(200);
   });
+});
 
-  it("keeps the pictures of a set whose line could not be written, and says the set failed", async () => {
-    const { sets, stills } = byHand();
-    const harness = await withSlots(stills);
-    // A log that can be read and not added to.
-    await chmod(join(harness.stateDir, "events.jsonl"), 0o444);
-    await postJson(`${harness.url}/api/art/cover/stills`, { prompt: "Two hosts.", count: 2 });
-    await handed(sets, 1);
+describe("events of a set that come at the wrong time", () => {
+  it("are left out when an agent ends after the set failed, and the log stays readable", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots(generate);
+    await ask(harness, "x", 2);
+    await handed(1);
+    // All in one turn: the first write is still on its way when the set fails.
     sets[0]!.start();
-    const file = join(sets[0]!.request.outDir, "podcast_cover_1.png");
+    sets[0]!.end(0, refused);
+    sets[0]!.fail(new Error("codex is not here"));
+    await jobEnd(harness, "stills-r1-1");
+    sets[0]!.end(1, refused);
+    expect(await listed(harness)).toMatchObject([
+      { state: "failed", candidates: [{ refused: "No." }, null] },
+    ]);
+  });
+
+  it("are not written once the server has closed: the episode may have another", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots(generate);
+    await ask(harness, "x", 1);
+    await handed(1);
+    await close(harness);
+    const next = await server({
+      stateDir: harness.stateDir,
+      overrides: { generate, jobRun: "r2" },
+    });
+    const file = join(harness.stateDir, "events.jsonl");
+    const log = await readFile(file, "utf8");
+    sets[0]!.start();
+    sets[0]!.end(0, refused);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(await readFile(file, "utf8")).toBe(log);
+    // The next server has asked for the agent again: what it does is what counts.
+    await handed(2);
+    expect(await listed(next)).toMatchObject([{ state: "waiting", candidates: [null] }]);
+  });
+
+  it("do not lose a picture when one could not be written: it is found in the folder", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots(generate);
+    await ask(harness, "x", 2);
+    await handed(1);
+    const { outDir, name } = sets[0]!.request;
+    const first = join(outDir, `${name}_1.png`);
+    const second = join(outDir, `${name}_2.png`);
+    await writeFile(first, "png");
+    await writeFile(second, "png");
+    const log = join(harness.stateDir, "events.jsonl");
+    await chmod(log, 0o444);
+    sets[0]!.end(0, image(first));
+    await new Promise((done) => setTimeout(done, 50));
+    await chmod(log, 0o644);
+    sets[0]!.end(1, image(second));
+    expect(await jobEnd(harness, "stills-r1-1")).toMatchObject({
+      state: "failed",
+      message: expect.stringContaining("not every still could be written to the event log: EACCES"),
+    });
+    expect(await listed(harness)).toMatchObject([
+      {
+        state: "interrupted",
+        candidates: [{ file: first, reply: "Found in the set's folder." }, { file: second }],
+      },
+    ]);
+  });
+
+  it("have a job of their own also when two runs of the server have no name", async () => {
+    const { handed, generate } = byHand();
+    const first = await withSlots(generate);
+    await ask(first, "x", 1);
+    await close(first);
+    const unnamed = { stateDir: first.stateDir, overrides: { generate } };
+    const second = await server(unnamed);
+    await handed(2);
+    await ask(second, "y", 1);
+    await close(second);
+    const third = await server(unnamed);
+    expect((await ask(third, "z", 1)).body).toEqual({ job: "stills-2" });
+    expect((await listed(third)).map(({ job }) => job)).toEqual([
+      "stills-2",
+      "stills-1",
+      "stills-r1-1",
+    ]);
+  });
+});
+
+describe("a server that was stopped", () => {
+  it("shows every set as it was, also when the episode folder was moved, and says what is gone", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots(generate);
+    for (const prompt of ["Older.", "Newer."]) await ask(harness, prompt, 1);
+    await handed(2);
+    for (const [n, set] of sets.entries()) {
+      const { request } = set;
+      const file = join(request.outDir, "a_1.png");
+      await writeFile(file, "png");
+      set.end(0, image(file));
+      await jobEnd(harness, `stills-r1-${n + 1}`);
+    }
+    const before = await listed(harness);
+    await close(harness);
+
+    const moved = join(await tempDir("moved"), "state");
+    await cp(harness.stateDir, moved, { recursive: true });
+    await rm(harness.stateDir, { recursive: true });
+    const again = await server({ stateDir: moved, overrides: { generate, jobRun: "r2" } });
+    const there = JSON.parse(
+      JSON.stringify(before).replaceAll(harness.stateDir, moved),
+    ) as StillsView[];
+    expect(await listed(again)).toEqual(there);
+    // More can be asked for, beside those.
+    await ask(again, "Newest.", 1);
+    expect((await listed(again)).map((set) => set.prompt)).toEqual(["Newest.", "Newer.", "Older."]);
+
+    const [candidate] = there[1]!.candidates;
+    const file = candidate && "file" in candidate ? candidate.file : "";
+    await rm(file);
+    expect((await listed(again))[2]!.candidates).toEqual([
+      { failed: `its picture is no longer at ${file}` },
+    ]);
+  });
+
+  it("goes on with the sets it broke off: only the agents that had not ended run again", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots(generate);
+    await ask(harness, "Broken off.", 4);
+    await handed(1);
+    const { outDir, name } = sets[0]!.request;
+    sets[0]!.start();
+    sets[0]!.end(0, refused);
+    await vi.waitFor(async () => {
+      expect((await listed(harness))[0]!.candidates[0]).toEqual({ refused: "No." });
+    });
+    // The third agent's picture is whole and in place; the fourth's is not.
+    await writeFile(join(outDir, `${name}_3.png`), "png");
+    await writeFile(join(outDir, `${name}_4.png.0a1b2c.part`), "pn");
+    await writeFile(join(outDir, "notes.txt"), "");
+    await close(harness);
+
+    const again = await server({
+      stateDir: harness.stateDir,
+      overrides: { generate, jobRun: "r2" },
+    });
+    await handed(2);
+    // The same set, in the same folder, under the same job.
+    expect(sets[1]!.request).toMatchObject({
+      prompt: "Broken off.",
+      count: 4,
+      only: [1, 3],
+      outDir,
+      name,
+    });
+    const found = { file: join(outDir, `${name}_3.png`), reply: "Found in the set's folder." };
+    expect((await listed(again))[0]!.candidates).toEqual([{ refused: "No." }, null, found, null]);
+    expect(again.calls.log).toEqual(["yarpod: stills-r1-1 is picked up where the server left it"]);
+
+    const file = join(outDir, `${name}_2.png`);
     await writeFile(file, "png");
-    sets[0]!.end(0, image(file));
-    sets[0]!.end(1, { kind: "refused", words: "No." });
-    const ended = await jobEnd(harness, "stills-1");
-    expect(ended).toMatchObject({ state: "failed" });
-    expect(ended.message).toMatch(/the stills were made, but the event log could not be written/);
-    expect(await listed(harness)).toEqual([
-      {
-        for: { art: "cover" },
-        job: "stills-1",
-        state: "failed",
-        prompt: "Two hosts.",
-        time: "2026-12-16T12:00:00.000Z",
-        candidates: [{ file, reply: "A hand." }, { refused: "No." }],
-        error: ended.message,
-      },
-    ]);
-    // The set ended, so the next one is taken.
-    const next = await postJson(`${harness.url}/api/art/cover/stills`, { prompt: "Again." });
-    expect(next.status).toBe(200);
+    sets[1]!.end(1, image(file));
+    sets[1]!.end(3, refused);
+    sets[1]!.finish();
+    const done = await jobEnd(again, "stills-r1-1");
+    const candidates = [{ refused: "No." }, { file, reply: "A hand." }, found, { refused: "No." }];
+    expect(done).toMatchObject({ state: "done", slot: "seg-1", result: { candidates } });
+    expect(await listed(again)).toMatchObject([{ state: "done", candidates }]);
+
+    // The next start has nothing left to do.
+    const log = await readFile(join(harness.stateDir, "events.jsonl"), "utf8");
+    await close(again);
+    const third = await server({
+      stateDir: harness.stateDir,
+      overrides: { generate, jobRun: "r3" },
+    });
+    expect(await listed(third)).toMatchObject([{ state: "done", candidates }]);
+    expect(await readFile(join(harness.stateDir, "events.jsonl"), "utf8")).toBe(log);
+    expect(sets).toHaveLength(2);
   });
-
-  it("still has a set after the server is started again, and says which pictures are gone", async () => {
-    const { sets, stills } = byHand();
-    const harness = await withSlots(stills);
-    await postJson(`${harness.url}/api/slots/seg-1/stills`, { prompt: "A hand.", count: 2 });
-    await handed(sets, 1);
-    const dir = sets[0]!.request.outDir;
-    await writeFile(join(dir, "a_1.png"), "png");
-    await writeFile(join(dir, "a_2.png"), "png");
-    sets[0]!.end(0, image(join(dir, "a_1.png")));
-    sets[0]!.end(1, image(join(dir, "a_2.png")));
-    await jobEnd(harness, "stills-1");
-    // A set that failed as a whole is not in the log with candidates: after a
-    // restart the one before it is the newest that has any.
-    await postJson(`${harness.url}/api/slots/seg-1/stills`, { prompt: "Worse.", count: 1 });
-    await handed(sets, 2);
-    sets[1]!.fail(new Error("codex is not here"));
-    await jobEnd(harness, "stills-2");
-    await harness.close();
-    open = open.filter((one) => one !== harness);
-    await rm(join(dir, "a_2.png"));
-
-    const again = await withSlots(byHand().stills, harness.stateDir);
-    expect(await listed(again)).toEqual([
-      {
-        for: { slot: "seg-1" },
-        job: "stills-1",
-        state: "done",
-        prompt: "A hand.",
-        time: expect.stringMatching(/^2026-12-16T/),
-        candidates: [
-          { file: join(dir, "a_1.png"), reply: "A hand." },
-          { failed: `its picture is no longer at ${join(dir, "a_2.png")}` },
-        ],
-      },
-    ]);
-    // A new set of this run takes its place.
-    await postJson(`${again.url}/api/slots/seg-1/stills`, { prompt: "Newer.", count: 1 });
-    expect(await listed(again)).toMatchObject([{ state: "waiting", prompt: "Newer." }]);
-  });
-});
-
-describe("the stills in the event log", () => {
-  const line = (fields: object) =>
-    `${JSON.stringify({ time: "2026-12-16T00:00:01.000Z", type: "stills", ...fields })}\n`;
-
-  it("is empty when there is no log, passes over a torn line and says so", async () => {
-    const dir = await tempDir("stills-log");
-    const path = join(dir, "events.jsonl");
-    const said: string[] = [];
-    expect(await stillsInLog(path, (message) => said.push(message))).toEqual(new Map());
-    await mkdir(dir, { recursive: true });
-    const set = { job: "stills-1", for: { art: "cover" }, prompt: "p", sent: "s", candidates: [] };
-    await writeFile(path, `${line(set)}{"time":"2026-12-16T00:00:02.000Z","type":"sti\n`);
-    const sets = await stillsInLog(path, (message) => said.push(message));
-    expect([...sets.keys()]).toEqual(["art:cover"]);
-    expect(said).toEqual([`${path} line 2 is not JSON: passed over while reading the stills`]);
-  });
-
-  it("refuses a stills line that does not say what a stills line says", async () => {
-    const dir = await tempDir("stills-log");
-    const path = join(dir, "events.jsonl");
-    await writeFile(
-      path,
-      line({ job: "stills-1", for: { art: "poster" }, prompt: "p", candidates: [] }),
-    );
-    await expect(stillsInLog(path, () => {})).rejects.toThrow(/line 1: a stills line without/);
-    await writeFile(
-      path,
-      line({ job: "stills-1", for: { slot: "a" }, prompt: "p", candidates: [{ made: "x" }] }),
-    );
-    await expect(stillsInLog(path, () => {})).rejects.toThrow(
-      /line 1: a candidate of no known kind/,
-    );
-    // Read again once the line is mended: a failed read is not kept.
-    const sets = createStillSets({ eventsPath: path, now: () => new Date(0), log: () => {} });
-    await expect(sets.list()).rejects.toThrow(/no known kind/);
-    await writeFile(path, "");
-    await appendFile(
-      path,
-      line({ job: "stills-2", for: { slot: "a" }, prompt: "p", candidates: [] }),
-    );
-    expect(await sets.list()).toMatchObject([{ job: "stills-2", state: "done" }]);
-  });
-});
-
-describe("a set of stills", () => {
-  test.prop([
-    fc
-      .integer({ min: 1, max: STILLS_COUNT_MAX })
-      .chain((count) =>
-        fc.tuple(
-          fc.shuffledSubarray(Array.from({ length: count }, (_, index) => index)),
-          fc.constant(count),
-        ),
-      ),
-  ])(
-    "shows exactly the alternates that ended, in their places, whatever the order",
-    async ([order, count]) => {
-      const dir = await tempDir("stills-set");
-      const sets = createStillSets({
-        eventsPath: join(dir, "events.jsonl"),
-        now: () => new Date(0),
-        log: () => {},
-      });
-      const target = { slot: "seg-1" };
-      const set = sets.begin({ for: target, job: "stills-1", prompt: "p", count });
-      set.started();
-      for (const [n, index] of order.entries()) {
-        set.settled(index, { refused: String(index) });
-        const [view] = await sets.list();
-        expect(set.ended).toBe(n + 1);
-        expect(view!.candidates).toEqual(
-          Array.from({ length: count }, (_, place) =>
-            order.slice(0, n + 1).includes(place) ? { refused: String(place) } : null,
-          ),
-        );
-        expect(sets.busy(target)).toBe(true);
-      }
-      expect(() => set.settled(order[0] ?? count, { refused: "again" })).toThrow();
-      set.done(Array.from({ length: count }, (_, place) => ({ refused: String(place) })));
-      expect(sets.busy(target)).toBe(false);
-      expect(() => set.started()).toThrow(/has not ended/);
-    },
-  );
 });

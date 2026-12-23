@@ -8,21 +8,19 @@ import { afterEach, expect, it, vi } from "vitest";
 import { STILLS_COUNT_MAX } from "../../src/core/rules.ts";
 import type { Candidate, StillsSet } from "../../src/ui/api.ts";
 import { stillTiles } from "../../src/ui/slots.ts";
+import { StandInNode } from "./nodes.ts";
 import {
   countField,
-  elapsed,
+  galleryDrawer,
   generateLabel,
   pickedFile,
-  POLL_TICKS,
-  READ_AGAIN_MS,
-  READS_MAX,
-  staleNotice,
   stillSets,
   stillsBusy,
   stillsStatus,
   tileDrawer,
   validCount,
 } from "../../src/ui/stills.ts";
+import { elapsed, POLL_TICKS, READ_AGAIN_MS, READS_MAX, staleNotice } from "../../src/ui/reader.ts";
 
 const at = "2026-12-16T12:00:00.000Z";
 const now = Date.parse(at) + 92_000;
@@ -50,7 +48,7 @@ it("asks for the number in a box that holds 1 to the most, and names it on the b
   expect(countField(5)).toContain(`min="1" max="${STILLS_COUNT_MAX}" step="1" value="5" required`);
   expect(generateLabel(1, false)).toBe("Generate 1 still");
   expect(generateLabel(5, false)).toBe("Generate 5 stills");
-  expect(generateLabel(5, true)).toBe("Generating stills…");
+  expect(generateLabel(5, true)).toBe("Asking…");
 });
 
 it("counts the time since the set was asked for, and never below zero", () => {
@@ -60,7 +58,6 @@ it("counts the time since the set was asked for, and never below zero", () => {
 });
 
 it("says what the agents are doing while a set is made, and how it ended", () => {
-  expect(stillsStatus(undefined, now)).toBe("");
   const clock = `<time data-since="${at}">1:32</time>`;
   expect(stillsStatus(setOf([null, null], "waiting"), now)).toBe(
     `2 agents waiting for a turn · ${clock}`,
@@ -71,18 +68,22 @@ it("says what the agents are doing while a set is made, and how it ended", () =>
   expect(stillsStatus(setOf([null], "running"), now)).toBe(
     `1 of 1 agent working · 0 finished · ${clock}`,
   );
-  expect(stillsStatus(setOf([picture, picture], "done"), now)).toBe("");
-  expect(stillsStatus(setOf([picture, { failed: "x" }, { refused: "No." }], "done"), now)).toBe(
-    "1 of 3 stills made. The others say why not.",
+  // Ended: when it was asked for, in the reader's own clock, and what came of it.
+  const ended = (set: StillsSet) => stillsStatus(set, now).replace(/^[^·]*\d[^·]* · /, "");
+  expect(ended(setOf([picture, picture], "done"))).toBe("2 of 2 made");
+  expect(ended(setOf([picture, { failed: "x" }, { refused: "No." }], "done"))).toBe("1 of 3 made");
+  expect(ended({ ...setOf([null], "failed"), error: "codex <is> not here" })).toBe(
+    "0 of 1 made · Failed: codex &lt;is&gt; not here",
   );
-  expect(stillsStatus({ ...setOf([null], "failed"), error: "codex <is> not here" }, now)).toBe(
-    "Stills failed: codex &lt;is&gt; not here",
-  );
-  expect(
-    [undefined, "waiting", "running", "done", "failed"].map((state) =>
-      stillsBusy(state === undefined ? undefined : setOf([], state as StillsSet["state"])),
-    ),
-  ).toEqual([false, true, true, false, false]);
+  expect(ended(setOf([picture, null], "interrupted"))).toBe("1 of 2 made · Interrupted");
+  const states = ["waiting", "running", "done", "failed", "interrupted"] as const;
+  expect(states.map((state) => stillsBusy(setOf([], state)))).toEqual([
+    true,
+    true,
+    false,
+    false,
+    false,
+  ]);
 });
 
 it("has one tile for each alternate of a slot's set: a picture to pick, the reason, or the agent", () => {
@@ -160,21 +161,11 @@ afterEach(() => {
 
 class StandInElement {
   closest(selector: string) {
-    return selector === '[data-stills="read"]' ? this : null;
+    return selector === '[data-read="Stills"]' ? this : null;
   }
 }
 
-function page(kept: string | null | Error = null) {
-  const stored = new Map<string, string>(
-    typeof kept === "string" ? [["yarpod.stills.count", kept]] : [],
-  );
-  vi.stubGlobal("localStorage", {
-    getItem(key: string) {
-      if (kept instanceof Error) throw kept;
-      return stored.get(key) ?? null;
-    },
-    setItem: (key: string, value: string) => stored.set(key, value),
-  });
+function page() {
   const clicks: ((event: { target: unknown }) => void)[] = [];
   vi.stubGlobal("Element", StandInElement);
   vi.stubGlobal("document", {
@@ -204,32 +195,33 @@ function page(kept: string | null | Error = null) {
   );
   const notes: string[] = [];
   const drawn = { times: 0 };
-  const sets = stillSets((note) => notes.push(note));
+  const preference = {
+    count: 3,
+    prefer(count: number) {
+      preference.count = count;
+    },
+  };
+  const sets = stillSets((note) => notes.push(note), preference);
   sets.changed(() => (drawn.times += 1));
   const clickReadAgain = () => {
     for (const click of clicks) click({ target: new StandInElement() });
   };
-  return { sets, stored, clocks, asked, notes, drawn, clickReadAgain };
+  return { sets, preference, clocks, asked, notes, drawn, clickReadAgain };
 }
 const box = (value: number, valid = true) =>
   ({ valueAsNumber: value, reportValidity: () => valid }) as HTMLInputElement;
 const slot = { slot: "seg-1" };
 
-it("remembers the number of stills, and starts from three when what was kept is no such number", () => {
-  expect(page("5").sets.count).toBe(5);
-  for (const kept of [null, "0", "7", "2.5", "many"]) expect(page(kept).sets.count).toBe(3);
-  const broken = page(new Error("storage is off"));
-  expect(broken.sets.count).toBe(3);
-  expect(broken.notes).toEqual(["Cannot read the number of stills: storage is off"]);
-
-  const { sets, stored, drawn } = page();
+it("takes the number of stills from its box to the owner's preferences, and nothing that is none", () => {
+  const { sets, preference, drawn } = page();
+  expect(sets.count).toBe(3);
   expect(sets.take(box(4))).toBe(true);
-  expect([sets.count, stored.get("yarpod.stills.count"), drawn.times]).toEqual([4, "4", 1]);
+  expect([sets.count, preference.count, drawn.times]).toEqual([4, 4, 1]);
   // What the browser calls no number, and a number outside the range, change nothing.
   expect(sets.take(box(2, false))).toBe(false);
   expect(sets.take(box(7))).toBe(false);
   expect(sets.take(box(Number.NaN))).toBe(false);
-  expect([sets.count, stored.get("yarpod.stills.count"), drawn.times]).toEqual([4, "4", 1]);
+  expect([sets.count, drawn.times]).toEqual([4, 1]);
 });
 
 it("reads the list once at a time: a question during a read is answered by one more read after it", async () => {
@@ -241,10 +233,10 @@ it("reads the list once at a time: a question during a read is answered by one m
   expect(asked).toHaveLength(1);
   asked[0]!.answer([setOf([null], "running")]);
   await vi.waitFor(() => expect(asked).toHaveLength(2));
-  expect(sets.of(slot)?.state).toBe("running");
+  expect(sets.of(slot)[0]?.state).toBe("running");
   asked[1]!.answer([setOf([picture], "done")]);
   await Promise.all([first, second, third]);
-  expect(sets.of(slot)?.state).toBe("done");
+  expect(sets.of(slot)[0]?.state).toBe("done");
   // Two questions during the read were one more read, not two.
   expect([asked.length, drawn.times]).toEqual([2, 2]);
 });
@@ -255,7 +247,7 @@ it("asks again a few times when the server does not answer, then says the list i
   const shown = sets.refresh();
   asked[0]!.answer([setOf([null, null], "running")]);
   await shown;
-  expect([sets.stale, sets.making(slot)]).toEqual([undefined, true]);
+  expect(sets.stale).toBe(undefined);
 
   const failing = sets.refresh();
   for (let read = 1; read <= READS_MAX; read += 1) {
@@ -264,41 +256,21 @@ it("asks again a few times when the server does not answer, then says the list i
     await vi.advanceTimersByTimeAsync(READ_AGAIN_MS);
   }
   await failing;
-  // No further try. The set shown is no longer relied on: Generate is not held by it.
+  // No further try. The set stays shown, and the page says it may be out of date.
   await vi.advanceTimersByTimeAsync(10 * READ_AGAIN_MS);
   expect(asked).toHaveLength(READS_MAX + 1);
   expect(notes).toEqual(["Stills: the server is gone"]);
-  expect(sets.of(slot)?.state).toBe("running");
-  expect([sets.stale, sets.making(slot)]).toEqual(["the server is gone", false]);
-  expect(staleNotice(sets.stale)).toContain('<button data-stills="read">Read again</button>');
-  expect(staleNotice("<b>")).toContain("&lt;b&gt;");
-  expect(staleNotice(undefined)).toBe("");
+  expect(sets.of(slot)[0]?.state).toBe("running");
+  expect(sets.stale).toBe("the server is gone");
+  expect(staleNotice(sets)).toContain('<button data-read="Stills">Read again</button>');
+  expect(staleNotice({ what: "Stills", stale: "<b>" })).toContain("&lt;b&gt;");
+  expect(staleNotice({ what: "Stills", stale: undefined })).toBe("");
 
   clickReadAgain();
   expect(asked).toHaveLength(READS_MAX + 2);
   asked.at(-1)!.answer([setOf([picture, picture], "done")]);
   await vi.advanceTimersByTimeAsync(0);
-  expect([sets.stale, sets.making(slot), sets.of(slot)?.state]).toEqual([undefined, false, "done"]);
-});
-
-it("stays stale when nothing newer was read: no answer from before the failure can clear it", async () => {
-  vi.useFakeTimers();
-  const { sets, asked } = page();
-  // A read is out when the list is asked for again: the second question waits for it.
-  const early = sets.refresh();
-  const late = sets.refresh();
-  asked[0]!.answer([setOf([null], "running")]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(asked).toHaveLength(2);
-  for (let read = 1; read <= READS_MAX; read += 1) {
-    asked[read]!.fail("the server is gone");
-    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS);
-  }
-  await Promise.all([early, late]);
-  // The earlier answer was shown first, and the failure after it stands.
-  expect(sets.of(slot)?.state).toBe("running");
-  expect([sets.stale, sets.making(slot)]).toEqual(["the server is gone", false]);
-  expect(asked).toHaveLength(READS_MAX + 1);
+  expect([sets.stale, sets.of(slot)[0]?.state]).toEqual([undefined, "done"]);
 });
 
 it("adds no try for a question that comes while the server does not answer: the next try answers it", async () => {
@@ -338,7 +310,7 @@ it("is stale after three tries against a server that hangs, however long the clo
   await vi.advanceTimersByTimeAsync(10 * READ_AGAIN_MS);
   expect(asked).toHaveLength(READS_MAX + 1);
   expect(notes).toEqual(["Stills: The operation timed out."]);
-  expect([sets.stale, sets.making(slot)]).toEqual(["The operation timed out.", false]);
+  expect(sets.stale).toBe("The operation timed out.");
 });
 
 it("reports a listener that cannot draw, and goes on reading: the question that waited is still answered", async () => {
@@ -353,13 +325,13 @@ it("reports a listener that cannot draw, and goes on reading: the question that 
   asked[0]!.answer([setOf([null], "running")]);
   await vi.waitFor(() => expect(asked).toHaveLength(2));
   // The answer was shown, the other listener drew, and the failure was said, not taken for a dead server.
-  expect([sets.of(slot)?.state, sets.stale, drawn.times]).toEqual(["running", undefined, 1]);
-  expect(notes).toEqual(["Showing the stills: the inspector is gone"]);
+  expect([sets.of(slot)[0]?.state, sets.stale, drawn.times]).toEqual(["running", undefined, 1]);
+  expect(notes).toEqual(["Showing stills: the inspector is gone"]);
   expect(errors).toHaveBeenCalledTimes(1);
   broken = false;
   asked[1]!.answer([setOf([picture], "done")]);
   await Promise.all([first, second]);
-  expect([sets.of(slot)?.state, sets.making(slot), asked.length]).toEqual(["done", false, 2]);
+  expect([sets.of(slot)[0]?.state, asked.length]).toEqual(["done", 2]);
   errors.mockRestore();
 });
 
@@ -377,69 +349,7 @@ it("starts a new read for a question that comes just as the last read ends", asy
   await reading;
   await vi.waitFor(() => expect(asked).toHaveLength(2));
   asked[1]!.answer([setOf([picture], "done")]);
-  await vi.waitFor(() => expect(sets.of(slot)?.state).toBe("done"));
-});
-
-it("shows a set the server has just taken at once, as waiting, then what the server says", async () => {
-  const { sets, asked, clocks, drawn } = page();
-  sets.expect({ art: "cover" }, "stills-7", "Two hosts.", 4);
-  expect(sets.of({ art: "cover" })).toMatchObject({
-    job: "stills-7",
-    state: "waiting",
-    prompt: "Two hosts.",
-    candidates: [null, null, null, null],
-  });
-  expect([sets.making({ art: "cover" }), clocks.started, drawn.times]).toEqual([true, 1, 1]);
-  // It asks for the list, and the server's own set takes its place.
-  expect(asked).toHaveLength(1);
-  asked[0]!.answer([{ ...setOf([picture, null, null, null], "running"), for: { art: "cover" } }]);
-  await vi.waitFor(() => expect(sets.of({ art: "cover" })?.state).toBe("running"));
-});
-
-it("leaves a set as it is shown when the server's answer names a job the list already has", async () => {
-  const { sets, asked, drawn } = page();
-  // The job's event came before the answer to the request that started it.
-  const early = sets.refresh();
-  asked[0]!.answer([{ ...setOf([picture, null], "running"), job: "stills-2" }]);
-  await early;
-  sets.expect(slot, "stills-2", "A hand.", 2);
-  // No waiting set takes the place of the picture that is there, and may be picked.
-  expect(sets.of(slot)).toMatchObject({ state: "running", candidates: [picture, null] });
-  expect(drawn.times).toBe(1);
-  expect(asked).toHaveLength(2);
-  asked[1]!.answer([{ ...setOf([picture, picture], "done"), job: "stills-2" }]);
-  await vi.waitFor(() => expect(sets.of(slot)?.state).toBe("done"));
-});
-
-it("keeps a set just taken against an answer that was asked for before it, and through a server that then stops answering", async () => {
-  vi.useFakeTimers();
-  const { sets, asked } = page();
-  const before = sets.refresh();
-  // The server takes a new set while that read is out. The read's answer is the old set.
-  sets.expect(slot, "stills-2", "Newer.", 2);
-  asked[0]!.answer([setOf([picture], "done")]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(sets.of(slot)).toMatchObject({ job: "stills-2", state: "waiting" });
-  expect(sets.making(slot)).toBe(true);
-  // The read that can know of the new set fails every time: the old pictures do not come back.
-  for (let read = 1; read <= READS_MAX; read += 1) {
-    expect(asked).toHaveLength(read + 1);
-    asked[read]!.fail("the server is gone");
-    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS);
-  }
-  await before;
-  expect(sets.of(slot)).toMatchObject({ job: "stills-2", candidates: [null, null] });
-  expect([sets.stale, sets.making(slot)]).toEqual(["the server is gone", false]);
-  // The next answer is the server's own word on it.
-  const later = sets.refresh();
-  asked.at(-1)!.answer([{ ...setOf([picture, null], "running"), job: "stills-2" }]);
-  await later;
-  expect(sets.of(slot)).toMatchObject({ job: "stills-2", state: "running" });
-  // And one after that with no such set is believed: nothing is kept for good.
-  const last = sets.refresh();
-  asked.at(-1)!.answer([]);
-  await last;
-  expect(sets.of(slot)).toBeUndefined();
+  await vi.waitFor(() => expect(sets.of(slot)[0]?.state).toBe("done"));
 });
 
 it("reads the list again every few seconds while a set is being made, so a missed end is still learned of", async () => {
@@ -452,10 +362,10 @@ it("reads the list again every few seconds while a set is being made, so a misse
   expect(asked).toHaveLength(1);
   clocks.tick();
   expect(asked).toHaveLength(2);
-  // No event ever came. The server, started again, knows of no such set.
+  // No event ever came.
   asked[1]!.answer([]);
   await vi.advanceTimersByTimeAsync(0);
-  expect([sets.of(slot), sets.making(slot), clocks.stopped]).toEqual([undefined, false, 1]);
+  expect([sets.of(slot), clocks.stopped]).toEqual([[], 1]);
 
   // A list that is stale is not read again by the clock: that is done by hand.
   const again = sets.refresh();
@@ -472,18 +382,70 @@ it("reads the list again every few seconds while a set is being made, so a misse
   expect(asked).toHaveLength(3 + READS_MAX);
 });
 
-it("takes a click on a candidate for its picture only while its own set is the one shown", () => {
+it("takes a click on a candidate for the picture in that place of its own set", () => {
   const other: Candidate = { file: "/state/generated/stills-b/hand_1.png", reply: "" };
-  const drawn = setOf([picture, { refused: "No." }, null], "running");
-  expect(pickedFile(drawn, "stills-1", 0)).toBe("/state/generated/stills-a/hand_1.png");
-  expect(pickedFile(drawn, "stills-1", 1)).toBeNull();
-  expect(pickedFile(drawn, "stills-1", 2)).toBeNull();
-  expect(pickedFile(drawn, "stills-1", 3)).toBeNull();
-  // A newer set has another picture in the same place: the old button means nothing now.
-  const replaced = { ...setOf([other], "done"), job: "stills-2" };
-  expect(pickedFile(replaced, "stills-1", 0)).toBeNull();
-  expect(pickedFile(replaced, undefined, 0)).toBeNull();
-  expect(pickedFile(undefined, "stills-1", 0)).toBeNull();
+  const sets = [
+    { ...setOf([other], "done"), job: "stills-2" },
+    setOf([picture, { refused: "No." }, null], "running"),
+  ];
+  expect(pickedFile(sets, "stills-1", 0)).toBe("/state/generated/stills-a/hand_1.png");
+  expect(pickedFile(sets, "stills-2", 0)).toBe("/state/generated/stills-b/hand_1.png");
+  for (const index of [1, 2, 3]) expect(pickedFile(sets, "stills-1", index)).toBeNull();
+  expect(pickedFile(sets, "stills-3", 0)).toBeNull();
+  expect(pickedFile(sets, undefined, 0)).toBeNull();
+});
+
+it("has every set of a target, in the order the server gave them", async () => {
+  const { sets, asked } = page();
+  const reading = sets.refresh();
+  const cover = { ...setOf([null], "waiting"), job: "c", for: { art: "cover" as const } };
+  asked[0]!.answer([
+    { ...setOf([null], "running"), job: "new" },
+    cover,
+    { ...setOf([picture], "done"), job: "old" },
+  ]);
+  await reading;
+  expect(sets.of(slot).map((set) => set.job)).toEqual(["new", "old"]);
+  expect(sets.of({ art: "cover" })).toEqual([cover]);
+  expect(sets.of({ slot: "seg-2" })).toEqual([]);
+});
+
+it("shows every set with its prompt, and leaves what is already there as it is", () => {
+  vi.stubGlobal("document", { createElement: () => new StandInNode() });
+  const draw = galleryDrawer();
+  const root = new StandInNode();
+  const show = (owner: string, ...sets: StillsSet[]) =>
+    draw(root as unknown as HTMLElement, owner, sets, stillTiles);
+  const old = { ...setOf([picture], "done"), job: "old", prompt: "A <big> hand." };
+  show("seg-1", old);
+  const [first] = root.children;
+  expect(first!.innerHTML).toContain("A &lt;big&gt; hand.");
+  const pictures = first!.children[2]!;
+  const [shown] = pictures.children;
+  expect(shown!.innerHTML).toContain("hand_1.png");
+
+  // A newer set comes first. The older one is the same element, its picture not written again.
+  const newer = { ...setOf([null, null], "running"), job: "new" };
+  show("seg-1", newer, old);
+  expect(root.children.map((section) => section.dataset.job)).toEqual(["new", "old"]);
+  expect(root.children[1]).toBe(first);
+  expect(pictures.children[0]).toBe(shown);
+  expect(pictures.writes).toHaveLength(1);
+
+  // One agent ends: only its tile is written.
+  const tiles = root.children[0]!.children[2]!;
+  const waiting = tiles.children[1];
+  show("seg-1", { ...newer, candidates: [picture, null] }, old);
+  expect(tiles.writes).toHaveLength(1);
+  expect(tiles.children[0]!.innerHTML).toContain("<b>Pick 1</b>");
+  expect(tiles.children[1]).toBe(waiting);
+  expect(root.children[0]!.children[0]!.innerHTML).toContain("1 of 2 agents working");
+
+  // Another slot starts over, and a slot without sets shows none.
+  show("seg-2", { ...old, job: "other" });
+  expect(root.children.map((section) => section.dataset.job)).toEqual(["other"]);
+  show("seg-3");
+  expect(root.children).toEqual([]);
 });
 
 it("runs one clock while any set is being made, and stops it when none is", async () => {

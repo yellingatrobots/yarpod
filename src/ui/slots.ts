@@ -1,14 +1,6 @@
 import type { Decision, Slot } from "../core/types.ts";
-import {
-  get,
-  post,
-  type BakeResult,
-  type Job,
-  type Model,
-  type Setup,
-  type StillsSet,
-} from "./api.ts";
-import type { History } from "./inspector.ts";
+import { setupContext, type Setup } from "../core/setups.ts";
+import { get, post, type Model, type StillsSet } from "./api.ts";
 import { dollars, type Jobs } from "./jobs.ts";
 import {
   compareVideos,
@@ -20,56 +12,40 @@ import {
   price,
   type Seconds,
 } from "./models.ts";
+import { staleNotice } from "./reader.ts";
 import {
   agentTile,
   COUNT_HELP,
+  galleryDrawer,
   generateLabel,
   pickedFile,
-  staleNotice,
-  stillsStatus,
-  tileDrawer,
   validCount,
+  when,
   type StillSets,
 } from "./stills.ts";
 import type { State } from "./timeline.ts";
-import { el, errorText, esc, icon, nameOf } from "./view.ts";
+import { bakeoffStatus, videoStatus, type VideoLists } from "./videos.ts";
+import { el, errorText, esc, icon } from "./view.ts";
 
 type Slotted = Extract<Decision, { slot: Slot }>;
 type Prompt = "stillPrompt" | "motionPrompt";
 type Generation = "stills" | "video" | "bakeoff";
+/**
+ * What is on its way for a slot. What was made, picked or refused is not
+ * here: it is in the decision and in the lists that the server projects.
+ */
 interface Work {
-  seconds: Seconds;
-  model?: Model;
-  /** The picked candidate's file. It is kept only while its set is the one shown. */
-  still?: string;
-  results?: BakeResult[];
-  pending: Set<Prompt | Generation>;
+  pending: Set<Prompt | Generation | "choice">;
   messages: Partial<Record<Generation, string>>;
 }
 interface Actions {
   state: () => State;
   selected: () => Decision;
   put: (d: Decision) => Promise<Decision | undefined>;
-  history: History;
+  apply: (next: State) => void;
   notify: (text: string) => void;
   stills: StillSets;
-}
-
-/** Only what was said determines the setup. Saving a prompt must not request another model call. */
-export function contextOf(state: State, d: Slotted) {
-  const segments = state.decisions
-    .filter((item) => item.kind === "segment")
-    .sort((a, b) => a.at - b.at);
-  const segment = d.kind === "closing" ? segments.at(-1) : d;
-  if (!segment) return;
-  const end =
-    segments.find((s) => s.at > segment.at)?.at ??
-    state.decisions.find((s) => s.kind === "show")!.range.end;
-  const cuts = state.decisions
-    .filter((s) => s.kind === "cut")
-    .map((s) => s.range)
-    .filter((r) => r.end > segment.at && r.start < end);
-  return { id: segment.id, key: JSON.stringify([segment.id, segment.at, end, cuts]) };
+  videos: VideoLists;
 }
 
 /** One tile for each alternate: its picture, why there is none, or its agent still at work. */
@@ -82,16 +58,17 @@ export function stillTiles(set: StillsSet) {
   });
 }
 
-function hasStill(set: StillsSet | undefined, still: string) {
-  return !!set?.candidates.some((result) => result && "file" in result && result.file === still);
+function hasStill(sets: readonly StillsSet[], still: string) {
+  return sets.some((set) =>
+    set.candidates.some((result) => result && "file" in result && result.file === still),
+  );
 }
 
 /** The pick is marked in place, so no picture is loaded again. */
-function markPicked(gallery: HTMLElement, set: StillsSet, still: string | undefined) {
+function markPicked(gallery: HTMLElement, sets: readonly StillsSet[], still: string | undefined) {
   for (const item of gallery.querySelectorAll<HTMLButtonElement>("button[data-candidate]")) {
     const index = Number(item.dataset.candidate);
-    const result = set.candidates[index];
-    const selected = !!result && "file" in result && result.file === still;
+    const selected = !!still && pickedFile(sets, item.dataset.job, index) === still;
     item.setAttribute("aria-pressed", String(selected));
     item.querySelector("b")!.textContent = selected ? "Selected" : `Pick ${index + 1}`;
   }
@@ -99,19 +76,42 @@ function markPicked(gallery: HTMLElement, set: StillsSet, still: string | undefi
 
 export function slots(jobs: Jobs, actions: Actions) {
   const drafts = new Map<string, Work>();
+  /** What was said in each segment, by the key of the words it was made from. */
   const setups = new Map<string, Setup | "loading" | { error: string }>();
-  const drawTiles = tileDrawer();
+  const drawGallery = galleryDrawer();
   let models: Model[] = [];
   let catalogueError = "";
   function workFor(d: Slotted) {
     let work = drafts.get(d.id);
     if (!work) {
-      work = { seconds: d.kind === "closing" ? 12 : 8, pending: new Set(), messages: {} };
+      work = { pending: new Set(), messages: {} };
       drafts.set(d.id, work);
     }
-    const { seconds } = work;
-    work.model ??= models.find((m) => price(m, seconds) !== null);
     return work;
+  }
+  const secondsOf = (d: Slotted): Seconds => d.slot.seconds ?? (d.kind === "closing" ? 12 : 8);
+  /** The model he picked, or the first that makes the length. */
+  function modelOf(d: Slotted) {
+    const picked = models.find((model) => model.id === d.slot.model);
+    return picked ?? models.find((model) => price(model, secondsOf(d)) !== null);
+  }
+  /** The still he picked, while its picture is there. */
+  function stillOf(d: Slotted) {
+    const { still } = d.slot;
+    return still !== null && hasStill(actions.stills.of({ slot: d.id }), still) ? still : undefined;
+  }
+  /** A pick is an edit of the slot. Nothing is generated from it before it is saved. */
+  async function choose(d: Slotted, choice: Partial<Pick<Slot, "still" | "model" | "seconds">>) {
+    const { pending } = workFor(d);
+    pending.add("choice");
+    draw();
+    try {
+      const current = latest(d.id);
+      await actions.put({ ...current, slot: { ...current.slot, ...choice } });
+    } finally {
+      pending.delete("choice");
+      draw();
+    }
   }
   function latest(id: string) {
     const found = actions.state().decisions.find((d) => d.id === id);
@@ -119,7 +119,7 @@ export function slots(jobs: Jobs, actions: Actions) {
     return found;
   }
   function setupView(d: Slotted) {
-    const context = contextOf(actions.state(), d);
+    const context = setupContext(actions.state().decisions, d);
     if (!context) return "<small>No segment to summarize.</small>";
     const setup = setups.get(context.key);
     if (setup === "loading") return "Reading segment…";
@@ -128,77 +128,74 @@ export function slots(jobs: Jobs, actions: Actions) {
       return `<button class="soft" data-slot="setup">${icon("script")}Get ${label.toLowerCase()}</button>${setup ? `<p>${esc(setup.error)}</p>` : ""}`;
     return `<details open><summary>${label}</summary><b>${esc(setup.topic)}</b><ul>${setup.bullets.map((line) => `<li>${esc(line)}</li>`).join("")}</ul></details>`;
   }
-  /** The stills of the selected slot: how many to ask for, where the set is, and its tiles. */
+  /** The stills of the selected slot: how many to ask for, and every set that was made for it. */
   function drawStills(d: Slotted, work: Work) {
     const button = el<HTMLButtonElement>('[data-slot="stills"]');
-    const set = actions.stills.of({ slot: d.id });
-    // A pick does not outlast its set: a new set's stills are other pictures.
-    if (work.still && !hasStill(set, work.still)) work.still = undefined;
-    const making = work.pending.has("stills") || actions.stills.making({ slot: d.id });
-    button.disabled = making || work.pending.has("stillPrompt");
-    button.textContent = generateLabel(actions.stills.count, making);
+    const sets = actions.stills.of({ slot: d.id });
+    const asking = work.pending.has("stills");
+    button.disabled = asking || work.pending.has("stillPrompt");
+    button.textContent = generateLabel(actions.stills.count, asking);
     const count = el<HTMLInputElement>('.slot [name="stillCount"]');
-    count.disabled = making;
     if (document.activeElement !== count) count.value = String(actions.stills.count);
     count.onchange = (event) => {
       // The inspector's own handler takes every other field for a field of the decision.
       event.stopPropagation();
       actions.stills.take(count);
     };
-    el("#stills-status").innerHTML =
-      staleNotice(actions.stills.stale) + stillsStatus(set, Date.now());
+    el("#stills-status").innerHTML = staleNotice(actions.stills);
     const gallery = el("#candidates");
-    drawTiles(gallery, `${d.id} ${set?.job ?? ""}`, set ? stillTiles(set) : []);
-    if (set) markPicked(gallery, set, work.still);
+    drawGallery(gallery, d.id, sets, stillTiles);
+    markPicked(gallery, sets, stillOf(d));
   }
   function draw() {
     const d = actions.selected();
     if (!("slot" in d)) return;
     const work = workFor(d);
-    // First, because it lets go of a pick whose set is no longer shown.
     drawStills(d, work);
     const button = (action: string) => el<HTMLButtonElement>(`[data-slot="${action}"]`);
     const setup = el("#setup");
     const collapsed = setup.querySelector("details")?.open === false;
     setup.innerHTML = setupView(d);
     if (collapsed) setup.querySelector("details")?.removeAttribute("open");
+    const still = stillOf(d);
     for (const name of ["stillPrompt", "motionPrompt"] as const) {
       const busy = work.pending.has(name);
       el<HTMLTextAreaElement>(`#${name}`).readOnly = busy;
       button(name).innerHTML = `${icon("magic")}${busy ? "Enhancing…" : "Enhance"}`;
-      button(name).disabled = busy || (name === "motionPrompt" && !work.still);
+      button(name).disabled = busy || (name === "motionPrompt" && !still);
       el<HTMLButtonElement>(`[data-undo="${name}"]`).disabled = busy;
     }
-    el("#seconds").innerHTML = lengths(work.seconds);
-    const { model } = work;
-    const credits = model && price(model, work.seconds);
+    const seconds = secondsOf(d);
+    const model = modelOf(d);
+    const made = actions.videos.of(d.id);
+    const making = made.videos.some(({ state }) => state === "running");
+    const baking = made.bakeoffs.some(({ state }) => state === "running");
+    el("#seconds").innerHTML = lengths(seconds);
+    const credits = model && price(model, seconds);
     button("models").innerHTML = model
       ? `${modelLabel(model)}${icon("down")}`
       : esc(catalogueError || "Loading models…");
-    const available =
-      !!work.still &&
-      !!model &&
-      !work.pending.has("motionPrompt") &&
-      !work.pending.has("video") &&
-      !work.pending.has("bakeoff");
-    button("bakeoff").disabled = !available;
-    button("video").disabled = !available || credits == null || !jobs.ledger;
+    const waiting = ["motionPrompt", "video", "bakeoff", "choice"] as const;
+    const available = !!still && !!model && waiting.every((each) => !work.pending.has(each));
+    button("bakeoff").disabled = !available || baking;
+    button("video").disabled = !available || making || credits == null || !jobs.ledger;
     const cost = credits != null && jobs.ledger ? ` · ${dollars(credits, jobs.ledger)}` : "";
-    button("video").textContent = work.pending.has("video")
-      ? "Generating video…"
-      : `Generate video${cost}`;
-    button("bakeoff").textContent = work.pending.has("bakeoff") ? "Running…" : "Bake-off…";
+    button("video").textContent =
+      making || work.pending.has("video") ? "Generating video…" : `Generate video${cost}`;
+    button("bakeoff").textContent =
+      baking || work.pending.has("bakeoff") ? "Running…" : "Bake-off…";
+    const now = Date.now();
     el("#outcome").innerHTML =
-      (work.results
-        ? `<button data-slot="compare" ${work.pending.has("video") ? "disabled" : ""}>Compare bake-off results ${icon("right")}</button>`
-        : "") +
+      staleNotice(actions.videos) +
+      videoStatus(made, now) +
+      bakeoffStatus(made, now, when) +
       (d.slot.video
         ? `<small title="${esc(d.slot.video.path)}">Video in slot · ${esc(d.slot.video.path.split("/").at(-1)!)}</small>`
         : "") +
-      (credits === null ? `<small>Choose a model that supports ${work.seconds}s.</small>` : "") +
-      (!work.still ? "<small>Pick a still for motion and video.</small>" : "") +
+      (credits === null ? `<small>Choose a model that supports ${seconds}s.</small>` : "") +
+      (!still ? "<small>Pick a still for motion and video.</small>" : "") +
       Object.values(work.messages)
-        .map((text) => `<p>${esc(text)}</p>`)
+        .map((text) => `<p role="alert">${esc(text)}</p>`)
         .join("");
   }
   async function loadModels() {
@@ -211,13 +208,26 @@ export function slots(jobs: Jobs, actions: Actions) {
     draw();
   }
   void loadModels();
+  async function loadSetups() {
+    try {
+      const made = await get<Record<string, Setup>>("/api/setups");
+      for (const [key, setup] of Object.entries(made)) setups.set(key, setup);
+      draw();
+    } catch (error) {
+      actions.notify(`Segment setups: ${errorText(error)}`);
+    }
+  }
+  void loadSetups();
   async function setup(d: Slotted) {
-    const context = contextOf(actions.state(), d);
+    const context = setupContext(actions.state().decisions, d);
     if (!context || setups.get(context.key) === "loading") return;
     setups.set(context.key, "loading");
     draw();
     try {
-      setups.set(context.key, await get<Setup>(`/api/setup/${encodeURIComponent(context.id)}`));
+      setups.set(
+        context.key,
+        await get<Setup>(`/api/setup/${encodeURIComponent(context.segment)}`),
+      );
     } catch (error) {
       setups.set(context.key, { error: errorText(error) });
     }
@@ -227,51 +237,40 @@ export function slots(jobs: Jobs, actions: Actions) {
     const text = d.slot[name];
     if (!text.trim()) return actions.notify("Write a prompt first.");
     if (work.pending.has(name)) return;
-    const still = name === "motionPrompt" ? work.still : undefined;
+    const still = name === "motionPrompt" ? stillOf(d) : undefined;
     if (name === "motionPrompt" && !still) return actions.notify("Pick a still first.");
     work.pending.add(name);
     draw();
     try {
-      const result = await post<{ text: string }>("/api/enhance", {
+      // The server puts the answer in the box: a page that is loaded again loses nothing.
+      const { state } = await post<{ text: string; state?: State }>("/api/enhance", {
         text,
         target: still ? "video" : "still",
         still,
+        decision: d.id,
+        prompt: name,
       });
-      const current = latest(d.id);
-      if (current.slot[name] !== text || (still && still !== work.still))
-        throw Error("Prompt or still changed while enhancing. Kept the newer edit.");
-      if (await actions.put({ ...current, slot: { ...current.slot, [name]: result.text } }))
-        actions.history.set(d.id, { ...actions.history.get(d.id), [name]: text });
+      if (state) actions.apply(state);
     } finally {
       work.pending.delete(name);
       draw();
     }
   }
-  function finished(work: Work, kind: Generation, job: Job) {
-    work.pending.delete(kind);
-    // How a set of stills ended is the server's to say: its status line has it.
-    if (kind === "stills") return void actions.stills.refresh();
-    if (job.state === "failed") work.messages[kind] = job.message ?? "Job failed";
-    if (job.state === "done") {
-      if (job.kind === "video" && "refused" in job.result)
-        work.messages.video = `Refused: ${job.result.refused}`;
-      else if (job.kind === "bakeoff") work.results = job.result;
-    }
-    draw();
-  }
   async function generate(
     d: Slotted,
     work: Work,
     kind: Generation,
-    asked: { choices?: Model[]; count?: number } = {},
+    asked: { choices?: Model[]; count?: number; seconds?: Seconds } = {},
   ) {
-    const { choices } = asked;
+    const { choices, seconds = secondsOf(d) } = asked;
+    const still = stillOf(d);
+    const model = modelOf(d);
     if (work.pending.has(kind)) return;
     const prompt = kind === "stills" ? d.slot.stillPrompt : d.slot.motionPrompt;
     if (!prompt.trim()) return actions.notify("Write a prompt first.");
-    if (kind !== "stills" && (!work.still || !work.model || !jobs.ledger))
+    if (kind !== "stills" && (!still || !model || !jobs.ledger))
       return actions.notify("A still, model and current price are required.");
-    if (kind === "video" && work.model && price(work.model, work.seconds) === null)
+    if (kind === "video" && model && price(model, seconds) === null)
       return actions.notify("Choose a model that supports this length.");
     // The number in the box at the click, whatever the box was changed to since. It is
     // sent as it was, and the number the owner chose last stays what he chose last.
@@ -284,23 +283,20 @@ export function slots(jobs: Jobs, actions: Actions) {
         ? { prompt, count }
         : {
             prompt,
-            still: work.still,
-            seconds: work.seconds,
-            ...(choices ? { models: choices.map((m) => m.id) } : { model: work.model?.id }),
+            still,
+            seconds,
+            ...(choices ? { slot: d.id, models: choices.map((m) => m.id) } : { model: model?.id }),
           };
     delete work.messages[kind];
     work.pending.add(kind);
     draw();
     try {
-      const job = await jobs.start(kind, url, body, {
-        owner: { id: d.id, label: nameOf(d) },
-        finish: (event) => finished(work, kind, event),
-      });
-      if (kind === "stills" && validCount(count)) {
-        // The set is the server's from here. The page holds no mark of its own for it.
-        work.pending.delete(kind);
-        actions.stills.expect({ slot: d.id }, job, prompt, count);
-      }
+      const list = kind === "stills" ? actions.stills : actions.videos;
+      // What was asked for is in the log from here, and how it ends will be.
+      await jobs.start(kind, url, body, { slot: d.id, finish: () => void list.refresh() });
+      work.pending.delete(kind);
+      draw();
+      void list.refresh();
     } catch (error) {
       work.pending.delete(kind);
       work.messages[kind] = errorText(error);
@@ -311,20 +307,22 @@ export function slots(jobs: Jobs, actions: Actions) {
     if (actions.selected().id !== d.id) return;
     const work = workFor(d);
     const { slot, candidate, seconds } = button.dataset;
-    if (seconds) work.seconds = seconds === "12" ? 12 : 8;
+    if (seconds) return choose(d, { seconds: seconds === "12" ? 12 : 8 });
     if (candidate) {
-      // A click that waited for a save picks nothing from a set that took the place of its own.
-      const set = actions.stills.of({ slot: d.id });
-      const file = pickedFile(set, button.dataset.job, Number(candidate));
-      if (file === null) actions.notify("These stills changed. Pick again.");
-      else work.still = file;
+      const sets = actions.stills.of({ slot: d.id });
+      const file = pickedFile(sets, button.dataset.job, Number(candidate));
+      if (file === null) return actions.notify("That picture is no longer there.");
+      return choose(d, { still: file });
     }
     if (slot === "setup") return setup(d);
     if (slot === "stillPrompt" || slot === "motionPrompt") return enhance(d, work, slot);
     if (slot === "stills" || slot === "video") return generate(d, work, slot, { count });
-    if (slot === "compare" && work.results) {
+    if (slot === "compare") {
+      const { job } = button.dataset;
+      const bakeoff = actions.videos.of(d.id).bakeoffs.find((each) => each.job === job);
+      if (!bakeoff) return actions.notify("That bake-off is no longer there.");
       return compareVideos(
-        work.results,
+        bakeoff.results,
         models,
         async (video) => {
           const current = latest(d.id);
@@ -336,22 +334,21 @@ export function slots(jobs: Jobs, actions: Actions) {
     if (slot === "models" || slot === "bakeoff") {
       if (slot === "bakeoff" && !d.slot.motionPrompt.trim())
         return actions.notify("Write a motion prompt first.");
-      if (!work.model) return loadModels();
+      const model = modelOf(d);
+      if (!model) return loadModels();
       if (!jobs.ledger) {
         await jobs.balance();
         if (!jobs.ledger) return;
       }
-      const still = work.still;
       picker({
         models,
         ledger: jobs.ledger,
-        seconds: work.seconds,
-        model: work.model,
-        select(model, seconds) {
-          work.model = model;
-          work.seconds = seconds;
-          draw();
-        },
+        seconds: secondsOf(d),
+        model,
+        select: (model, seconds) =>
+          void choose(d, { model: model.id, seconds }).catch((error) =>
+            actions.notify(errorText(error)),
+          ),
         bake:
           slot === "bakeoff"
             ? (choices, seconds) => {
@@ -360,13 +357,12 @@ export function slots(jobs: Jobs, actions: Actions) {
                   current.id !== d.id ||
                   !("slot" in current) ||
                   current.slot.motionPrompt !== d.slot.motionPrompt ||
-                  work.still !== still
+                  current.slot.still !== d.slot.still
                 )
                   return actions.notify(
                     "Slot inputs changed. Check them before starting the bake-off.",
                   );
-                work.seconds = seconds;
-                void generate(d, work, "bakeoff", { choices });
+                void generate(current, work, "bakeoff", { choices, seconds });
               }
             : undefined,
       });

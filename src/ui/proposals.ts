@@ -115,7 +115,7 @@ function comparison(state: State, proposal: Proposal) {
   return `<div class="row"><b>Proposal ${proposal.n} vs revision ${state.revision}</b><strong>${sign}${timecode(Math.abs(delta))}</strong></div>
     <small>Running time ${timecode(state.timeline.frames)} → ${timecode(frames)}${note}</small>
     ${rows ? `<p>Decision times in source · mm:ss:ff</p>${rows}` : "<p>No edit changes.</p>"}
-    <small>Replaces current decisions. Slots with video or voice-over carry over; other prompts may be lost.</small>
+    <small>Replaces current decisions. What is in a slot carries over: its prompts, stills, videos and voice-over.</small>
     <button class="primary" id="apply">Apply proposal ${proposal.n}</button>`;
 }
 

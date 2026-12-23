@@ -43,6 +43,17 @@ export interface LedgerShared {
   locked<T>(change: (entries: readonly LedgerEntry[]) => T): T;
 }
 
+/**
+ * What generation needs of a ledger. One that is written elsewhere answers
+ * when the entry is written, and nothing is sent before that.
+ */
+export interface CreditLedger {
+  readonly ceilingCredits: number;
+  readonly totalCredits: number;
+  reserve(label: string, credits: number): string | Promise<string>;
+  release(id: string, reason: string): void | Promise<void>;
+}
+
 /** Credits are counted in whole hundredths, so sums are exact. */
 function hundredthsOf(credits: number): number {
   return Math.ceil(credits * 100 - 1e-6);
@@ -152,7 +163,9 @@ export class Ledger {
       const hundredths = hundredthsOf(entry.credits);
       this.#active.set(entry.id, hundredths);
       this.#totalHundredths += hundredths;
-      this.#reservations += 1;
+      // Above every number there was: one that was taken back leaves a gap that must stay.
+      const number = Number.parseInt(entry.id, 10);
+      this.#reservations = Math.max(this.#reservations + 1, Number.isNaN(number) ? 0 : number);
     } else {
       const hundredths = this.#active.get(entry.id);
       if (hundredths === undefined)
@@ -186,7 +199,7 @@ function parseEntry(line: string, where: string): LedgerEntry {
   throw new Error(`${where} has an unknown op`);
 }
 
-function readEntries(path: string): LedgerEntry[] {
+export function readEntries(path: string): LedgerEntry[] {
   const entries: LedgerEntry[] = [];
   if (!existsSync(path)) return entries;
   const lines = readFileSync(path, "utf8").split("\n");

@@ -61,14 +61,14 @@ describe("ops", () => {
         const state = (await getJson(`${harness.url}/api/state`)).body;
         expect(state).toMatchObject({ revision, decisions: [...model.values()] });
 
-        // What is on disk says the same, and the log has one line per request.
+        // What is on disk says the same: the log has its start and one event per request.
         if (revision > 0) {
           const saved = JSON.parse(
             await readFile(join(harness.stateDir, "decisions.json"), "utf8"),
           );
           expect(saved).toEqual({ revision, decisions: [...model.values()] });
           const log = await readFile(join(harness.stateDir, "events.jsonl"), "utf8");
-          expect(log.trimEnd().split("\n")).toHaveLength(revision);
+          expect(log.trimEnd().split("\n")).toHaveLength(1 + revision);
         }
       } finally {
         await harness.close();

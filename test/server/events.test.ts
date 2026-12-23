@@ -61,10 +61,13 @@ describe("events", () => {
     expect(done.result.path).toBe(harness.calls.finals[0]!.outPath);
     expect(done.result.path).toMatch(/episode-99-revision-0\.mov$/);
 
-    // A listener that connects afterwards still learns how it ended.
+    // A listener that connects afterwards is not told of it as if it ended now: the list has it.
     const late = await openEvents(harness);
     expect(await late.next()).toEqual({ type: "state", revision: 0 });
-    expect(await late.next()).toEqual(done);
+    await expect(late.next()).rejects.toThrow("no event");
+    expect((await getJson(`${harness.url}/api/jobs`)).body).toEqual([
+      { ...done, time: expect.stringMatching(/^2026-12-16T/) },
+    ]);
     events.close();
     late.close();
   });

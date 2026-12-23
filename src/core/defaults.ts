@@ -38,6 +38,9 @@ export function emptySlot(): Slot {
     video: null,
     voiceOver: null,
     musicHeadFrames: MUSIC_HEAD_FRAMES_DEFAULT,
+    still: null,
+    model: null,
+    seconds: null,
     stillPrompt: "",
     motionPrompt: "",
   };

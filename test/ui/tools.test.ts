@@ -10,7 +10,6 @@ import { bleepMarker, tones } from "../../src/ui/bleeps.ts";
 import { dollars, jobBook } from "../../src/ui/jobs.ts";
 import { price } from "../../src/ui/models.ts";
 import { changes, runningTime } from "../../src/ui/proposals.ts";
-import { contextOf } from "../../src/ui/slots.ts";
 import type { State } from "../../src/ui/timeline.ts";
 
 const base = { origin: "proposer", reason: "" } as const;
@@ -86,14 +85,28 @@ test.prop([fc.shuffledSubarray(["subscribe", "done", "replay", "snapshot"], { mi
     expect(book.latest.get(running.job)).toEqual(done);
   },
 );
-it("preserves live progress over snapshots and makes a failure terminal", () => {
+it("preserves live progress over snapshots, and lets a job that failed be gone on with", () => {
   const book = jobBook();
   const event: Job = { ...running, job: "render-1", kind: "render", progress: 0.7 };
   expect(book.receive(event)).toBe(true);
   expect(book.receive({ ...event, progress: 0.2 }, true)).toBe(false);
   expect(book.latest.get(event.job)).toEqual(event);
-  expect(book.receive({ ...event, state: "failed", message: "No disk space" })).toBe(true);
-  expect(book.receive(event)).toBe(false);
+  const failed: Job = { ...event, state: "failed", message: "No route" };
+  expect(book.receive(failed)).toBe(true);
+  expect(book.receive(failed)).toBe(false);
+  // A list can be older than that. The stream says how it is: the next start goes on with it.
+  expect(book.receive(event, true)).toBe(false);
+  expect(book.receive(event)).toBe(true);
+  const ended: Job = {
+    ...running,
+    job: "render-1",
+    kind: "render",
+    state: "done",
+    result: { revision: 1, mov: "a" },
+  };
+  expect(book.receive(ended)).toBe(true);
+  // What is done stays done.
+  expect([book.receive(event), book.receive(failed)]).toEqual([false, false]);
 });
 it("uses the ledger exchange rate and never prices an unsupported duration", () => {
   const model: Model = {
@@ -114,6 +127,7 @@ it("uses the ledger exchange rate and never prices an unsupported duration", () 
 
 const state: State = {
   revision: 1,
+  undo: {},
   episode: {
     number: 29,
     frames: 480,
@@ -169,17 +183,6 @@ it("counts a carried bumper once and leaves the fixed closing length alone", () 
   expect(changes(current, [segment(80, "Renamed")]).updated).toHaveLength(1);
   expect(runningTime(current, proposal).frames).toBe(168 + 192);
   expect(runningTime(current, { ...proposal, decisions: current }).frames).toBe(168);
-});
-it("a setup belongs to its on-air content, not prompt revisions or edits in earlier segments", () => {
-  const closing = { ...base, kind: "closing", id: "end", slot: emptySlot() } as const;
-  const context = contextOf(state, closing);
-  expect(context?.id).toBe("segment-220");
-  expect(
-    contextOf({ ...state, revision: 3, decisions: [...state.decisions, cut(85, 89)] }, closing),
-  ).toEqual(context);
-  expect(
-    contextOf({ ...state, decisions: [...state.decisions, cut(235, 240)] }, closing),
-  ).not.toEqual(context);
 });
 it("bleeps come from the state, clip to audible material, and remain in the script across cuts", () => {
   const bleeps = [

@@ -3,7 +3,7 @@ import type { Decision, Peaks } from "../core/types.ts";
 import type { Tone } from "./bleeps.ts";
 import { inspector } from "./inspector.ts";
 import { outAtOrAfter, shotAt, type State } from "./timeline.ts";
-import { drawTracks } from "./tracks.ts";
+import { drawTracks, type TrackPreference } from "./tracks.ts";
 import { fit, focusPass, frameAt, position, reveal, ticks, zoom, type Viewport } from "./zoom.ts";
 import { clock, description, el, esc, icon, layoutName, marker, nameOf, ordered } from "./view.ts";
 
@@ -77,9 +77,10 @@ export function ruler(
   seek: (frame: number) => void,
   inspect: (id: string) => void,
   notify: (text: string) => void,
+  places: TrackPreference,
 ) {
   const bar = el("#scrub");
-  const tracks = drawTracks(peaks, notify);
+  const tracks = drawTracks(peaks, notify, places);
   const menu = el<HTMLDetailsElement>("#track-menu");
   document.addEventListener("pointerdown", (event) => {
     if (event.target instanceof Node && !menu.contains(event.target)) menu.open = false;

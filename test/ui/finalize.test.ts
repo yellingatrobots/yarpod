@@ -34,6 +34,7 @@ function session(failure?: Error) {
         finishes.push(watch!.finish);
         return "finalize-1";
       },
+      subscribe: (_job, finish) => finishes.push(finish),
     },
     (id) => changes.push(id),
   );
@@ -97,7 +98,8 @@ it("reads jobs at startup and on reconnect so a missed failure releases Finalize
   snapshot = { ...running, state: "failed", message: "podio failed" };
   stream.onopen();
   expect(refresh).toHaveBeenCalledTimes(2);
-  expect(refreshJobs).toHaveBeenCalledTimes(2);
+  // Once before any stream, and once for each that opens.
+  expect(refreshJobs).toHaveBeenCalledTimes(3);
   expect(jobs.view(slot)).toContain("podio failed");
   expect(jobs.view(slot)).toContain(">Finalize</button>");
 });
@@ -132,4 +134,14 @@ it("reports a failed closing job or refused start with its reason and offers ano
   await refused.start(last);
   expect(refused.view(last)).toContain("Original gone");
   expect(refused.view(last)).toContain(">Finalize</button>");
+});
+
+it("goes on with a Finalize that runs after the page was loaded again", () => {
+  const { jobs, finishes } = session();
+  jobs.adopt(slot, "finalize-1");
+  expect(jobs.view(slot)).toContain("Finalizing");
+  jobs.adopt(slot, "finalize-1");
+  expect(finishes).toHaveLength(1);
+  finishes[0]!({ type: "job", job: "1", kind: "finalize", state: "failed", message: "no words" });
+  expect(jobs.view(slot)).toContain("no words");
 });

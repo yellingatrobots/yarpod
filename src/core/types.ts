@@ -139,6 +139,12 @@ export interface Slot {
   readonly video: Media | null;
   /** Null while nothing has been recorded. */
   readonly voiceOver: VoiceOver | null;
+  /** The still that was picked for motion and video; null while none was. */
+  readonly still: string | null;
+  /** The video model that was picked; null while the default stands. */
+  readonly model: string | null;
+  /** The length that was picked for the video; null while the default for the slot stands. */
+  readonly seconds: 8 | 12 | null;
   /** How many frames of the first part play before the sting. */
   readonly musicHeadFrames: Frame;
   /** The prompts as last written, kept with the decision they belong to. */

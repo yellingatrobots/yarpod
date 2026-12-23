@@ -21,7 +21,7 @@ import { checkVideoRequest, reserveVideo, runReserved } from "./video.ts";
 import type { VideoDeps, VideoRequest } from "./video.ts";
 
 export { startBakeoff } from "./bakeoff.ts";
-export type { BakeoffRequest } from "./bakeoff.ts";
+export type { BakeoffEnd, BakeoffRequest, BakeoffWatch } from "./bakeoff.ts";
 export { GATE_KINDS, loadCatalogue, modelOf, priceOf, VIDEO_SECONDS } from "./catalogue.ts";
 export type { Catalogue, Cost, Gate, GateKind, VideoModel, VideoSeconds } from "./catalogue.ts";
 export { ComfyRejection, loadApiKey, makeComfyClient } from "./comfy.ts";
@@ -37,12 +37,19 @@ export {
   Ledger,
   openLedger,
 } from "./ledger.ts";
+export type { CreditLedger } from "./ledger.ts";
 export { STILL_ROUTES, stillRouteOf } from "./routes.ts";
 export type { StillRoute } from "./routes.ts";
 export { generateStills, scaffold, STILL_KINDS } from "./stills.ts";
 export type { StillAlternate, StillKind, StillsRequest, StillsWatch } from "./stills.ts";
-export { DeadlineError, generateVideo } from "./video.ts";
-export type { VideoDeps, VideoOutcome, VideoRequest } from "./video.ts";
+export {
+  collectVideo,
+  DeadlineError,
+  generateVideo,
+  UnrecordedJobError,
+  VideoOverError,
+} from "./video.ts";
+export type { SubmittedVideo, VideoDeps, VideoOutcome, VideoRequest, VideoWatch } from "./video.ts";
 
 /** One row of a model picker: the model, its gate, and what each length costs. */
 export interface ModelChoice {
@@ -145,7 +152,7 @@ export function openGenerator(options: GeneratorOptions): Generator {
       // Reserved here and not in the job, so the owner is told at once when
       // it does not fit.
       const model = checkVideoRequest(catalogue, request);
-      const reserved = reserveVideo(model, request, deps);
+      const reserved = await reserveVideo(model, request, deps);
       return jobs.add("video", model.name, async () => {
         const outcome = await runReserved(model, request, reserved, deps);
         return { refusedWith: outcome.kind === "refused" ? outcome.words : null, result: outcome };

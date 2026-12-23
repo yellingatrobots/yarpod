@@ -5,7 +5,17 @@
  */
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseDecisions } from "../core/index.ts";
+import {
+  CHANGE,
+  decodeLog,
+  EPISODE_STARTED,
+  EventError,
+  hasStart,
+  parseDecisions,
+  projectDecisions,
+  readEvents,
+  type StoredEvent,
+} from "../core/index.ts";
 import { FRAME_RATE, frameToSeconds, timecode, type Frame, type Range } from "../core/time.ts";
 import type { CutDecision, Decision, Episode, SegmentDecision } from "../core/types.ts";
 import { conversation, type Conversation } from "./conversation.ts";
@@ -80,42 +90,71 @@ function noteOf(value: Record<string, unknown>, where: string): string {
   return /^Owner's note: (.*)$/m.exec(prompt)?.[1]?.trim() ?? "";
 }
 
-/** Read an episode's state folder. `parse` is core's `parseDecisions`. */
-export async function readState(
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+/**
+ * The events of an episode's log and the decisions they give (ADR 0006), or
+ * those of `decisions.json` when the log does not say where they begin.
+ * An event whose write did not finish is left out: its writer may still be at
+ * it.
+ */
+export async function readDecisions(
   dir: string,
   episode: Episode,
   parse: Parse,
-): Promise<EpisodeState> {
-  const saved = await readJson(join(dir, "decisions.json"));
-  if (!isObject(saved)) throw new Error(`${dir}/decisions.json is not an object`);
-  const decisions = parse(saved.decisions, episode);
-
-  const changes: StoredChange[] = [];
-  let applied: number | undefined;
-  const lines = (await readFile(join(dir, "events.jsonl"), "utf8")).split("\n");
-  for (const [index, line] of lines.entries()) {
-    if (!line.trim()) continue;
-    const where = `${dir}/events.jsonl line ${index + 1}`;
-    let value: unknown;
-    try {
-      value = JSON.parse(line);
-    } catch (error) {
-      throw new Error(`${where} is not JSON`, { cause: error });
-    }
-    if (!isObject(value)) continue;
-    if (value.type === "change") changes.push(changeOf(value, where));
-    if (value.type === "proposal-applied") {
-      if (!Number.isSafeInteger(value.proposal) || Number(value.proposal) < 1) {
-        throw new Error(`${where}: invalid applied proposal number`);
-      }
-      applied = Number(value.proposal);
-    }
+): Promise<{ readonly decisions: Decision[]; readonly events: readonly StoredEvent[] }> {
+  const path = join(dir, "events.jsonl");
+  let bytes: Uint8Array = new Uint8Array();
+  try {
+    bytes = await readFile(path);
+  } catch (error) {
+    if (!isMissing(error)) throw error;
   }
+  try {
+    const { events } = readEvents(decodeLog(bytes).text);
+    const projection = hasStart(events) ? projectDecisions(events, []) : null;
+    if (projection !== null) return { decisions: parse(projection.decisions, episode), events };
+    // The log of an older yarpod, which kept the last change it accepted here.
+    const saved = await readJson(join(dir, "decisions.json"));
+    if (!isObject(saved)) throw new Error(`${dir}/decisions.json is not an object`);
+    return { decisions: parse(saved.decisions, episode), events };
+  } catch (error) {
+    if (error instanceof EventError) throw new Error(`${path} ${error.message}`, { cause: error });
+    throw error;
+  }
+}
 
+async function namesIn(folder: string): Promise<string[]> {
+  try {
+    return await readdir(folder);
+  } catch (error) {
+    if (isMissing(error)) return [];
+    throw error;
+  }
+}
+
+/** What each run proposed, by its number. */
+async function readProposals(
+  dir: string,
+  events: readonly StoredEvent[],
+  parse: (value: unknown) => Decision[],
+): Promise<StoredProposal[]> {
+  // What a run proposed is in the log. One of an older yarpod has only its file.
   const proposals: StoredProposal[] = [];
+  for (const { type, fields, line } of events) {
+    if (type !== "proposal-made") continue;
+    const { n, note, runner } = fields;
+    if (typeof n !== "number" || typeof note !== "string" || typeof runner !== "string") {
+      throw new Error(`${dir}/events.jsonl line ${line}: a proposal without its number or note`);
+    }
+    proposals.push({ n, note: note.trim(), runner, decisions: parse(fields.decisions) });
+  }
+  const inLog = new Set(proposals.map(({ n }) => n));
   const folder = join(dir, "proposals");
-  for (const name of await readdir(folder)) {
-    if (!/^\d+\.json$/.test(name)) continue;
+  for (const name of await namesIn(folder)) {
+    if (!/^\d+\.json$/.test(name) || inLog.has(Number.parseInt(name, 10))) continue;
     const path = join(folder, name);
     const value = await readJson(path);
     if (!isObject(value)) throw new Error(`${path} is not an object`);
@@ -124,10 +163,46 @@ export async function readState(
       n: Number.parseInt(name, 10),
       note: noteOf(value, path),
       ...(typeof runner === "string" ? { runner } : {}),
-      decisions: parse(value.decisions, episode),
+      decisions: parse(value.decisions),
     });
   }
   proposals.sort((a, b) => a.n - b.n);
+  return proposals;
+}
+
+/** Read an episode's state folder. `parse` is core's `parseDecisions`. */
+export async function readState(
+  dir: string,
+  episode: Episode,
+  parse: Parse,
+): Promise<EpisodeState> {
+  const { decisions, events } = await readDecisions(dir, episode, parse);
+
+  const changes: StoredChange[] = [];
+  let applied: number | undefined;
+  for (const { type, fields, line } of events) {
+    const where = `${dir}/events.jsonl line ${line}`;
+    if (type === CHANGE) {
+      const change = changeOf(fields, where);
+      // Of two changes under one revision, the first was refused after it was written.
+      if (changes.at(-1)?.revision === change.revision) changes.pop();
+      changes.push(change);
+      // The change says itself which proposal it applied. In older logs an event after it does.
+      if (Number.isSafeInteger(fields.proposal)) applied = Number(fields.proposal);
+    }
+    // The history begins here: a later change before it was never accepted.
+    if (type === EPISODE_STARTED) {
+      while ((changes.at(-1)?.revision ?? 0) > Number(fields.revision)) changes.pop();
+    }
+    if (type === "proposal-applied") {
+      if (!Number.isSafeInteger(fields.proposal) || Number(fields.proposal) < 1) {
+        throw new Error(`${where}: invalid applied proposal number`);
+      }
+      applied = Number(fields.proposal);
+    }
+  }
+
+  const proposals = await readProposals(dir, events, (value) => parse(value, episode));
   return { decisions, changes, proposals, applied };
 }
 

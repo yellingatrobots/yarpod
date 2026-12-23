@@ -10,6 +10,22 @@ import { pipeline } from "node:stream/promises";
 import type { RunnerChoice } from "../assist/index.ts";
 import type { FilePeaks, FinePeaks } from "../ingest/index.ts";
 import { assert } from "../core/assert.ts";
+import {
+  filedStill,
+  placeOf,
+  projectBakeoffs,
+  projectStills,
+  projectVideos,
+  recordingChanged,
+  slotCarried,
+  slotNames,
+  slotNow,
+  type BakeoffEntry,
+  type BakeoffResult,
+  type BakeoffWork,
+  type StillsTarget,
+  type VideoWork,
+} from "../core/generation.ts";
 import { CHUNK_FRAMES, OUTPUT_WIDTH, STILLS_COUNT_DEFAULT } from "../core/rules.ts";
 import { range, type Frame, type Range } from "../core/time.ts";
 import type {
@@ -22,17 +38,22 @@ import type {
   Turn,
   VoiceOver,
 } from "../core/types.ts";
+import { projectPlace, projectUndo, type Place, type PromptName } from "../core/editor.ts";
+import { projectDecisionsAt } from "../core/events.ts";
 import { wholeVoiceOver } from "../core/index.ts";
+import { projectSetups, setupContext, type Setup } from "../core/setups.ts";
+import { projectWork, STALLED_NEXT, type Work } from "../core/work.ts";
 import {
   episodeViewOf,
-  type BakeoffResult,
-  type JobKind,
   type Op,
   type ProposalSummary,
   type ServerEvent,
   type State,
-  type StillCandidate,
-  type StillsTarget,
+  type BakeoffView,
+  type JobEvent,
+  type StillsView,
+  type VideosView,
+  type VideoView,
 } from "./api.ts";
 import { ART, fileArt, newestArt, type ArtKind } from "./art.ts";
 import type { Enhance, SetupFor } from "./deps.ts";
@@ -48,13 +69,23 @@ import {
 import { createFilePeaks } from "./file-peaks.ts";
 import { createFineWindows } from "./fine.ts";
 import { trimToEpisode } from "./fit.ts";
-import { assetsDirOf, type BakeoffEntry, type GenerateDeps } from "./generation.ts";
+import { UnrecordedJobError, VideoOverError, type BakeoffEnd } from "../generate/index.ts";
+import { assetsDirOf, type GenerateDeps } from "./generation.ts";
 import { createJobs, type JobReport } from "./jobs.ts";
-import { acceptLesson, openLessons, runLearn, type LearnDeps } from "./learn.ts";
+import { acceptLesson, lessonsInLog, openLessons, runLearn, type LearnDeps } from "./learn.ts";
 import { RequestError, applyOps, parseChangeRequest } from "./ops.ts";
-import { logged, type Ended, type LogLine, type VideoOutcome } from "./lineage.ts";
-import { carrySlots, sameButArt, type Proposals } from "./proposals.ts";
+import { logged, type LogLine, type PlainKind } from "./lineage.ts";
 import {
+  carriedSlots,
+  carrySlots,
+  proposalInLog,
+  proposalsInLog,
+  sameButArt,
+  type Proposals,
+} from "./proposals.ts";
+import { isPlaced, parsePlaces, type PlaceEvent } from "./place.ts";
+import {
+  learnJobOf,
   lessonOf,
   parseBakeoff,
   parseEnhance,
@@ -69,9 +100,23 @@ import {
 } from "./requests.ts";
 import { readSettings, saveSettings } from "./settings.ts";
 import { createStatic } from "./static.ts";
-import { createStillSets } from "./stills.ts";
-import type { Store } from "./store.ts";
-import { finalizeKeepDirOf, notFinalized, rawPathOf, type Recording, type Voice } from "./voice.ts";
+import {
+  endInterrupted,
+  isFile,
+  keepPictures,
+  pathFromLog,
+  pathInLog,
+  stillsViews,
+} from "./stills.ts";
+import type { ChangeBy, Store } from "./store.ts";
+import {
+  finalizeKeepDirOf,
+  notFinalized,
+  preppedPathOf,
+  rawPathOf,
+  type Recording,
+  type Voice,
+} from "./voice.ts";
 import { createWithout } from "./without.ts";
 
 export interface AppDeps {
@@ -169,6 +214,11 @@ const EVENT_CLIENTS_MAX = 32;
 const EVENT_BACKLOG_BYTES_MAX = 1024 * 1024;
 
 const NO_STORE = { "cache-control": "no-store" } as const;
+
+/** Said of a video that was asked for and that no event says Comfy took. */
+const NOT_KNOWN_TAKEN =
+  "the server stopped before Comfy was known to have taken this video. A job may be " +
+  "running and be billed; its credits stay reserved.";
 
 /** The names a browser on this machine reaches the server by. */
 const LOCAL_HOSTS: readonly string[] = ["127.0.0.1", "localhost", "[::1]"];
@@ -332,6 +382,7 @@ export function createApp(deps: AppDeps): App {
     tell: broadcast,
     log: deps.log,
     ...(deps.jobRun === undefined ? {} : { run: deps.jobRun }),
+    taken: (job) => store.events().some(({ fields }) => fields.job === job),
   });
 
   function events(response: ServerResponse): void {
@@ -342,9 +393,40 @@ export function createApp(deps: AppDeps): App {
     response.writeHead(200, { ...NO_STORE, "content-type": "text/event-stream" });
     clients.add(response);
     response.on("close", () => clients.delete(response));
-    // A stream that reconnects has missed what happened in between.
+    // A stream that reconnects has missed what happened in between. What has
+    // ended is in `/api/jobs`: it is not told again as if it ended now.
     send(response, { type: "state", revision: current.revision });
-    for (const event of jobs.list()) send(response, event);
+    for (const event of jobs.list()) if (event.state === "running") send(response, event);
+  }
+
+  /** The slot that a job is for, as it is called now. */
+  function slotOfJob(job: string): string | null {
+    const work = projectWork(store.events()).find((each) => each.job === job);
+    return work?.slot === undefined ? null : slotNow(store.events())(work.slot, work.line);
+  }
+
+  /** The slots that anything was ever made for, or is being made for. */
+  function slotsUsed(): Set<string> {
+    const now = slotNow(store.events());
+    return new Set(
+      [...projectWork(store.events()), ...claims].flatMap(({ slot, line }) =>
+        slot === undefined ? [] : [now(slot, line)],
+      ),
+    );
+  }
+
+  /** Every job of this episode, the oldest first. One of this run says how it stands now. */
+  function jobList(): JobEvent[] {
+    const live = new Map(jobs.list().map((event) => [event.job, event]));
+    const now = slotNow(store.events());
+    return projectWork(store.events()).map(
+      ({ request: _request, steps: _steps, line, ...work }) => ({
+        type: "job",
+        ...work,
+        ...live.get(work.job),
+        ...(work.slot === undefined ? {} : { slot: now(work.slot, line) }),
+      }),
+    );
   }
 
   // State
@@ -355,6 +437,7 @@ export function createApp(deps: AppDeps): App {
       episode: episodeView,
       decisions: now.decisions,
       timeline: now.timeline,
+      undo: projectUndo(store.events()),
     };
   }
 
@@ -372,6 +455,7 @@ export function createApp(deps: AppDeps): App {
       for (const media of [video, voiceOver?.recorded ?? null, voiceOver?.finalized ?? null]) {
         if (media !== null) paths.push(media.path);
       }
+      if (decision.slot.still !== null) paths.push(decision.slot.still);
     }
     return paths;
   }
@@ -410,6 +494,7 @@ export function createApp(deps: AppDeps): App {
       readonly decisions: readonly { readonly id: string }[];
       readonly ops: readonly Op[];
     },
+    by?: ChangeBy,
   ): Promise<State> {
     const result = changeLast.then(async () => {
       const before = current;
@@ -418,15 +503,58 @@ export function createApp(deps: AppDeps): App {
       if (from === "browser") await requireSlotMediaConfined(decisions, before.decisions);
       const timeline = deps.derive(episode, decisions);
       const revision = before.revision + 1;
-      await store.commit({ revision, decisions, ops: made.ops });
+      const change = { revision, decisions, ops: made.ops };
+      await store.commit(by === undefined ? change : { ...change, by });
       assert(current === before, "the decisions changed while a change was being saved");
       current = { revision, decisions, timeline };
-      setups.clear();
       broadcast({ type: "state", revision });
       return stateOf(current);
     });
     changeLast = result.catch(() => undefined);
     return result;
+  }
+
+  /** The line of the event that made the decisions what they are now; 0 when that is the start. */
+  const currentLine = (): number =>
+    store
+      .events()
+      .findLast(({ type, fields }) => type === "change" && fields.revision === current.revision)
+      ?.line ?? 0;
+
+  /** The slots something is being asked for in, as they were called at a line, until it is written. */
+  const claims = new Set<{ readonly slot: string; readonly line: number }>();
+
+  /**
+   * Ask for something in a slot: `prepare` makes what it needs and writes the
+   * request, in turn with the changes. A proposal applied meanwhile can give
+   * the slot another name: it is carried as one that is used, and the request
+   * has the name it has when it is written. One that was being applied before
+   * this was asked did not carry it, and the request is refused.
+   */
+  async function askFor<Result>(
+    slot: string,
+    prepare: (write: (event: (slot: string) => LogLine) => Promise<void>) => Promise<Result>,
+  ): Promise<Result> {
+    const claim = { slot, line: currentLine() };
+    claims.add(claim);
+    try {
+      return await prepare((event) => {
+        const written = changeLast.then(() => {
+          const now = slotCarried(store.events(), claim.slot, claim.line);
+          if (now === null) {
+            throw new RequestError(
+              409,
+              "a proposal was applied meanwhile; ask again in its segment",
+            );
+          }
+          return store.record(event(now));
+        });
+        changeLast = written.catch(() => undefined);
+        return written;
+      });
+    } finally {
+      claims.delete(claim);
+    }
   }
 
   function requireRevision(revision: number, before: Current): void {
@@ -438,8 +566,9 @@ export function createApp(deps: AppDeps): App {
     }
   }
 
-  function change(body: unknown): Promise<State> {
-    const request = parseChangeRequest(body);
+  async function change(body: unknown): Promise<State> {
+    // As the log will hold it: what is checked, served and replayed is one thing.
+    const request = parseChangeRequest(await store.safely(body));
     return mutate("browser", (before) => {
       requireRevision(request.revision, before);
       return { decisions: applyOps(before.decisions, request.ops), ops: request.ops };
@@ -460,7 +589,7 @@ export function createApp(deps: AppDeps): App {
   async function proposalOf(n: number): Promise<Proposal> {
     const known = proposalsRead.get(n);
     if (known !== undefined) return known;
-    const stored = await deps.proposals.read(n);
+    const stored = proposalInLog(store.events(), n) ?? (await deps.proposals.read(n));
     if (stored === null) throw new RequestError(404, `there is no proposal ${n}`);
     let decisions: Decision[];
     try {
@@ -499,8 +628,14 @@ export function createApp(deps: AppDeps): App {
   }
 
   async function proposalList(): Promise<ProposalSummary[]> {
+    const numbers = new Set([
+      ...proposalsInLog(store.events()),
+      ...(await deps.proposals.numbers()),
+    ]);
     const summaries: ProposalSummary[] = [];
-    for (const n of await deps.proposals.numbers()) summaries.push((await proposalOf(n)).summary);
+    for (const n of [...numbers].toSorted((a, b) => a - b)) {
+      summaries.push((await proposalOf(n)).summary);
+    }
     return summaries;
   }
 
@@ -516,17 +651,24 @@ export function createApp(deps: AppDeps): App {
     since: readonly Decision[] | null = null,
   ): Promise<State> {
     const proposal = await proposalOf(n);
-    const state = await mutate("server", (before) => {
-      if (since === null || !sameButArt(since, before.decisions)) {
-        requireRevision(revision, before);
-      }
-      const decisions = carrySlots(before.decisions, proposal.decisions);
-      const ops: Op[] = [
-        ...before.decisions.map((decision): Op => ({ op: "remove", id: decision.id })),
-        ...decisions.map((decision): Op => ({ op: "put", decision })),
-      ];
-      return { decisions, ops };
-    });
+    const by = { proposal: n, carried: {} as Record<string, string> };
+    const state = await mutate(
+      "server",
+      (before) => {
+        if (since === null || !sameButArt(since, before.decisions)) {
+          requireRevision(revision, before);
+        }
+        const used = slotsUsed();
+        const decisions = carrySlots(before.decisions, proposal.decisions, used);
+        by.carried = carriedSlots(before.decisions, decisions, used);
+        const ops: Op[] = [
+          ...before.decisions.map((decision): Op => ({ op: "remove", id: decision.id })),
+          ...decisions.map((decision): Op => ({ op: "put", decision })),
+        ];
+        return { decisions, ops };
+      },
+      by,
+    );
     await store.record({ type: "proposal-applied", proposal: n, revision: state.revision });
     return state;
   }
@@ -537,45 +679,86 @@ export function createApp(deps: AppDeps): App {
     return typeof said === "string" ? said : (asked ?? "unknown");
   }
 
+  // Work that takes time. Its request is in the log before it is answered, and
+  // how it ended is in the log when it has: what is asked for and has not
+  // ended is what the next start goes on with (`resumeWork`).
+
+  interface PlainWork<Result> {
+    readonly kind: PlainKind;
+    readonly job: string;
+    readonly work: (report: JobReport) => Promise<Result>;
+    /** What exists when it is done, for when that cannot be written down. */
+    readonly made: (result: Result) => string;
+    readonly slot?: string;
+    readonly measured?: boolean;
+  }
+
+  function runWork<Result>(plain: PlainWork<Result>): void {
+    const { kind, job, work, made, slot, measured = false } = plain;
+    jobs.start(
+      kind,
+      (report) =>
+        logged({
+          record,
+          work: () => work(report),
+          line: (end): LogLine => ({ type: `${kind}-ended`, job, ...end }),
+          made,
+        }),
+      { job, measured, ...(slot === undefined ? {} : { slot }) },
+    );
+  }
+
+  /** The kinds of which one runs at a time, while one is being asked for. */
+  const asking = new Map<PlainKind, string>();
+
+  /** Ask for work of which one runs at a time: `begin` writes the request down and starts it. */
+  async function askAlone(
+    kind: PlainKind,
+    begin: (job: string) => Promise<void>,
+  ): Promise<{ job: string }> {
+    const running = jobs.running(kind) ?? asking.get(kind);
+    if (running !== undefined) throw new RequestError(409, `${running} is still running`);
+    const job = jobs.name(kind);
+    asking.set(kind, job);
+    try {
+      await begin(job);
+      return { job };
+    } finally {
+      asking.delete(kind);
+    }
+  }
+
+  interface ProposerRequest {
+    readonly note: string;
+    readonly runner?: RunnerChoice;
+    /** The revision the proposal is applied over, when it is to be applied; null when it is not. */
+    readonly applyOver: number | null;
+  }
+
   /**
-   * Run the proposer as a job and keep what it proposes. With `applyOver`,
-   * what the decisions were when it started, the proposal is applied when the
-   * owner has changed nothing since but the art prompts.
+   * Run the proposer as a job and keep what it proposes. With `applyOver` the
+   * proposal is applied when the owner has changed nothing since that
+   * revision but the art prompts.
    */
-  function startingPoint(
-    request: { note?: string; runner?: RunnerChoice },
-    applyOver: Current | null,
-  ): { job: string } {
-    const running = jobs.running("starting-point");
-    if (running !== null) throw new RequestError(409, `${running} is still running`);
-    const note = request.note ?? "";
-    const job = jobs.start("starting-point", async () => {
-      let n: number;
-      let runner: string;
-      try {
-        const proposed = await deps.propose(episode, request);
-        runner = runnerOf(proposed.log, request.runner);
-        n = await deps.proposals.add({
-          note,
-          runner,
-          createdAt: deps.now().toISOString(),
-          decisions: parse(proposed.decisions),
-          log: proposed.log,
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        await store.record({
-          type: "proposer",
-          note,
-          runner: request.runner ?? null,
-          error: message,
-        });
-        throw error;
-      }
-      await store.record({ type: "proposer", note, runner, proposal: n });
+  function runProposer(job: string, request: ProposerRequest): void {
+    const { note, runner: asked, applyOver } = request;
+    async function work(): Promise<{ proposal: number; applied?: boolean }> {
+      const proposed = await deps.propose(episode, {
+        ...(note === "" ? {} : { note }),
+        ...(asked === undefined ? {} : { runner: asked }),
+      });
+      const about = {
+        note,
+        runner: runnerOf(proposed.log, asked),
+        createdAt: deps.now().toISOString(),
+        decisions: parse(proposed.decisions),
+      };
+      const last = Math.max(0, ...proposalsInLog(store.events()));
+      const n = await deps.proposals.add({ ...about, log: proposed.log }, last);
+      await record({ type: "proposal-made", job, n, ...about });
       if (applyOver === null) return { proposal: n };
       try {
-        await applyProposal(n, applyOver.revision, applyOver.decisions);
+        await applyProposal(n, applyOver, decisionsAt(applyOver));
       } catch (error) {
         // The owner changed something while the proposer ran: his edit stands.
         if (error instanceof RequestError && error.status === 409) {
@@ -584,31 +767,61 @@ export function createApp(deps: AppDeps): App {
         throw error;
       }
       return { proposal: n, applied: true };
+    }
+    runWork({
+      kind: "starting-point",
+      job,
+      work,
+      made: ({ proposal }) => `proposal ${proposal} was made`,
     });
-    return { job };
+  }
+
+  async function startingPoint(
+    request: { note?: string; runner?: RunnerChoice },
+    applyOver: number | null,
+  ): Promise<{ job: string }> {
+    const { note = "", runner } = request;
+    const asked = { note, ...(runner === undefined ? {} : { runner }), applyOver };
+    return askAlone("starting-point", async (job) => {
+      await record({ type: "starting-point-requested", job, ...asked });
+      runProposer(job, asked);
+    });
+  }
+
+  /** The decisions as they were at a revision, replayed from the log. */
+  function decisionsAt(revision: number): Decision[] {
+    const past = projectDecisionsAt(store.events(), deps.defaultDecisions(episode), revision);
+    if (past === null) throw new Error(`the event log has no revision ${revision}`);
+    return parse(past.decisions);
   }
 
   // Segment setup and Enhance
 
-  /** What was said in a segment, by its decision's id, until the decisions change. */
-  const setups = new Map<string, Promise<{ topic: string; bullets: string[] }>>();
+  /** Setups being asked for, by the key of what is heard in the segment. */
+  const setupsAsked = new Map<string, Promise<Setup>>();
 
-  function setup(segmentId: string): Promise<{ topic: string; bullets: string[] }> {
+  /** What was said in a segment: asked of a model once for the words as they are, and kept in the log. */
+  function setup(segmentId: string): Promise<Setup> {
     const { decisions } = current;
-    if (!decisions.some((decision) => decision.id === segmentId)) {
-      throw new RequestError(404, `no decision with id ${JSON.stringify(segmentId)}`);
+    const segment = slottedOf(decisions, segmentId);
+    const context = segment === null ? null : setupContext(decisions, segment);
+    if (context === null) {
+      throw new RequestError(404, `no segment with id ${JSON.stringify(segmentId)}`);
     }
-    let asked = setups.get(segmentId);
+    const { key } = context;
+    const kept = projectSetups(store.events())[key];
+    if (kept !== undefined) return Promise.resolve(kept);
+    let asked = setupsAsked.get(key);
     if (asked === undefined) {
-      const asking = deps
-        .setupFor(episode, decisions, segmentId)
-        .then(({ topic, bullets }) => ({ topic, bullets }));
-      asked = asking;
-      setups.set(segmentId, asking);
-      // A failure is reported to whoever asked and not kept: the next request tries again.
-      asking.catch(() => {
-        if (setups.get(segmentId) === asking) setups.delete(segmentId);
-      });
+      asked = (async () => {
+        const { topic, bullets } = await deps.setupFor(episode, decisions, context.segment);
+        await record({ type: "setup-made", segment: context.segment, key, topic, bullets });
+        return { topic, bullets };
+      })();
+      setupsAsked.set(key, asked);
+      // Made, it is in the log. Failed, it is told to whoever asked and the next request tries again.
+      const forget = () => void setupsAsked.delete(key);
+      asked.then(forget, forget);
     }
     return asked;
   }
@@ -626,35 +839,45 @@ export function createApp(deps: AppDeps): App {
 
   // The event log's lines for what was generated and filed: `./lineage.ts`.
 
-  const record = (line: LogLine): Promise<void> => store.record(line);
+  const record = (...lines: LogLine[]): Promise<void> => store.record(...lines);
 
-  /** Start a job that writes one line to the event log when it ends, well or badly. */
-  function startLogged<Result>(
-    kind: JobKind,
-    job: {
-      readonly work: (report: JobReport) => Promise<Result>;
-      readonly line: (id: string, end: Ended<Result>) => LogLine;
-      readonly made: (result: Result) => string;
-      readonly measured?: boolean;
-    },
-  ): string {
-    // The work starts on a later turn, when the id is known.
-    const id: string = jobs.start(
-      kind,
-      (report) =>
-        logged({
-          record,
-          work: () => job.work(report),
-          line: (end) => job.line(id, end),
-          made: job.made,
-        }),
-      { measured: job.measured ?? false },
+  /** Put an enhanced prompt in its box, unless the owner wrote something else there meanwhile. */
+  function putEnhanced(
+    box: { readonly decision: string; readonly prompt: PromptName },
+    before: string,
+    after: string,
+  ): Promise<State> {
+    const { prompt } = box;
+    return mutate(
+      "server",
+      ({ decisions }) => {
+        const decision = decisions.find(({ id }) => id === box.decision);
+        const held: Record<string, unknown> =
+          decision === undefined ? {} : { ...("slot" in decision ? decision.slot : decision) };
+        if (decision === undefined || held[prompt] !== before) {
+          throw new RequestError(
+            409,
+            "the prompt changed while it was enhanced: what was written since is kept",
+          );
+        }
+        const next =
+          "slot" in decision
+            ? { ...decision, slot: { ...decision.slot, [prompt]: after } }
+            : { ...decision, [prompt]: after };
+        const ops: Op[] = [{ op: "put", decision: next }];
+        return { decisions: applyOps(decisions, ops), ops };
+      },
+      { enhanced: true },
     );
-    return id;
   }
 
-  async function enhance(body: unknown): Promise<{ text: string }> {
-    const request = parseEnhance(body);
+  /**
+   * Make a prompt more explicit. With the box it is from, the server puts the
+   * answer in it: a page that was loaded again meanwhile loses nothing.
+   */
+  async function enhance(body: unknown): Promise<{ text: string; state?: State }> {
+    const request = parseEnhance(await store.safely(body));
+    const { box } = request;
     const still = request.still === undefined ? undefined : await stillOf(request.still);
     const { text } = await logged({
       record,
@@ -662,12 +885,14 @@ export function createApp(deps: AppDeps): App {
       line: (end) => ({
         type: "enhanced",
         target: request.target,
+        ...box,
         before: request.text,
         ...("error" in end ? { error: end.error } : { after: end.result.text }),
       }),
       made: () => "the prompt was enhanced",
     });
-    return { text };
+    if (box === undefined || text === request.text) return { text };
+    return { text, state: await putEnhanced(box, request.text, text) };
   }
 
   // Generation
@@ -706,110 +931,166 @@ export function createApp(deps: AppDeps): App {
     return mkdtemp(join(deps.dirs.generated, `${kind}-`));
   }
 
-  /** The newest set of stills for each slot and each kind of art: `./stills.ts`. */
-  const stillSets = createStillSets({
-    eventsPath: join(store.dir, "events.jsonl"),
-    now: deps.now,
-    log: deps.log,
-  });
-
   type StillAlternate = Awaited<ReturnType<GenerateDeps["stills"]>>[number];
 
-  function candidateOf(alternate: StillAlternate): StillCandidate {
-    if (alternate.kind === "image") return { file: alternate.file, reply: alternate.reply };
-    if (alternate.kind === "refused") return { refused: alternate.words };
-    return { failed: alternate.error };
+  const inLog = (path: string): string => pathInLog(store.dir, path);
+
+  /** The event for one alternate that ended. */
+  function stillEvent(job: string, index: number, alternate: StillAlternate): LogLine {
+    if (alternate.kind === "image") {
+      const { file, reply, threadId } = alternate;
+      return { type: "still-made", job, index, file: inLog(file), reply, thread: threadId };
+    }
+    if (alternate.kind === "refused") {
+      return { type: "still-refused", job, index, words: alternate.words };
+    }
+    return { type: "still-failed", job, index, error: alternate.error };
+  }
+
+  /** The candidates of a set as the page is shown them. */
+  async function candidatesOf(job: string): Promise<StillsView["candidates"]> {
+    const set = (await stillsViews(store)).find((view) => view.job === job);
+    assert(set !== undefined, `${job} is in the log`);
+    return set.candidates;
+  }
+
+  /** Which scaffold a set of stills is made in. */
+  function stillKindOf(
+    target: StillsTarget,
+    line: number,
+  ): Parameters<GenerateDeps["stills"]>[0]["kind"] {
+    if ("art" in target) return target.art;
+    const slot = slotNow(store.events())(target.slot, line);
+    return slottedOf(current.decisions, slot)?.kind === "closing" ? "closing" : "bumper";
   }
 
   /**
-   * A `stills` job: alternates of one kind, each made by its own agent and
-   * ending as a picture, a refusal or a failure. The set is shown from the
-   * moment it is asked for, and each alternate as its agent ends.
+   * Ask for a set of stills: alternates of one kind, each made by its own
+   * agent and ending as a picture, a refusal or a failure. Any number of sets
+   * can be asked for, also for one slot: they wait for their turn, and none
+   * takes the place of another.
    */
-  function stillsJob(
-    kind: Parameters<GenerateDeps["stills"]>[0]["kind"],
+  async function askStills(
     name: string,
     request: { prompt: string; count?: number },
     target: StillsTarget,
-  ): { job: string } {
-    if (stillSets.busy(target)) {
-      throw new RequestError(409, "stills for this are still being made");
-    }
-    const asked = { kind, prompt: request.prompt };
-    const count = request.count ?? STILLS_COUNT_DEFAULT;
+  ): Promise<{ job: string }> {
+    const { prompt, count = STILLS_COUNT_DEFAULT } = request;
     // The owner's prompt goes out inside a scaffold; the log keeps both.
-    const sent = deps.generate.sent(asked);
-    const agents = `${count} ${count === 1 ? "agent" : "agents"}`;
-    const job: string = jobs.start(
-      "stills",
-      async (report) => {
-        /** Every agent's end, once all have ended. */
-        let made: StillCandidate[] | undefined;
-        try {
-          const result = await logged({
-            record,
-            work: async () => {
-              report.message(`${agents} waiting for a turn`);
-              const alternates = await deps.generate.stills(
-                {
-                  ...asked,
-                  ...(request.count === undefined ? {} : { count: request.count }),
-                  outDir: await scratch("stills"),
-                  name,
-                },
-                {
-                  started() {
-                    set.started();
-                    report.message(`${agents} working`);
-                  },
-                  settled(index, alternate) {
-                    set.settled(index, candidateOf(alternate));
-                    report.update(set.ended / count, `${set.ended} of ${agents} finished`);
-                  },
-                },
-              );
-              made = alternates.map(candidateOf);
-              return { candidates: made };
-            },
-            line: (end) => ({
-              type: "stills",
-              job,
-              for: target,
-              prompt: request.prompt,
-              sent,
-              ...("error" in end ? { error: end.error } : { candidates: end.result.candidates }),
-            }),
-            made: () => "the stills were made",
-          });
-          // Only now is the set in the log, from which a later run of the server reads it.
-          set.done(result.candidates);
-          return result;
-        } catch (error) {
-          // Pictures that were made stay shown when only their line could not be written.
-          set.failed(error instanceof Error ? error.message : String(error), made);
-          throw error;
-        }
-      },
-      { measured: true },
-    );
-    // The work starts on a later turn, so the set is there before it moves.
-    const set = stillSets.begin({ for: target, job, prompt: request.prompt, count });
+    const sent = deps.generate.sent({ kind: stillKindOf(target, Infinity), prompt });
+    const job = jobs.name("stills");
+    async function asked() {
+      const dir = inLog(await scratch("stills"));
+      return { type: "stills-requested" as const, job, prompt, sent, count, dir, name };
+    }
+    if ("art" in target) await record({ ...(await asked()), for: target });
+    else {
+      await askFor(target.slot, async (write) => {
+        const event = await asked();
+        await write((slot) => ({ ...event, for: { slot } }));
+      });
+    }
+    runStills(job);
     return { job };
   }
 
-  function stills(decisionId: string, body: unknown): { job: string } {
+  /** Make the alternates of a set in the log that have not ended: all of a new one. */
+  function runStills(job: string): void {
+    const set = projectStills(store.events()).find((one) => one.job === job);
+    assert(set !== undefined && set.files !== null, `${job} is in the log, with its folder`);
+    const { prompt, candidates, files } = set;
+    const count = candidates.length;
+    const only = candidates.flatMap((candidate, index) => (candidate === null ? [index] : []));
+    const agents = `${count} ${count === 1 ? "agent" : "agents"}`;
+
+    async function work(report: JobReport): Promise<{ candidates: StillsView["candidates"] }> {
+      let ended = count - only.length;
+      report.update(ended / count, `${agents} waiting for a turn`);
+      /** The events of the set, one after another, until its generation is over. */
+      let written: Promise<void> = Promise.resolve();
+      let over = false;
+      let unwritten: string | undefined;
+      function write(event: LogLine, then: () => void): void {
+        if (over) return;
+        written = written
+          .then(() => record(event))
+          .then(then, (failure: unknown) => {
+            unwritten ??= failure instanceof Error ? failure.message : String(failure);
+          });
+      }
+      let error: string | undefined;
+      try {
+        const outDir = pathFromLog(store.dir, files!.dir);
+        await deps.generate.stills(
+          {
+            kind: stillKindOf(set!.for, set!.line),
+            prompt,
+            count,
+            only,
+            outDir,
+            name: files!.name,
+          },
+          {
+            started: () =>
+              write({ type: "stills-started", job }, () => report.message(`${agents} working`)),
+            settled: (index, alternate) =>
+              write(stillEvent(job, index, alternate), () => {
+                ended += 1;
+                report.update(ended / count, `${ended} of ${agents} finished`);
+              }),
+          },
+        );
+      } catch (thrown) {
+        error = thrown instanceof Error ? thrown.message : String(thrown);
+      }
+      over = true;
+      await written;
+      if (unwritten !== undefined) {
+        // What could not be written then may be written now; the next start tries again.
+        await endInterrupted(store, job);
+        throw new Error(`not every still could be written to the event log: ${unwritten}`);
+      }
+      await record({ type: "stills-ended", job, ...(error === undefined ? {} : { error }) });
+      if (error !== undefined) throw new Error(error);
+      return { candidates: await candidatesOf(job) };
+    }
+
+    const slot = "slot" in set.for ? { slot: set.for.slot } : {};
+    jobs.start("stills", work, { measured: true, job, ...slot });
+  }
+
+  /** Go on with the sets that an earlier run of the server left: with the agents that had not ended. */
+  async function resumeStills(): Promise<void> {
+    for (const { job, state, files } of projectStills(store.events())) {
+      if ((state !== "waiting" && state !== "running") || files === null) continue;
+      try {
+        await keepPictures(store, job);
+        deps.log(`yarpod: ${job} is picked up where the server left it`);
+        runStills(job);
+      } catch (error) {
+        notPickedUp(job, error);
+      }
+    }
+  }
+
+  /** One piece of work that a start could not go on with. The others are not held up by it. */
+  function notPickedUp(job: string, error: unknown): void {
+    const why = error instanceof Error ? error.message : String(error);
+    deps.log(`yarpod: ${job} could not be picked up, and the next start tries again: ${why}`);
+  }
+
+  function stills(decisionId: string, body: unknown): Promise<{ job: string }> {
     const request = parseStills(body);
     const decision = requireSlotted(decisionId);
-    const kind = decision.kind === "closing" ? "closing" : "bumper";
-    return stillsJob(kind, stemOf(decision), request, { slot: decision.id });
+    return askStills(stemOf(decision), request, { slot: decision.id });
   }
 
   // The podcast cover and the video thumbnail: the episode's, not a slot's.
 
   const assetsDir = assetsDirOf(deps.dirs.library, episode.number);
 
-  function artStills(kind: ArtKind, body: unknown): { job: string } {
-    return stillsJob(kind, ART[kind].stem, parseStills(body), { art: kind });
+  function artStills(kind: ArtKind, body: unknown): Promise<{ job: string }> {
+    return askStills(ART[kind].stem, parseStills(body), { art: kind });
   }
 
   /** File a candidate as the episode's cover or thumbnail. Only a generated still of this episode is taken. */
@@ -832,7 +1113,7 @@ export function createApp(deps: AppDeps): App {
       line: (end) => ({
         type: "art-filed",
         kind,
-        still,
+        still: inLog(still),
         ...("error" in end ? { error: end.error } : { file: end.result }),
       }),
       made: (filed) => `the ${kind} is filed at ${filed}`,
@@ -855,9 +1136,6 @@ export function createApp(deps: AppDeps): App {
     }
   }
 
-  /** Stills filed in the library in this run, by where the candidate was. */
-  const stillsFiled = new Map<string, string>();
-
   /**
    * File a slot's chosen still, once, unless it is in the library already,
    * and write the line that says where the candidate went: the library gives
@@ -871,8 +1149,10 @@ export function createApp(deps: AppDeps): App {
     readonly name: string;
   }): Promise<void> {
     const { still } = chosen;
-    if (stillsFiled.has(still) || !(await isInside(still, deps.dirs.generated))) return;
-    const filed = await logged({
+    if (!(await isInside(still, deps.dirs.generated))) return;
+    const named = new Set([still, chosen.asked, inLog(still), inLog(chosen.asked)]);
+    if (filedStill(store.events(), named) !== null) return;
+    await logged({
       record,
       work: () =>
         deps.generate.fileStill({
@@ -884,147 +1164,387 @@ export function createApp(deps: AppDeps): App {
       line: (end) => ({
         type: "still-filed",
         slot: chosen.slot,
-        still: chosen.asked,
+        still: inLog(chosen.asked),
         ...("error" in end ? { error: end.error } : { file: end.result }),
       }),
       made: (file) => `the still is filed at ${file}`,
     });
-    stillsFiled.set(still, filed);
   }
 
-  /** How a video job ended, for the event log. */
-  function videoOutcome(
-    end: Ended<{ refused: string } | { media: Media }>,
-    credits: number | null,
-  ): VideoOutcome {
-    if ("error" in end) return { failed: end.error };
-    if ("refused" in end.result) return { refused: end.result.refused };
-    return { file: end.result.media.path, credits };
+  /** Every video, each for the slot that has its place now. */
+  function videosNow(): VideoWork[] {
+    const now = slotNow(store.events());
+    return projectVideos(store.events()).map((video) => ({
+      ...video,
+      slot: now(video.slot, video.line),
+    }));
   }
+
+  /** The video from its model: asked for now, or picked up where an earlier run left it. */
+  async function videoFromModel(work: VideoWork) {
+    const { job, model: modelId, seconds, name, submitted } = work;
+    const outDir = await scratch("video");
+    if (submitted !== null) {
+      return deps.generate.collect({ ...submitted, modelId, seconds, outDir, name });
+    }
+    // Checked again: the wait since it was asked for can have been long.
+    const still = await stillOf(pathFromLog(store.dir, work.still));
+    return deps.generate.video(
+      { modelId, still, motionPrompt: work.prompt, seconds, outDir, name, label: job },
+      {
+        submitting: () => record({ type: "video-submitting", job }),
+        submitted: (comfyJob, credits) =>
+          record({ type: "video-submitted", job, comfyJob, credits }),
+      },
+    );
+  }
+
+  /** Put a video in its slot, once, and never in place of one that came after it was asked for. */
+  async function placeVideo(work: VideoWork, filed: string): Promise<Media> {
+    const media = await deps.probe(filed);
+    const placeNow = (decision: Slotted | null) =>
+      placeOf(store.events(), work.job, decision?.slot.video?.path ?? null);
+    if (placeNow(null) === "placed") return media;
+    const at = `the video is filed at ${filed}, but its slot was not set`;
+    try {
+      await mutate(
+        "server",
+        (before) => {
+          // A proposal that was applied meanwhile can have moved the slot's contents.
+          const { slot } = videoWork(work.job);
+          const decision = slottedOf(before.decisions, slot);
+          if (decision === null) throw new VideoOverError(`${at}: decision ${slot} is gone`);
+          if (placeNow(decision) !== "free") {
+            throw new VideoOverError(`${at}: it got another video since this one was asked for`);
+          }
+          const next = { ...decision, slot: { ...decision.slot, video: media } };
+          const ops: Op[] = [{ op: "put", decision: next }];
+          return { decisions: applyOps(before.decisions, ops), ops };
+        },
+        { job: work.job },
+      );
+      return media;
+    } catch (error) {
+      if (error instanceof VideoOverError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`${at}: ${message}`, { cause: error });
+    }
+  }
+
+  /**
+   * Take a video from where the log says it is to its slot. Each step is an
+   * event, so a run that stops leaves the next one only what is left to do.
+   */
+  async function makeVideo(work: VideoWork): Promise<VideoEnd> {
+    const { job, name } = work;
+    let credits = work.submitted?.credits ?? null;
+    let filed = work.filed === null ? null : pathFromLog(store.dir, work.filed);
+    if (filed === null) {
+      let made = work.made === null ? null : pathFromLog(store.dir, work.made);
+      if (made === null || !(await isFile(made))) {
+        const outcome = await videoFromModel(work);
+        if (outcome.kind === "refused") return { refused: outcome.words };
+        made = outcome.file;
+        credits = outcome.credits;
+        await record({ type: "video-made", job, file: inLog(made) });
+      }
+      const { library } = deps.dirs;
+      filed = await deps.generate.fileVideo({
+        library,
+        episode: episode.number,
+        source: made,
+        name,
+      });
+      await record({ type: "video-filed", job, file: inLog(filed) });
+    }
+    const media = await placeVideo(work, filed);
+    try {
+      const still = pathFromLog(store.dir, work.still);
+      const real = await stillOf(still);
+      await fileChosenStill({ slot: videoWork(job).slot, asked: still, still: real, name });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`the video is in its slot, but its still was not filed: ${message}`, {
+        cause: error,
+      });
+    }
+    return { media, credits };
+  }
+
+  type VideoEnd = { refused: string } | { media: Media; credits: number | null };
+
+  /**
+   * Whether a video that could not be gone on with is lost. Before Comfy took
+   * it nothing was made. After that it is paid for, and only Comfy or the slot
+   * can say that it is over; a full disk, a missing key or a library that is
+   * not there cannot.
+   */
+  function isOver(job: string, error: unknown): boolean {
+    return error instanceof VideoOverError || videoWork(job).submitted === null;
+  }
+
+  /** Run a video that is asked for in the log, from its start or from where it was left. */
+  function runVideo(work: VideoWork): void {
+    const { job } = work;
+    async function run(): Promise<{ refused: string } | { media: Media }> {
+      let end: VideoEnd;
+      try {
+        end = await makeVideo(work);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof UnrecordedJobError) {
+          // What could not be written then may be written now. If not, the job ends here
+          // without an end in the log, and its message names Comfy's job.
+          const { comfyJob, credits } = error;
+          await record({ type: "video-submitted", job, comfyJob, credits });
+        }
+        if (isOver(job, error)) {
+          await record({ type: "video-ended", job, outcome: { failed: message } });
+          throw error;
+        }
+        await record({ type: "video-stalled", job, error: message });
+        throw new Error(`${message}. ${STALLED_NEXT}`, { cause: error });
+      }
+      if ("refused" in end) {
+        await record({ type: "video-ended", job, outcome: { refused: end.refused } });
+        return { refused: end.refused };
+      }
+      const { media, credits } = end;
+      await record({ type: "video-ended", job, outcome: { file: inLog(media.path), credits } });
+      return { media };
+    }
+    jobs.start("video", run, { job, slot: work.slot });
+  }
+
+  const videoWork = (job: string): VideoWork => {
+    const work = videosNow().find((video) => video.job === job);
+    assert(work !== undefined, `${job} is in the log`);
+    return work;
+  };
 
   async function video(decisionId: string, body: unknown): Promise<{ job: string }> {
-    const request = parseVideo(body);
+    const { model, seconds, prompt, ...request } = parseVideo(body);
     const name = stemOf(requireSlotted(decisionId));
-    requireModel(request.model, request.seconds);
-    const still = await stillOf(request.still);
-    // What the video cost, once one was made.
-    let credits: number | null = null;
-    const job = startLogged<{ refused: string } | { media: Media }>("video", {
-      work: async () => {
-        const outcome = await deps.generate.video({
-          modelId: request.model,
-          still,
-          motionPrompt: request.prompt,
-          seconds: request.seconds,
-          outDir: await scratch("video"),
-          name,
-        });
-        if (outcome.kind === "refused") return { refused: outcome.words };
-        credits = outcome.credits;
-        const filed = await deps.generate.fileVideo({
-          library: deps.dirs.library,
-          episode: episode.number,
-          source: outcome.file,
-          name,
-        });
-        const media = await deps.probe(filed);
-        try {
-          await mutate("server", (before) => {
-            const decision = slottedOf(before.decisions, decisionId);
-            if (decision === null) throw new Error(`decision ${decisionId} is gone`);
-            const next = { ...decision, slot: { ...decision.slot, video: media } };
-            return {
-              decisions: applyOps(before.decisions, [{ op: "put", decision: next }]),
-              ops: [{ op: "put", decision: next }],
-            };
-          });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          throw new Error(`the video is filed at ${filed}, but its slot was not set: ${message}`, {
-            cause: error,
-          });
-        }
-        try {
-          await fileChosenStill({ slot: decisionId, asked: request.still, still, name });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          throw new Error(`the video is in its slot, but its still was not filed: ${message}`, {
-            cause: error,
-          });
-        }
-        return { media };
-      },
-      line: (id, end) => ({
-        type: "video",
-        job: id,
-        slot: decisionId,
-        model: request.model,
-        seconds: request.seconds,
-        still: request.still,
-        prompt: request.prompt,
-        outcome: videoOutcome(end, credits),
-      }),
-      made: (result) =>
-        "media" in result
-          ? `the video is filed at ${result.media.path} and in its slot`
-          : "the video was refused",
+    requireModel(model, seconds);
+    const job = jobs.name("video");
+    const still = inLog(request.still);
+    const asked = { type: "video-requested" as const, job, model, seconds, still, prompt, name };
+    await askFor(decisionId, async (write) => {
+      await stillOf(request.still);
+      await write((slot) => ({ ...asked, slot }));
     });
+    runVideo(videoWork(job));
     return { job };
   }
 
   /**
-   * One model's entry of a bake-off's result. A video that cannot be measured
-   * is that model's failure, with the file named, and no other model's.
+   * Go on with the videos that an earlier run of the server left. One that
+   * Comfy took is picked up by its job, and one that was never sent is sent.
+   * One that was about to be sent, and never known to be taken, is not sent
+   * again: it may be running, and it would be paid for twice.
    */
-  async function bakeoffResult(entry: BakeoffEntry): Promise<BakeoffResult> {
-    const result = { model: entry.model, seconds: entry.elapsedMs / 1000 };
-    if (entry.refused !== null) return { ...result, refused: entry.refused };
-    if (entry.failed !== null) return { ...result, failed: entry.failed };
-    assert(
-      entry.file !== null,
-      "a bake-off entry that was not refused and did not fail has a file",
-    );
-    try {
-      return { ...result, media: await deps.probe(entry.file) };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return {
-        ...result,
-        failed: `the video at ${entry.file} could not be measured: ${message}`,
-      };
+  async function resumeVideos(left: readonly VideoWork[]): Promise<void> {
+    for (const work of left) {
+      const { job, model, sending, submitted } = work;
+      try {
+        if (sending && submitted === null) {
+          await record({ type: "video-ended", job, outcome: { failed: NOT_KNOWN_TAKEN } });
+          deps.log(`yarpod: ${job}: ${NOT_KNOWN_TAKEN}`);
+          continue;
+        }
+        if (submitted === null) await deps.generate.releaseUnsent(model, job);
+        deps.log(`yarpod: ${job} is picked up where the server left it`);
+        runVideo(work);
+      } catch (error) {
+        notPickedUp(job, error);
+      }
     }
   }
 
-  async function bakeoff(body: unknown): Promise<{ job: string }> {
-    const request = parseBakeoff(body);
-    for (const model of request.models) requireModel(model, request.seconds);
-    const still = await stillOf(request.still);
-    const job = startLogged("bakeoff", {
-      work: async () => {
-        const entries = await deps.generate.bakeoff({
-          modelIds: request.models,
+  // The bake-off: one still and one prompt through several models. Each model's
+  // video is paid for by itself, and picked up by itself.
+
+  const bakeoffWork = (job: string): BakeoffWork => {
+    const work = projectBakeoffs(store.events()).find((bakeoff) => bakeoff.job === job);
+    assert(work !== undefined, `${job} is in the log`);
+    return work;
+  };
+
+  /** Write down how one model ended. A video that cannot be measured is that model's failure, with its file named. */
+  async function endModel(work: BakeoffWork, model: string, end: BakeoffEnd): Promise<void> {
+    const { job } = work;
+    const seconds = (deps.now().getTime() - Date.parse(work.time)) / 1000;
+    const write = (how: { media: Media } | { refused: string } | { failed: string }) =>
+      record({ type: "bakeoff-result", job, result: { model, seconds, ...how } });
+    if (end.kind === "refused") return write({ refused: end.words });
+    if (end.kind === "failed") {
+      if (end.error instanceof UnrecordedJobError) {
+        const { comfyJob, credits } = end.error;
+        await record({ type: "bakeoff-submitted", job, model, comfyJob, credits });
+      }
+      const entry = bakeoffWork(job).entries.find((each) => each.model === model);
+      const over = end.error instanceof VideoOverError || entry?.submitted === null;
+      if (over) return write({ failed: end.error.message });
+      return record({ type: "bakeoff-stalled", job, model, error: end.error.message });
+    }
+    const { file } = end;
+    if (bakeoffWork(job).entries.every((each) => each.model !== model || each.made === null)) {
+      await record({ type: "bakeoff-made", job, model, file: inLog(file) });
+    }
+    let media: Media;
+    try {
+      media = await deps.probe(file);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return write({ failed: `the video at ${file} could not be measured: ${message}` });
+    }
+    return write({ media });
+  }
+
+  /** What an earlier run left of one model: fetched, measured, or known to be lost. */
+  async function resumeModel(work: BakeoffWork, entry: BakeoffEntry): Promise<BakeoffEnd> {
+    const { model, submitted, made } = entry;
+    const credits = submitted?.credits ?? 0;
+    const file = made === null ? null : pathFromLog(store.dir, made);
+    if (file !== null && (await isFile(file))) {
+      return { kind: "accepted", modelId: model, file, credits };
+    }
+    if (submitted === null) return { kind: "failed", error: new VideoOverError(NOT_KNOWN_TAKEN) };
+    try {
+      return await deps.generate.collect({
+        ...submitted,
+        modelId: model,
+        seconds: work.seconds,
+        outDir: await scratch("bakeoff"),
+        name: `bakeoff_${model}`,
+      });
+    } catch (error) {
+      return { kind: "failed", error: error instanceof Error ? error : new Error(String(error)) };
+    }
+  }
+
+  /** Run a bake-off that is in the log: from its start, or with the models that an earlier run left. */
+  function runBakeoff(job: string): void {
+    const work = bakeoffWork(job);
+    const left = work.entries.filter(({ result }) => result === null);
+    /** Those that nothing was sent for yet: all of a new one. */
+    const unsent = left.filter(({ sending, submitted }) => !sending && submitted === null);
+    const sent = left.filter((entry) => !unsent.includes(entry));
+
+    async function send(): Promise<void> {
+      if (unsent.length === 0) return;
+      const { seconds, prompt } = work;
+      for (const { model } of unsent) await deps.generate.releaseUnsent(model, job);
+      const still = await stillOf(pathFromLog(store.dir, work.still));
+      /** An event that could not be written fails the job; the next start goes on from what was. */
+      let unwritten: unknown;
+      const held = async (write: Promise<void>): Promise<void> => {
+        await write.catch((error: unknown) => (unwritten ??= error));
+      };
+      await deps.generate.bakeoff(
+        {
+          modelIds: unsent.map(({ model }) => model),
           still,
-          motionPrompt: request.prompt,
-          seconds: request.seconds,
+          motionPrompt: prompt,
+          seconds,
           outDir: await scratch("bakeoff"),
           name: "bakeoff",
-        });
-        const results = [];
-        for (const entry of entries) results.push(await bakeoffResult(entry));
-        return results;
-      },
-      line: (id, end) => ({
-        type: "bakeoff",
-        job: id,
-        still: request.still,
-        prompt: request.prompt,
-        seconds: request.seconds,
-        models: request.models,
-        ...("error" in end ? { error: end.error } : { results: end.result }),
-      }),
-      made: () => "the bake-off ran",
+          label: job,
+        },
+        {
+          submitting: (model) => record({ type: "bakeoff-submitting", job, model }),
+          submitted: (model, comfyJob, credits) =>
+            record({ type: "bakeoff-submitted", job, model, comfyJob, credits }),
+          ended: (model, end) => held(endModel(work, model, end)),
+        },
+      );
+      if (unwritten !== undefined) throw unwritten;
+    }
+    async function fetchSent(): Promise<void> {
+      const ends = sent.map(async (entry) =>
+        endModel(work, entry.model, await resumeModel(work, entry)),
+      );
+      for (const end of await Promise.allSettled(ends)) {
+        if (end.status === "rejected") throw end.reason;
+      }
+    }
+    async function run(): Promise<BakeoffResult[]> {
+      try {
+        // Beside each other, and each to its end: what one lacks says nothing about the other.
+        const [sending, fetching] = await Promise.allSettled([send(), fetchSent()]);
+        if (sending.status === "rejected") throw sending.reason;
+        if (fetching.status === "rejected") throw fetching.reason;
+      } catch (error) {
+        // Before any model was sent the bake-off is over. After that each model is by itself.
+        const untouched = bakeoffWork(job).entries.every(
+          ({ sending, result }) => !sending && result === null,
+        );
+        if (untouched) {
+          const message = error instanceof Error ? error.message : String(error);
+          await record({ type: "bakeoff-ended", job, error: message });
+        }
+        throw error;
+      }
+      const { entries } = bakeoffWork(job);
+      const stalled = entries.flatMap(({ model, stalled: why }) =>
+        why === null ? [] : [`${model}: ${why}`],
+      );
+      if (stalled.length > 0) throw new Error(`${stalled.join("; ")}. ${STALLED_NEXT}`);
+      await record({ type: "bakeoff-ended", job });
+      return entries.flatMap(({ result }) => (result === null ? [] : [result]));
+    }
+    jobs.start("bakeoff", run, { job, ...(work.slot === null ? {} : { slot: work.slot }) });
+  }
+
+  async function bakeoff(body: unknown): Promise<{ job: string }> {
+    const { slot, still, prompt, seconds, models } = parseBakeoff(body);
+    requireSlotted(slot);
+    for (const model of models) requireModel(model, seconds);
+    const job = jobs.name("bakeoff");
+    const asked = { still: inLog(still), prompt, seconds, models };
+    await askFor(slot, async (write) => {
+      await stillOf(still);
+      await write((now) => ({ type: "bakeoff-requested", job, slot: now, ...asked }));
     });
+    runBakeoff(job);
     return { job };
+  }
+
+  /** Every video and bake-off there ever was, the newest first, with the paths the page can ask for. */
+  function videosView(): VideosView {
+    const events = store.events();
+    const now = slotNow(events);
+    const path = (inside: string) => pathFromLog(store.dir, inside);
+    const videos = videosNow().map((work): VideoView => {
+      const { job, slot, model, seconds, prompt, time, outcome, stalled } = work;
+      const still = path(work.still);
+      const filed =
+        outcome !== null && "file" in outcome ? { ...outcome, file: path(outcome.file) } : outcome;
+      const base = { job, slot, model, seconds, prompt, time, still, outcome: filed };
+      if (outcome !== null) return { ...base, state: "done" };
+      return stalled === null
+        ? { ...base, state: "running" }
+        : { ...base, state: "stalled", error: `${stalled}. ${STALLED_NEXT}` };
+    });
+    const bakeoffs = projectBakeoffs(events).map(({ entries, line, ...work }): BakeoffView => {
+      const left = entries.filter(({ result }) => result === null);
+      const stalled = left.flatMap(({ model, stalled: why }) =>
+        why === null ? [] : [`${model}: ${why}`],
+      );
+      // Nothing works on it when every model that is left has stalled.
+      const waits = work.state === "running" && left.length > 0 && stalled.length === left.length;
+      return {
+        ...work,
+        ...(waits
+          ? { state: "stalled" as const, error: `${stalled.join("; ")}. ${STALLED_NEXT}` }
+          : {}),
+        slot: work.slot === null ? null : now(work.slot, line),
+        still: path(work.still),
+        models: entries.map(({ model }) => model),
+        results: entries.flatMap(({ result }) => (result === null ? [] : [result])),
+      };
+    });
+    return { videos: videos.toReversed(), bakeoffs: bakeoffs.toReversed() };
   }
 
   async function generatedFile(query: URLSearchParams, response: ServerResponse): Promise<void> {
@@ -1048,7 +1568,7 @@ export function createApp(deps: AppDeps): App {
     readonly recording: Recording;
     readonly limit: NodeJS.Timeout;
     /** The two ways the job ends. */
-    readonly done: (result: unknown) => void;
+    readonly done: (result: { media: Media }) => void;
     readonly failed: (error: Error) => void;
   }
 
@@ -1079,25 +1599,34 @@ export function createApp(deps: AppDeps): App {
     if (voice.at !== "idle") throw new RequestError(409, "a voice-over is being recorded already");
     const stem = stemOf(requireSlotted(decisionId));
     voice = { at: "starting" };
+    const job = jobs.name("voice-over");
+    let asked = false;
     let raw: string;
     let recording: Recording;
     try {
-      const folder = join(deps.dirs.generated, "voice-over");
-      await mkdir(folder, { recursive: true });
-      raw = join(await mkdtemp(join(folder, `${stem}-`)), `${stem}.wav`);
+      raw = await askFor(decisionId, async (write) => {
+        const folder = join(deps.dirs.generated, "voice-over");
+        await mkdir(folder, { recursive: true });
+        const file = join(await mkdtemp(join(folder, `${stem}-`)), `${stem}.wav`);
+        await write((slot) => ({ type: "voice-over-requested", job, slot, raw: inLog(file) }));
+        return file;
+      });
+      asked = true;
       // A program that cannot be started at all is thrown from here, not reported by `ended`.
       recording = deps.voice.record(raw, request.device);
     } catch (error) {
       voice = { at: "idle" };
+      const message = error instanceof Error ? error.message : String(error);
+      if (asked) await record({ type: "voice-over-ended", job, error: message });
       throw error;
     }
     let done!: Take["done"];
     let failed!: Take["failed"];
-    const over = new Promise<unknown>((resolve, reject) => {
+    const over = new Promise<{ media: Media }>((resolve, reject) => {
       done = resolve;
       failed = reject;
     });
-    const job = jobs.start("voice-over", () => over);
+    runWork({ kind: "voice-over", job, slot: decisionId, work: () => over, made: placedWords });
     const limitSeconds = deps.voice.limitMs / 1000;
     const limit = setTimeout(() => {
       void voiceAbandon(
@@ -1116,9 +1645,21 @@ export function createApp(deps: AppDeps): App {
     return { job };
   }
 
-  /** Put a slot's decision with its voice-over changed, as any other change to the decisions. */
-  function putVoiceOver(decisionId: string, voiceOver: (before: Slotted) => VoiceOver | null) {
-    return mutate("server", (before) => {
+  const placedWords = ({ media }: { media: Media }): string =>
+    `the voice-over at ${media.path} is in its slot`;
+
+  /**
+   * Put a slot's decision with its voice-over changed, as any other change to
+   * the decisions. The slot is looked up when the change is made: a proposal
+   * applied just before it can have given it another name.
+   */
+  function putVoiceOver(
+    slotId: () => string,
+    voiceOver: (before: Slotted) => VoiceOver | null,
+    by?: ChangeBy,
+  ) {
+    const make = (before: Current) => {
+      const decisionId = slotId();
       const decision = slottedOf(before.decisions, decisionId);
       if (decision === null) {
         throw new RequestError(404, `no segment or closing with id ${JSON.stringify(decisionId)}`);
@@ -1126,7 +1667,20 @@ export function createApp(deps: AppDeps): App {
       const next = { ...decision, slot: { ...decision.slot, voiceOver: voiceOver(decision) } };
       const ops: Op[] = [{ op: "put", decision: next }];
       return { decisions: applyOps(before.decisions, ops), ops };
-    });
+    };
+    return mutate("server", make, by);
+  }
+
+  /** Prepare a recording that was stopped, and put it in its slot. */
+  async function placeRecording(job: string, slot: string, raw: string) {
+    const media = await deps.voice.measure(await deps.voice.prepare(raw));
+    // Every recording lands whole at the measured offset: a retake is timed anew.
+    const state = await putVoiceOver(
+      () => slotOfJob(job) ?? slot,
+      () => wholeVoiceOver(media),
+      { job },
+    );
+    return { state, media };
   }
 
   async function voiceStop(decisionId: string): Promise<State> {
@@ -1135,34 +1689,28 @@ export function createApp(deps: AppDeps): App {
     }
     if (voice.at !== "recording") throw new RequestError(409, "no voice-over is being recorded");
     const { take } = voice;
-    if (take.decisionId !== decisionId) {
+    // Each proposal applied meanwhile can have given the slot another name, and a
+    // page can know it by any of them. One recording runs at a time: it is this one.
+    const asked = projectWork(store.events()).find(({ job }) => job === take.job);
+    assert(asked?.slot !== undefined, `${take.job} is in the log, with its slot`);
+    const names = slotNames(store.events(), asked.slot, asked.line);
+    if (take.decisionId !== decisionId && !names.includes(decisionId)) {
       throw new RequestError(409, `the recording under way is for ${take.decisionId}`);
     }
     clearTimeout(take.limit);
     voice = { at: "finishing", take };
-    // The job ends when the voice-over is placed or was not; its line is written after that.
-    const placed = await logged({
-      record,
-      work: () => voicePlace(take),
-      line: (end) => ({
-        type: "voice-over",
-        slot: decisionId,
-        ...("error" in end ? { error: end.error } : { file: end.result.file }),
-      }),
-      made: (result) => `the voice-over at ${result.file} is in its slot`,
-    });
-    return placed.state;
+    return voicePlace(take);
   }
 
   /** Stop the take, prepare it and put it in its slot; its job ends with it, and the microphone is free. */
-  async function voicePlace(take: Take): Promise<{ state: State; file: string }> {
+  async function voicePlace(take: Take): Promise<State> {
     try {
       await take.recording.stop();
-      const media = await deps.voice.measure(await deps.voice.prepare(take.raw));
-      // Every recording lands whole at the measured offset: a retake is timed anew.
-      const state = await putVoiceOver(take.decisionId, () => wholeVoiceOver(media));
+      // The recording is whole from here: a server that stops now places it when it starts.
+      await record({ type: "voice-over-stopped", job: take.job });
+      const { state, media } = await placeRecording(take.job, take.decisionId, take.raw);
       take.done({ media });
-      return { state, file: media.path };
+      return state;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const words = `the voice-over was not placed: ${message}; what was recorded is in ${dirname(take.raw)}`;
@@ -1175,12 +1723,15 @@ export function createApp(deps: AppDeps): App {
   }
 
   function voiceRemove(decisionId: string): Promise<State> {
-    return putVoiceOver(decisionId, (decision) => {
-      if (decision.slot.voiceOver === null) {
-        throw new RequestError(404, `${JSON.stringify(decisionId)} has no voice-over`);
-      }
-      return null;
-    });
+    return putVoiceOver(
+      () => decisionId,
+      (decision) => {
+        if (decision.slot.voiceOver === null) {
+          throw new RequestError(404, `${JSON.stringify(decisionId)} has no voice-over`);
+        }
+        return null;
+      },
+    );
   }
 
   // Finalize: podio's whole prep on a recording, placed when the slot still holds it.
@@ -1215,46 +1766,73 @@ export function createApp(deps: AppDeps): App {
     }
     finalizing.set(decisionId, raw);
     // Held from here, before the first wait, so a second request meets it.
+    const job = jobs.name("finalize");
     try {
-      // The browser may put a recording that lies in the library, or a link may lead out.
-      await requireFinalizeFiles({ raw, keep: finalizeKeepDirOf(raw) }, store.dir);
+      await askFor(decisionId, async (write) => {
+        // The browser may put a recording that lies in the library, or a link may lead out.
+        await requireFinalizeFiles({ raw, keep: finalizeKeepDirOf(raw) }, store.dir);
+        const file = inLog(recorded);
+        await write((slot) => ({ type: "finalize-requested", job, slot, recorded: file }));
+      });
     } catch (error) {
       finalizing.delete(decisionId);
       throw error;
     }
-    const job = startLogged("finalize", {
-      work: async () => {
+    runFinalize(job, { slot: decisionId, recorded, raw });
+    return { job };
+  }
+
+  /** Whether a job has changed the decisions already: an earlier run stopped just after that. */
+  const changedBy = (job: string): boolean =>
+    store.events().some(({ type, fields }) => type === "change" && fields.job === job);
+
+  /** What podio made of a recording in an earlier run of the same job. */
+  function finalizedBefore(job: string): { file: string; bleeps: number } | null {
+    const made = store
+      .events()
+      .find(({ type, fields }) => type === "finalize-made" && fields.job === job)?.fields;
+    if (typeof made?.file !== "string" || typeof made.bleeps !== "number") return null;
+    return { file: pathFromLog(store.dir, made.file), bleeps: made.bleeps };
+  }
+
+  /** Finish a recording and put it in the slot that still holds it. `finalizing` has it until it ends. */
+  function runFinalize(
+    job: string,
+    request: { readonly slot: string; readonly recorded: string; readonly raw: string },
+  ): void {
+    const { slot, recorded, raw } = request;
+    runWork({
+      kind: "finalize",
+      job,
+      slot,
+      async work() {
         try {
-          const finished = await deps.voice.finalize(raw);
+          const finished = finalizedBefore(job) ?? (await deps.voice.finalize(raw));
+          const { file, bleeps } = finished;
+          if (finalizedBefore(job) === null) {
+            await record({ type: "finalize-made", job, file: inLog(file), bleeps });
+          }
           const media = await deps.voice.measure(finished.file);
-          await putVoiceOver(decisionId, (before) => {
+          const put = (before: Slotted): VoiceOver => {
             const held = before.slot.voiceOver;
             if (held === null || held.recorded.path !== recorded) {
               throw new RequestError(
                 409,
-                `the voice-over of ${name} is no longer the recording at ${recorded}; ` +
-                  `nothing was changed, and what podio made of it is at ${finished.file}`,
+                `the voice-over of ${JSON.stringify(slot)} is no longer the recording at ` +
+                  `${recorded}; nothing was changed, and what podio made of it is at ${finished.file}`,
               );
             }
             // In, Out and the offset are the owner's, as they are now.
             return { ...held, finalized: media };
-          });
+          };
+          if (!changedBy(job)) await putVoiceOver(() => slotOfJob(job) ?? slot, put, { job });
           return { media, bleeps: finished.bleeps };
         } finally {
-          finalizing.delete(decisionId);
+          finalizing.delete(slot);
         }
       },
-      line: (_id, end) => ({
-        type: "voice-over-finalized",
-        slot: decisionId,
-        recorded,
-        ...("error" in end
-          ? { error: end.error }
-          : { file: end.result.media.path, bleeps: end.result.bleeps }),
-      }),
-      made: (result) => `the finalized voice-over at ${result.media.path} is in its slot`,
+      made: ({ media }) => `the finalized voice-over at ${media.path} is in its slot`,
     });
-    return { job };
   }
 
   /** The three things a slot's voice-over is asked by POST. */
@@ -1277,12 +1855,19 @@ export function createApp(deps: AppDeps): App {
 
   // Learn
 
-  const lessons = openLessons(join(store.dir, "lessons"));
+  const lessons = lessonsInLog(store, openLessons(join(store.dir, "lessons")));
 
-  function learn(body: unknown): { job: string } {
+  type LearnRequest = ReturnType<typeof parseLearn>;
+
+  function learn(body: unknown): Promise<{ job: string }> {
     const request = parseLearn(body);
-    const running = jobs.running("learn");
-    if (running !== null) throw new RequestError(409, `${running} is still running`);
+    return askAlone("learn", async (job) => {
+      await record({ type: "learn-requested", job, ...request });
+      runLearning(job, request);
+    });
+  }
+
+  function runLearning(job: string, request: LearnRequest): void {
     const context = {
       episode,
       stateDir: store.dir,
@@ -1290,13 +1875,106 @@ export function createApp(deps: AppDeps): App {
       lessons,
       now: deps.now,
     };
-    return { job: jobs.start("learn", () => runLearn(deps.learn, context, request)) };
+    runWork({
+      kind: "learn",
+      job,
+      work: () => runLearn(deps.learn, context, request),
+      made: ({ lesson }) => (lesson === "" ? "nothing was learned" : `draft ${lesson} was made`),
+    });
   }
 
+  /** No Learn runs or starts while a lesson is accepted: it would draft from the instructions it replaces. */
   async function learnAccept(body: unknown): Promise<{ accepted: true }> {
-    const lesson = await acceptLesson(deps.learn.instructionsPath, lessons, lessonOf(body));
+    const named = lessonOf(body);
+    const running = jobs.running("learn") ?? asking.get("learn");
+    if (running !== undefined) throw new RequestError(409, `${running} is still running`);
+    asking.set("learn", `accepting draft ${named}`);
+    try {
+      return await acceptWaiting(named);
+    } finally {
+      asking.delete("learn");
+    }
+  }
+
+  async function acceptWaiting(named: string): Promise<{ accepted: true }> {
+    const waiting = lessonWaiting().job?.result;
+    const waits =
+      typeof waiting === "object" &&
+      waiting !== null &&
+      "lesson" in waiting &&
+      waiting.lesson === named;
+    // Accepting an older draft would leave the one that waits, or is being made, without its base.
+    if (!waits && (await lessons.read(named)) !== null) {
+      throw new RequestError(
+        409,
+        `draft ${named} no longer waits: it was closed, or Learn ran again. Dismiss it here`,
+      );
+    }
+    const lesson = await acceptLesson(deps.learn.instructionsPath, lessons, named);
     await store.record({ type: "lesson-accepted", lesson });
     return { accepted: true };
+  }
+
+  /** The last Learn job, while the owner has neither accepted nor dismissed what it drafted. */
+  function lessonWaiting(): { job: JobEvent | null } {
+    const events = store.events();
+    const last = events.findLast(({ type }) => type === "learn-ended");
+    if (last === undefined) return { job: null };
+    const { job: name, result } = last.fields;
+    const lesson =
+      typeof result === "object" && result !== null && "lesson" in result ? result.lesson : null;
+    // An older page can close an older lesson: this one still waits.
+    const closed = events
+      .slice(events.indexOf(last) + 1)
+      .some(
+        ({ type, fields }) =>
+          (type === "lesson-dismissed" && fields.job === name) ||
+          (type === "lesson-accepted" && String(fields.lesson) === lesson),
+      );
+    const job = jobList().find((each) => each.job === name);
+    return { job: closed || job?.state !== "done" ? null : job };
+  }
+
+  /** Dismiss the lesson of a Learn job. The answer is the one that waits after that. */
+  async function learnDismiss(body: unknown): Promise<{ job: JobEvent | null }> {
+    const named = learnJobOf(body);
+    if (lessonWaiting().job?.job === named) await record({ type: "lesson-dismissed", job: named });
+    return lessonWaiting();
+  }
+
+  // Where the owner is in the editor
+
+  /** Whether the editor can be at a decision: the art has no place in the show, and a panel of its own. */
+  const isPlace = (id: string): boolean =>
+    current.decisions.some((each) => each.id === id && each.kind !== "art");
+
+  function placeNow(): Place {
+    return projectPlace(store.events(), isPlace);
+  }
+
+  /**
+   * Write down where the owner went, step by step, in one write: all of it or
+   * nothing. A step to where he is by then adds nothing to the log.
+   */
+  async function placeSet(body: unknown): Promise<Place> {
+    const steps = parsePlaces(body);
+    for (const event of steps) {
+      if (event.type === "decision-selected" && !isPlace(event.decision)) {
+        throw new RequestError(404, `no decision with id ${JSON.stringify(event.decision)}`);
+      }
+    }
+    const added: PlaceEvent[] = [];
+    let line = store.events().at(-1)?.line ?? 0;
+    const events = [...store.events()];
+    for (const event of steps) {
+      if (isPlaced(projectPlace(events, isPlace), event)) continue;
+      const { type, ...fields } = event;
+      line += 1;
+      events.push({ type, fields, line });
+      added.push(event);
+    }
+    if (added.length > 0) await record(...added);
+    return placeNow();
   }
 
   // Preview
@@ -1416,10 +2094,8 @@ export function createApp(deps: AppDeps): App {
 
   // The final render
 
-  function render(body: unknown): { job: string } {
+  async function render(body: unknown): Promise<{ job: string }> {
     const { master } = parseRender(body);
-    const running = jobs.running("render");
-    if (running !== null) throw new RequestError(409, `${running} is still running`);
     const { revision, timeline, decisions } = current;
     const waiting = notFinalized(timeline, decisions);
     if (waiting.length > 0) {
@@ -1429,40 +2105,143 @@ export function createApp(deps: AppDeps): App {
           "Finalize each, or remove it, and render again",
       );
     }
+    return askAlone("render", async (job) => {
+      await record({ type: "render-requested", job, revision, master });
+      runRender(job, { revision, master });
+    });
+  }
+
+  /** Render the show as it was at a revision, whatever it is now, and master it. */
+  function runRender(
+    job: string,
+    request: { readonly revision: number; readonly master: boolean },
+  ): void {
+    const { revision, master } = request;
     const mov = join(deps.dirs.final, `episode-${episode.number}-revision-${revision}.mov`);
-    const job = startLogged<{ mov: string; path: string; revision: number; mastered?: string }>(
-      "render",
-      {
-        measured: true,
-        work: async (report) => {
-          await mkdir(deps.dirs.final, { recursive: true });
-          await deps.renderFinal(episode, timeline, mov, (fraction) => report.progress(fraction));
-          // `path` is what the first interface reads; `mov` is the name in api.md.
-          const rendered = { mov, path: mov, revision };
-          if (!master) return rendered;
-          report.message("mastering");
-          try {
-            return { ...rendered, mastered: await deps.master(mov) };
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            throw new Error(`the render is at ${mov}, but it was not mastered: ${message}`, {
-              cause: error,
-            });
-          }
-        },
-        line: (_id, end) => ({
-          type: "rendered",
-          revision,
-          mov,
-          ...("error" in end ? { error: end.error } : {}),
-          ...("result" in end && end.result.mastered !== undefined
-            ? { mastered: end.result.mastered }
-            : {}),
-        }),
-        made: () => `the render is at ${mov}`,
-      },
-    );
-    return { job };
+    async function work(report: JobReport) {
+      // `path` is what the first interface reads; `mov` is the name in api.md.
+      const rendered = { mov, path: mov, revision };
+      const made = store
+        .events()
+        .some(({ type, fields }) => type === "render-made" && fields.job === job);
+      if (!made || !(await isFile(mov))) {
+        const timeline =
+          revision === current.revision
+            ? current.timeline
+            : deps.derive(episode, decisionsAt(revision));
+        await mkdir(deps.dirs.final, { recursive: true });
+        await deps.renderFinal(episode, timeline, mov, (fraction) => report.progress(fraction));
+        await record({ type: "render-made", job, mov: inLog(mov) });
+      }
+      if (!master) return rendered;
+      report.message("mastering");
+      try {
+        return { ...rendered, mastered: await deps.master(mov) };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`the render is at ${mov}, but it was not mastered: ${message}`, {
+          cause: error,
+        });
+      }
+    }
+    runWork({ kind: "render", job, measured: true, work, made: () => `the render is at ${mov}` });
+  }
+
+  // What an earlier run of the server left
+
+  /** Go on with one piece of work of a plain kind, from its request and what it did since. */
+  async function resumePlain({ job, kind, request, steps, line }: Work): Promise<void> {
+    const text = (name: string): string => {
+      const value = request[name];
+      if (typeof value !== "string") throw new Error(`${job} was asked for without its ${name}`);
+      return value;
+    };
+    const asked = typeof request.runner === "string" ? { runner: request.runner } : {};
+    switch (kind) {
+      case "starting-point": {
+        const applyOver = typeof request.applyOver === "number" ? request.applyOver : null;
+        const { runner } = parseStartingPoint(asked);
+        const by = runner === undefined ? {} : { runner };
+        return runProposer(job, { note: text("note"), ...by, applyOver });
+      }
+      case "learn":
+        return runLearning(job, parseLearn({ ...asked, replay: request.replay }));
+      case "render": {
+        const { revision } = request;
+        if (typeof revision !== "number")
+          throw new Error(`${job} was asked for without a revision`);
+        return runRender(job, { revision, master: request.master === true });
+      }
+      case "finalize": {
+        const recorded = pathFromLog(store.dir, text("recorded"));
+        const raw = rawPathOf(recorded);
+        if (raw === null) throw new Error(`${recorded} is not a recording's name`);
+        finalizing.set(text("slot"), raw);
+        return runFinalize(job, { slot: text("slot"), recorded, raw });
+      }
+      case "voice-over": {
+        const raw = pathFromLog(store.dir, text("raw"));
+        if (steps.some(({ type }) => type === "voice-over-stopped")) {
+          const slot = text("slot");
+          const work = async () => {
+            // Placed already: only the end was not written.
+            if (changedBy(job)) return { media: await deps.voice.measure(preppedPathOf(raw)) };
+            const media = await deps.voice.measure(await deps.voice.prepare(raw));
+            const put = () => {
+              if (recordingChanged(store.events(), slot, line)) {
+                throw new Error(
+                  "the slot got another recording meanwhile, or its recording was removed; " +
+                    `this one is at ${media.path}`,
+                );
+              }
+              return wholeVoiceOver(media);
+            };
+            await putVoiceOver(() => slotOfJob(job) ?? slot, put, { job });
+            return { media };
+          };
+          return runWork({ kind, job, slot, work, made: placedWords });
+        }
+        const reason =
+          "the server stopped while it was recorded, and a recording cannot be gone on with; " +
+          `what there is of it is at ${raw}`;
+        await record({ type: "voice-over-interrupted", job, reason });
+        deps.log(`yarpod: ${job}: ${reason}`);
+      }
+    }
+  }
+
+  /** Go on with all that was asked for and has not ended. What cannot be gone on with is ended, with why. */
+  async function resumeWork(): Promise<void> {
+    // What there is before anything is asked of this server: requests wait until this is done.
+    const works = projectWork(store.events());
+    const videos = videosNow().filter(({ outcome }) => outcome === null);
+    const bakeoffs = projectBakeoffs(store.events()).filter(({ state }) => state === "running");
+    // What is paid for first.
+    await resumeVideos(videos);
+    for (const { job } of bakeoffs) {
+      deps.log(`yarpod: ${job} is picked up where the server left it`);
+      runBakeoff(job);
+    }
+    await resumeStills();
+    for (const work of works) {
+      const { job, kind, state } = work;
+      if (state !== "running" || kind === "stills" || kind === "video" || kind === "bakeoff") {
+        continue;
+      }
+      try {
+        await resumePlain(work);
+        if (kind !== "voice-over") {
+          deps.log(`yarpod: ${job} is picked up where the server left it`);
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        deps.log(`yarpod: ${job} could not be picked up: ${reason}`);
+        await record({ type: `${kind}-interrupted`, job, reason });
+      }
+    }
+    if (!deps.proposeOnFirstOpen || store.saved !== null) return;
+    // The first open: its proposal is applied, unless one that was left is being made already.
+    if (jobs.running("starting-point") === null) await startingPoint({}, current.revision);
   }
 
   // Routes
@@ -1480,6 +2259,9 @@ export function createApp(deps: AppDeps): App {
     "/api/events": "GET",
     "/api/jobs": "GET",
     "/api/stills": "GET",
+    "/api/videos": "GET",
+    "/api/setups": "GET",
+    "/api/place": ["GET", "POST"],
     "/api/starting-point": "POST",
     "/api/proposals": "GET",
     "/api/enhance": "POST",
@@ -1490,9 +2272,22 @@ export function createApp(deps: AppDeps): App {
     "/api/art": "GET",
     "/api/devices": "GET",
     "/api/settings": ["GET", "PUT"],
-    "/api/learn": "POST",
+    "/api/learn": ["GET", "POST"],
     "/api/learn/accept": "POST",
+    "/api/learn/dismiss": "POST",
   };
+
+  /** The routes that answer with one thing and are asked nothing. */
+  const lists = new Map<string, () => unknown>([
+    ["/api/jobs", jobList],
+    ["/api/stills", () => stillsViews(store)],
+    ["/api/videos", videosView],
+    ["/api/setups", () => projectSetups(store.events())],
+    ["/api/proposals", proposalList],
+    ["/api/models", () => deps.generate.models()],
+    ["/api/ledger", () => deps.generate.ledger()],
+    ["/api/art", art],
+  ]);
 
   /** The routes with a name in their path. The first group is the name, still encoded. */
   const patterns = [
@@ -1581,7 +2376,7 @@ export function createApp(deps: AppDeps): App {
           const body = await readJson(request);
           const started =
             matched.groups[2] === "stills"
-              ? stills(named(first), body)
+              ? await stills(named(first), body)
               : await video(named(first), body);
           return sendJson(response, 200, started);
         }
@@ -1589,7 +2384,9 @@ export function createApp(deps: AppDeps): App {
           const kind: ArtKind = first === "cover" ? "cover" : "thumbnail";
           const body = await readJson(request);
           const answer =
-            matched.groups[2] === "stills" ? artStills(kind, body) : await artPick(kind, body);
+            matched.groups[2] === "stills"
+              ? await artStills(kind, body)
+              : await artPick(kind, body);
           return sendJson(response, 200, answer);
         }
         case "voice":
@@ -1598,6 +2395,8 @@ export function createApp(deps: AppDeps): App {
           return sendJson(response, 200, await voiceRemove(named(first)));
       }
     }
+    const list = lists.get(path);
+    if (list !== undefined) return sendJson(response, 200, await list());
     switch (path) {
       case "/api/state":
         return sendJson(response, 200, stateOf(current));
@@ -1615,33 +2414,27 @@ export function createApp(deps: AppDeps): App {
       case "/api/peaks/file":
         return sendJson(response, 200, await filePeaksAsked(query));
       case "/api/render":
-        return sendJson(response, 200, render(await readJson(request, {})));
+        return sendJson(response, 200, await render(await readJson(request, {})));
       case "/api/events":
         return events(response);
-      case "/api/jobs":
-        return sendJson(response, 200, jobs.list());
-      case "/api/stills":
-        return sendJson(response, 200, await stillSets.list());
+      case "/api/place":
+        return sendJson(
+          response,
+          200,
+          method === "GET" ? placeNow() : await placeSet(await readJson(request)),
+        );
       case "/api/starting-point":
         return sendJson(
           response,
           200,
-          startingPoint(parseStartingPoint(await readJson(request, {})), null),
+          await startingPoint(parseStartingPoint(await readJson(request, {})), null),
         );
-      case "/api/proposals":
-        return sendJson(response, 200, await proposalList());
       case "/api/enhance":
         return sendJson(response, 200, await enhance(await readJson(request)));
-      case "/api/models":
-        return sendJson(response, 200, deps.generate.models());
-      case "/api/ledger":
-        return sendJson(response, 200, deps.generate.ledger());
       case "/api/bakeoff":
         return sendJson(response, 200, await bakeoff(await readJson(request)));
       case "/api/file":
         return generatedFile(query, response);
-      case "/api/art":
-        return sendJson(response, 200, await art());
       case "/api/devices":
         return sendJson(response, 200, await deps.voice.devices());
       case "/api/settings": {
@@ -1652,7 +2445,13 @@ export function createApp(deps: AppDeps): App {
         return sendJson(response, 200, settings);
       }
       case "/api/learn":
-        return sendJson(response, 200, learn(await readJson(request, {})));
+        return sendJson(
+          response,
+          200,
+          method === "GET" ? lessonWaiting() : await learn(await readJson(request, {})),
+        );
+      case "/api/learn/dismiss":
+        return sendJson(response, 200, await learnDismiss(await readJson(request, {})));
       case "/api/learn/accept":
         return sendJson(response, 200, await learnAccept(await readJson(request)));
     }
@@ -1685,15 +2484,28 @@ export function createApp(deps: AppDeps): App {
     sendJson(response, 500, { error: message });
   }
 
+  /** Settles when the work that an earlier run left has been taken up, before any request is. */
+  let ready: Promise<void> = Promise.resolve();
+
   const app = (request: IncomingMessage, response: ServerResponse): void => {
-    route(request, response).catch((error: unknown) => fail(request, response, error));
+    ready
+      .then(() => route(request, response))
+      .catch((error: unknown) => fail(request, response, error));
   };
-  if (deps.proposeOnFirstOpen && store.saved === null) startingPoint({}, current);
+  const resumed = resumeWork().catch((error: unknown) => {
+    const why = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    deps.log(`yarpod: work of an earlier run could not be picked up: ${why}`);
+  });
+  ready = resumed;
   app.close = (): void => {
     closed = true;
-    if (voice.at === "recording") void voiceAbandon(voice.take, "the server closed");
     for (const client of clients) client.end();
     clients.clear();
+    if (voice.at !== "recording") return store.close();
+    // The recording's end is the last event: its job writes it in the turn after this.
+    void voiceAbandon(voice.take, "the server closed").finally(() => {
+      setImmediate(() => store.close());
+    });
   };
   return app;
 }

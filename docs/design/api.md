@@ -118,11 +118,43 @@ interface Turn {
 - `POST /api/render`: start the final render. `{ job: string }`. 409, naming
   the decisions, while a voice-over that plays in the show is not finalized.
 - `GET /api/events`: server-sent events, one JSON object per message:
-  `{ type: "job"; job: string; kind: string; state: "running" | "done" | "failed"; progress?: number; message?: string; result?: unknown }`
-  and `{ type: "state"; revision: number }` when the decisions change.
-- `GET /api/jobs`: every job of this run, in the shape of the `job` event.
-  The kinds are `starting-point`, `stills`, `video`, `bakeoff`, `render`,
-  `voice-over`, `finalize` and `learn`.
+  `{ type: "job"; job: string; kind: string; slot?: string; state: "running" | "done" | "failed"; progress?: number; message?: string; result?: unknown }`
+  and `{ type: "state"; revision: number }` when the decisions change. A
+  stream that opens is told the revision and the jobs that run. What has
+  ended is in the list.
+- `GET /api/jobs`: every job there ever was in this episode, the oldest
+  first, a projection of the event log, in the shape of the `job` event with
+  its `time`. The kinds are `starting-point`, `stills`, `video`, `bakeoff`,
+  `render`, `voice-over`, `finalize` and `learn`.
+
+The request for work of any kind is in the event log before it is answered.
+A server that starts goes on with all that was asked for and has not ended,
+under the same job:
+
+- stills: the agents that had not ended run again;
+- a video, and each video of a bake-off: from its last event, by the job that
+  Comfy gave. One that was never sent is sent. One that was about to be sent,
+  and that no event says Comfy took, is not sent again;
+- a render: the show as it was at the revision that was asked for; only
+  mastered when it was rendered already;
+- Finalize, Learn and the proposer: from the start;
+- a voice-over that was stopped: prepared and placed. One that was still
+  being recorded cannot be gone on with: it ends, and says where its file is.
+
+## Where the owner is
+
+- `GET /api/place`:
+  `{ decision: string | null; marks: { start: Frame; end: Frame | null } | null; view: "watch" | "review"; script: boolean; panel: string | null; preferences }`,
+  a projection of the event log. `decision` is the one that the owner
+  selected, made or changed last. `preferences` are
+  `{ stillsCount; cutRoll; transitionRoll; hiddenTracks }`, of this episode.
+- `POST /api/place`, body one of `{ decision }`, `{ marks }`,
+  `{ view, script, panel }` and `{ preference, value }`, or `{ steps }`, a list
+  of them in their order, taken all or none: the same answer. An
+  event is written when it says something new. 404 for a decision that is
+  not there, or that is the art; 400 for anything else. The page sends steps of one kind that
+  come within 0.3 s of each other as one, the last. The playhead as it moves
+  and the zoom are not sent.
 
 ## The starting point
 
@@ -141,18 +173,28 @@ by hand.
 - `GET /api/proposals/:n`: `{ n; note; decisions: Decision[]; timeline: Timeline }`,
   the timeline derived from them, for comparing with the current one.
 - `POST /api/proposals/:n/apply`, body `{ revision: number }`: replace the
-  decisions with the proposal's. A slot that already has a video or a
-  voice-over is carried over to the proposal's segment nearest in time (and
-  the closing's to the closing). The art decision is kept as it is. The
-  answer is the new `State`.
+  decisions with the proposal's. A slot that holds anything (a prompt, a
+  pick, a video, a voice-over), or that anything was made for, is carried over to the proposal's segment
+  nearest in time, and the closing's to the closing. One that the proposal
+  has no segment for stays, at the nearest frame that is in the show and in
+  no cut. Its stills and videos go along. The art decision is kept as it is.
+  The answer is the new `State`.
 
 ## Segment setup and Enhance
 
 - `GET /api/setup/:segmentId`: `{ topic: string; bullets: string[] }`, what
-  was said in that segment. Kept until the decisions change.
-- `POST /api/enhance`, body `{ text: string; target: "still" | "video"; still?: string }`:
-  `{ text: string }`, the owner's prompt made more explicit. The interface
-  keeps the original for Undo.
+  was said in that segment. A model is asked once for the words as they are:
+  the answer is in the event log and holds until the segment's stretch or a
+  cut in it changes.
+- `GET /api/setups`: every setup that was made, by the key of what it was made
+  from (`setupContext` in `src/core/setups.ts`).
+- `POST /api/enhance`, body
+  `{ text: string; target: "still" | "video"; still?: string; decision?: string; prompt?: "stillPrompt" | "motionPrompt" | "coverPrompt" | "thumbnailPrompt" }`:
+  `{ text: string; state?: State }`, the owner's prompt made more explicit.
+  With `decision` and `prompt` the server puts it in that box and answers
+  with the new `State`; 409 when the box says something else by then, and
+  what was written since is kept. `undo` in the `State` has what it said
+  before.
 
 ## Generation
 
@@ -181,50 +223,54 @@ interface ModelView {
 - `GET /api/ledger`:
   `{ creditsPerUsd: number; ceilingCredits: number; reservedCredits: number }`.
 - `POST /api/slots/:decisionId/stills`, body `{ prompt: string; count?: number }`:
-  `{ job }`. `count` is how many alternates to make, each by its own agent:
-  a whole number from 1 to 6, and 3 when it is left out; 400 for any other.
-  409 while a set for the same slot is still being made. The job's `result`
-  is
+  `{ job }`, answered when the request is in the event log. `count` is how
+  many alternates to make, each by its own agent: a whole number from 1 to
+  6, and 3 when it is left out; 400 for any other. Any number of sets can be
+  asked for, also for one slot: two are made at once and the others wait.
+  The job's `result` is
   `{ candidates: ({ file: string; reply: string } | { refused: string } | { failed: string })[] }`:
   `refused` carries the model's words, `failed` what went wrong with that
   one alternate. While it runs, the job has one event for each agent that
   ends: its `progress` is the share of agents that ended and its `message`
   says how many.
-- `GET /api/stills`: the newest set of stills for each slot and each kind
-  of art, as
-  `{ for: { slot: string } | { art: "cover" | "thumbnail" }; job: string; state: "waiting" | "running" | "done" | "failed"; prompt: string; time: string; candidates: (candidate | null)[]; error?: string }[]`.
+- `GET /api/stills`: every set of stills ever asked for, the newest first, a
+  projection of the event log:
+  `{ for: { slot: string } | { art: "cover" | "thumbnail" }; job: string; state: "waiting" | "running" | "done" | "failed" | "interrupted"; prompt: string; time: string; candidates: (candidate | null)[]; error?: string }[]`.
   - A set is listed from the moment it is asked for, with one place for
-    each alternate. A place is `null` until that alternate's agent ends.
-    `waiting` is a set whose turn has not come. `time` is when the set was
-    asked for.
-  - `failed` is a set that broke as a whole, with why in `error`. Its
-    places hold what its agents made before it broke. A set whose pictures
-    were made and whose line could not be written to the event log is
-    `failed` with all its candidates.
-  - A set that ended in an earlier run of the server is read from the event
-    log: its `time` is when it ended, and a candidate whose picture was
-    since removed is a `failed` that says so. The log holds no candidates
-    for a set that failed as a whole, so after a restart the newest set
-    that ended with candidates is listed in its place.
+    each alternate. A place is `null` while that alternate's agent has not
+    ended. `waiting` is a set whose turn has not come. `time` is when the
+    set was asked for; of a set from before 2026-12-23, when it ended.
+  - `failed` is a set that broke as a whole, with why in `error`.
+    `interrupted` is one whose events could not all be written. Both have what
+    their agents made before that.
+  - A candidate whose picture was since removed is a `failed` that says so.
   - The page shows stills from this list and from nothing else. It asks for
     the list again on every `stills` job event, when it loads, when its
-    connection comes back, and every ten seconds while a set is being made,
-    so that a page which missed a set's end still learns of it. It reads
-    the list once at a time. When the server does not answer three times,
-    the page says the list is stale and no longer holds Generate for it.
+    connection comes back, and every ten seconds while a set is being made.
 - `POST /api/slots/:decisionId/video`, body
   `{ still: string; prompt: string; model: string; seconds: 8 | 12 }`:
   `{ job }`. When it is done the video is filed in the library, the
   decision's slot gets it as a new revision, and the job's `result` is
   `{ media: Media }`, or `{ refused: string }` with the model's words.
+  The video goes to its slot once. It does not take the place of a video that
+  the owner chose, or that was asked for, after it was: the job then fails
+  and says where the video is filed.
 - `POST /api/bakeoff`, body
-  `{ still: string; prompt: string; seconds: 8 | 12; models: string[] }`:
+  `{ slot: string; still: string; prompt: string; seconds: 8 | 12; models: string[] }`:
   `{ job }`; `result` is one entry per model:
   `{ model: string; media?: Media; refused?: string; failed?: string; seconds: number }[]`.
+  A model whose video is paid for and could not be fetched has no entry yet:
+  the job fails and says so, and the next start goes on with it.
+- `GET /api/videos`: `{ videos; bakeoffs }`, every one there ever was, the
+  newest first, projections of the event log. A video is
+  `{ job; slot; model; seconds; still; prompt; time; state: "running" | "stalled" | "done"; outcome; error? }`,
+  a bake-off
+  `{ job; slot; still; prompt; seconds; time; state: "running" | "stalled" | "done" | "failed"; models; results; error? }`.
+  `stalled` is paid for and waits for the next start.
 - `POST /api/art/:kind/stills`, `kind` is `cover` (square) or `thumbnail`
   (16:9), body `{ prompt: string; count?: number }`: `{ job }`, a `stills`
-  job with the `count` (and its 400), the 409 while a set of the same kind
-  is still being made, and the result that a slot's stills job has. The prompt is the owner's,
+  job with the `count` (and its 400) and the result that a slot's stills job
+  has. The prompt is the owner's,
   used as written, and can be asked for at any time. The interface keeps the
   two prompts in the art decision (kind `art`, id `art`, at most one), which
   it writes through `POST /api/decisions` like any other; that decision
@@ -304,47 +350,126 @@ What this machine remembers for every episode, kept in
   episode again. Its `result` is
   `{ corrections: string[]; reasons: string[]; diff: string; lesson: string; replay?: { before: string; after: string; changes: string[] } }`,
   where `lesson` names the draft.
+- `GET /api/learn`: `{ job }`, the last Learn job when it is done and the
+  owner has neither accepted nor dismissed it, else null.
+- `POST /api/learn/dismiss`, body `{ job: string }`, the Learn job whose
+  lesson is shown: that one waits no more. `{ job }`, the lesson that waits
+  after that: another page can have learned since.
 - `POST /api/learn/accept`, body `{ lesson: string }`: replace the proposer's
   instructions with that draft. `{ accepted: true }`. Nothing else ever
-  writes that file. 404 when there is no such draft; 409 when the
+  writes that file. 404 when there is no such draft; 409 when it does not
+  wait (it was dismissed, or Learn ran again), 409 when the
   instructions have changed since the draft was made, and 409 when they
   cannot be written because yarpod runs from a built copy of its sources.
 
 ## The event log
 
-`events.jsonl` in the episode's state folder is the episode's lineage: one
-JSON object per line, each with `time` (ISO 8601) and `type`, appended and
-never rewritten. Besides every change to the decisions and every proposer
-run, it has one line for each thing generated or filed, written when the
-work ends, well or badly. A line holds what the work was given and what the
-browser was told came of it, and nothing else: no conversation log, no key.
+`events.jsonl` in the episode's state folder is the episode's only truth
+(ADR 0006): one JSON object per line, each with `time` (ISO 8601) and
+`type`, appended and never rewritten. The server rebuilds the decisions from
+it when it starts. A line holds what the work was given and what the browser
+was told came of it, and nothing else: no conversation log, no key.
 
-Lines are written one after another, in the order the work ended, each
-whole whatever its length.
+Events are written one after another, in the order they were asked for. A
+command is answered when its event is on the disk. A write that fails part
+way is taken out of the file again. A last line that a write left unfinished
+is cut off at the next start, with a message; one that lacks only its line
+end gets it. Any other line that cannot be read stops the start, by its
+number.
+
+`decisions.json` is written from the log after each change and at each
+start. Nobody edits it. It is read only when the log has no decisions: they
+then become the first event.
+
+A file in the state folder is named by its path from that folder, so an
+episode can be moved. A file elsewhere (the library) has its whole path, and
+so has every `Media` object: those in the slots of the decisions and in the
+results of a bake-off.
 
 The Comfy key is struck out of every string and every field name of every
-line, `change` lines too, where the line is written: a key pasted into a
-prompt, or quoted in an error, is `<redacted>` in the log. `decisions.json`
-is not treated so: a key pasted into a prompt is kept there as typed.
+line, where the line is written, out of `decisions.json`, and out of a change
+the browser asks for before it is checked: a key pasted
+into a prompt, or quoted in an error, is `<redacted>` in both.
 
-- `change`: `{ revision, ops }`, an accepted `POST /api/decisions` or a
-  change the server made itself. Prompts are in here, as decisions are put.
-- `proposer`, `proposal-applied`, `lesson-accepted`: a proposer run, a
-  proposal applied, a lesson accepted.
-- `stills`: `{ job, for, prompt, sent, candidates }`. `for` is
-  `{ slot: <decision id> }` or `{ art: "cover" | "thumbnail" }`; `prompt` is
-  the owner's text and `sent` the whole text the image model was handed, the
-  prompt inside the show's scaffold as it was that day; `candidates` is the
-  job's result. `error` in its place when the job failed.
-- `video`: `{ job, slot, model, seconds, still, prompt, outcome }`, where
-  `outcome` is `{ file, credits }` for a video filed and placed,
-  `{ refused }` with the model's words, or `{ failed }` with the error.
-- `bakeoff`: `{ job, still, prompt, seconds, models, results }`, `models`
-  being the ids that were asked for and `results` the job's result; `error`
-  in place of `results` when the job failed. A video that could not be
-  measured is its own model's `failed`, with the file named; the other
-  models' results stand.
-- `enhanced`: `{ target, before, after }`; `error` in place of `after` when
+- `episode-started`: `{ from, revision, decisions }`, where the history of
+  the decisions begins: `from` is `defaults`, `decisions.json` or
+  `older-events`. It is written before the first change. A log from before
+  2026-12-23 gets it when it is first opened, with what `decisions.json`
+  held: the `change` events before it are history and are not replayed.
+- `change`: `{ revision, job?, ops }`, an accepted `POST /api/decisions` or a
+  change the server made itself. `job` is there when a job put a video in its
+  slot. Prompts are in here, as decisions are put.
+  A proposal that was applied has `proposal`, its number, and `carried`: for
+  each slot whose contents were kept, the decision they are in now. The
+  stills and videos of the slot go along. A prompt that Enhance wrote has
+  `enhanced`.
+- `<kind>-requested`, `<kind>-ended` and `<kind>-interrupted`, for work of
+  every kind but stills and videos, which have their own below. The request
+  holds all that was asked; the end `{ job, result }` or `{ job, error }`;
+  `interrupted` has a `reason` for work that a start could not go on with.
+  - `starting-point-requested`: `{ job, note, runner?, applyOver }`, the
+    revision the proposal is applied over, or null. `proposal-made`:
+    `{ job, n, note, runner, createdAt, decisions }`. The conversation is in
+    `proposals/<n>.json`. `proposal-applied`: `{ proposal, revision }`.
+  - `render-requested`: `{ job, revision, master }`; `render-made`:
+    `{ job, mov }`, before it is mastered.
+  - `voice-over-requested`: `{ job, slot, raw }`, before the microphone
+    opens; `voice-over-stopped`: `{ job }`, when the recording is whole.
+  - `finalize-requested`: `{ job, slot, recorded }`; `finalize-made`:
+    `{ job, file, bleeps }`, before it is placed.
+  - `learn-requested`: `{ job, runner?, replay }`; `lesson-drafted`:
+    `{ lesson, instructions, base, createdAt }`; `lesson-accepted`:
+    `{ lesson }`; `lesson-dismissed`: `{ job }`.
+  - `bakeoff-requested`: `{ job, slot, still, prompt, seconds, models }`, and
+    for each model `bakeoff-submitting` `{ job, model }`, `bakeoff-submitted`
+    `{ job, model, comfyJob, credits }`,
+    `bakeoff-made` `{ job, model, file }`, `bakeoff-stalled`
+    `{ job, model, error }` and `bakeoff-result` `{ job, result }`, which
+    mean what a video's events mean. `bakeoff-ended` comes when every model
+    has a result, or has `error` when none was sent.
+- `credits-reserved`: `{ id, credits }`, before anything is sent for them;
+  `credits-released`: `{ id, reason }`. `credits-imported`: `{ entries }`,
+  what the `ledger.jsonl` of an older yarpod held. The file is not read again.
+- `decision-selected`, `marks-set`, `view-opened`, `preference-set`: the body
+  of a `POST /api/place`.
+- `setup-made`: `{ segment, key, topic, bullets }`.
+- Stills, written as they go. `job` ties the events of one set together.
+  - `stills-requested`: `{ job, for, prompt, sent, count, dir, name }`,
+    before the request is answered. `for` is `{ slot: <decision id> }` or
+    `{ art: "cover" | "thumbnail" }`; `prompt` is the owner's text and `sent`
+    the whole text the image model was handed; the pictures go to
+    `<dir>/<name>_<n>.<ext>`.
+  - `stills-started`: `{ job }`, when its turn came.
+  - `still-made`: `{ job, index, file, reply, thread }`; `still-refused`:
+    `{ job, index, words }`; `still-failed`: `{ job, index, error }`. One for
+    each alternate, when its agent ends. `thread` is the Codex session.
+  - `stills-ended`: `{ job, error? }`. `stills-interrupted`: `{ job }`, for a
+    set whose events could not all be written. A picture in the set's folder
+    that no event names gets its `still-made` without a `thread`, at the next
+    start or before `stills-interrupted`.
+- Videos, written as they go. A server that starts goes on with each one
+  that has not ended, from its last event.
+  - `video-requested`: `{ job, slot, model, seconds, still, prompt, name }`,
+    before the request is answered.
+  - `video-submitting`: `{ job }`, just before it is sent. A video without it
+    was never sent: the next start gives back what was reserved for it, and
+    sends it. One with it and without the next event is not sent again: Comfy
+    may have taken it, and it would be paid for twice. It ends as failed.
+  - `video-submitted`: `{ job, comfyJob, credits }`: Comfy took it. The
+    server waits for the job only when this is written.
+  - `video-made`: `{ job, file }`, downloaded. `video-filed`:
+    `{ job, file }`, in the library.
+  - `video-stalled`: `{ job, error }`: the server could not go on with a
+    video that Comfy took (the download failed, the library or the key is
+    not there). The job fails and says so. The video is not over: the next
+    start goes on with it.
+  - `video-ended`: `{ job, outcome }`, where `outcome` is
+    `{ file, credits }` for a video in its slot, `{ refused }` with the
+    model's words, or `{ failed }`.
+- `stills`, `video`, `bakeoff`, `voice-over`, `voice-over-finalized`,
+  `rendered` and `proposer`: one event for the whole, written when it ended,
+  in logs from before 2026-12-24. They are still read.
+- `enhanced`: `{ target, decision?, prompt?, before, after }`; `error` in place of `after` when
   the model call failed.
 - `art-filed`: `{ kind, still, file }`; `error` in place of `file` when the
   filing failed.
@@ -352,17 +477,9 @@ is not treated so: a key pasted into a prompt is kept there as typed.
   made from, filed in the library when the video was placed; `file` is the
   name the library gave it, which has a number when the name was taken.
   `error` in place of `file` when the filing failed.
-- `voice-over`: `{ slot, file }`, a recording placed in its slot; `error` in
-  place of `file` when it was stopped but could not be placed.
-- `voice-over-finalized`: `{ slot, recorded, file, bleeps }`, podio's
-  finished sound for the recording at `recorded`, placed in its slot;
-  `error` in place of `file` and `bleeps` when the job failed.
-- `rendered`: `{ revision, mov, mastered? }`; with `error` when the render or
-  the master failed.
-
-The lines the server records are one type, `LogLine` in
-`src/server/lineage.ts`, a member per `type`: a line with a field missing or
-of the wrong kind does not compile.
+  The lines the server records are one type, `LogLine` in
+  `src/server/lineage.ts`, a member per `type`: a line with a field missing or
+  of the wrong kind does not compile.
 
 A request that was refused before any work started (a 4xx) leaves no line.
 When a line cannot be written, the job fails, or the request answers 500,

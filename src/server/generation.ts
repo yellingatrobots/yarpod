@@ -1,8 +1,7 @@
 /**
  * What the server asks of generation, and the real thing behind it: stills
- * through Codex and video through Comfy, on the episode's own credit ledger
- * in `<state>/ledger.jsonl`, each kind within generate's limit on how many
- * run at once.
+ * through Codex and video through Comfy, on the episode's credits, each kind
+ * within generate's limit on how many run at once.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import { assert } from "../core/assert.ts";
 import {
   CREDITS_PER_USD,
   Jobs,
+  collectVideo,
   fileStill,
   fileVideo,
   generateStills,
@@ -17,7 +17,6 @@ import {
   loadApiKey,
   loadCatalogue,
   makeComfyClient,
-  openLedger,
   priceOf,
   scaffold,
   startBakeoff,
@@ -25,28 +24,22 @@ import {
 } from "../generate/index.ts";
 import type {
   BakeoffRequest,
+  BakeoffWatch,
   ComfyClient,
+  CreditLedger,
   Filing,
   JobKind,
   StillAlternate,
   StillsRequest,
   StillsWatch,
+  SubmittedVideo,
   VideoOutcome,
   VideoRequest,
+  VideoWatch,
 } from "../generate/index.ts";
 import type { LedgerView, ModelView } from "./api.ts";
 import { scaleStill, type ScaleStill } from "./art.ts";
-
-/** How one model of a bake-off ended: exactly one of `file`, `refused` and `failed` is set. */
-export interface BakeoffEntry {
-  readonly model: string;
-  readonly file: string | null;
-  /** The model's words. */
-  readonly refused: string | null;
-  readonly failed: string | null;
-  /** From the bake-off's start to this model's end. */
-  readonly elapsedMs: number;
-}
+import type { EpisodeCredits } from "./credits.ts";
 
 export interface GenerateDeps {
   models(): ModelView[];
@@ -56,9 +49,16 @@ export interface GenerateDeps {
   /** `watch` is told when the set's turn comes and as each alternate ends. */
   stills(request: StillsRequest, watch?: StillsWatch): Promise<StillAlternate[]>;
   /** A CeilingError when it does not fit under the ceiling; nothing is sent. */
-  video(request: VideoRequest): Promise<VideoOutcome>;
-  /** One entry per model, in the order given. A CeilingError when the set does not fit. */
-  bakeoff(request: BakeoffRequest): Promise<BakeoffEntry[]>;
+  video(request: VideoRequest, watch?: VideoWatch): Promise<VideoOutcome>;
+  /** Pick up a job that Comfy took in an earlier run of the server. Nothing is reserved or sent. */
+  collect(submitted: SubmittedVideo): Promise<VideoOutcome>;
+  /**
+   * Resolves when every model has ended; `watch` is told as each does. A
+   * CeilingError when the set does not fit, and nothing is sent.
+   */
+  bakeoff(request: BakeoffRequest, watch: BakeoffWatch): Promise<void>;
+  /** Give back what is reserved for a model's job of an earlier run that was never sent. */
+  releaseUnsent(modelId: string, label: string): Promise<void>;
   fileStill(filing: Filing): Promise<string>;
   fileVideo(filing: Filing): Promise<string>;
   /** A picture scaled to fill a size exactly, for a cover or a thumbnail. */
@@ -66,9 +66,8 @@ export interface GenerateDeps {
 }
 
 export interface GenerationOptions {
-  /** The episode's state folder. */
-  readonly stateDir: string;
-  readonly ceilingUsd?: number;
+  /** The episode's credits. Nothing is sent that is not reserved in it. */
+  readonly ledger: CreditLedger & Partial<Pick<EpisodeCredits, "releaseUnsent">>;
   /** Stand-ins, for tests. */
   readonly client?: ComfyClient;
   readonly stills?: Parameters<typeof generateStills>[1];
@@ -119,9 +118,7 @@ export function openGeneration(options: GenerationOptions): GenerateDeps {
   const catalogue = loadCatalogue();
   const output = outputs();
   const jobs = new Jobs();
-  const ledger = openLedger(join(options.stateDir, "ledger.jsonl"), {
-    ceilingUsd: options.ceilingUsd,
-  });
+  const { ledger } = options;
   let client: ComfyClient | null = options.client ?? null;
 
   // The key is read when the first video is asked for, so stills work without one.
@@ -186,31 +183,25 @@ export function openGeneration(options: GenerationOptions): GenerateDeps {
       return inTurn("stills", request.name, () => generateStills(request, options.stills, watch));
     },
 
-    video(request) {
-      return inTurn("video", request.name, async () => generateVideo(request, await videoDeps()));
+    video(request, watch) {
+      return inTurn("video", request.name, async () =>
+        generateVideo(request, await videoDeps(), watch),
+      );
     },
 
-    async bakeoff(request) {
-      const started = Date.now();
-      const running = await startBakeoff(jobs, request, await videoDeps());
-      return Promise.all(
-        running.map(async (queued, index): Promise<BakeoffEntry> => {
-          const job = await jobs.settled(queued.id);
-          const model = request.modelIds[index];
-          assert(model !== undefined, "a bake-off has one job per model");
-          const result: unknown = job.result;
-          const file = isRecord(result) && typeof result.file === "string" ? result.file : null;
-          const entry = { model, elapsedMs: Date.now() - started };
-          if (job.state === "refused") {
-            return { ...entry, file: null, refused: job.words ?? "", failed: null };
-          }
-          if (job.state === "done" && file !== null) {
-            return { ...entry, file, refused: null, failed: null };
-          }
-          const why = job.error ?? "it ended without a file";
-          return { ...entry, file: null, refused: null, failed: why };
-        }),
+    collect(submitted) {
+      return inTurn("video", submitted.name, async () =>
+        collectVideo(submitted, await videoDeps()),
       );
+    },
+
+    async bakeoff(request, watch) {
+      const running = await startBakeoff(jobs, request, await videoDeps(), watch);
+      await Promise.all(running.map(({ id }) => jobs.settled(id)));
+    },
+
+    async releaseUnsent(modelId, label) {
+      await ledger.releaseUnsent?.(`${modelId}/${label}`);
     },
 
     fileStill,
