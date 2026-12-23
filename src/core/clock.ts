@@ -5,7 +5,7 @@
 import { assert } from "./assert.ts";
 import { isFrame, lengthOf } from "./time.ts";
 import type { Frame } from "./time.ts";
-import type { Episode, Part, Timeline } from "./types.ts";
+import type { Episode, Part, ShotSource, Timeline } from "./types.ts";
 
 /** The part a source frame belongs to, and the frame within it. */
 export function partAt(episode: Episode, source: Frame): { part: Part; frame: Frame } {
@@ -24,12 +24,17 @@ function partById(episode: Episode, id: string): Part {
   return part;
 }
 
+/** The first frame of its part that a shot of the hosts is at, whatever its picture is from. */
+export function playedStart(source: Extract<ShotSource, { kind: "hosts" }>): Frame {
+  return source.plays ?? source.start;
+}
+
 /** Where a moment of the recording falls in the finished show; null when it is not in it. */
 export function sourceToOut(episode: Episode, timeline: Timeline, source: Frame): Frame | null {
   assert(isFrame(source), `not a frame: ${source}`);
   for (const shot of timeline.shots) {
     if (shot.source.kind !== "hosts") continue;
-    const start = partById(episode, shot.source.part).offset + shot.source.start;
+    const start = partById(episode, shot.source.part).offset + playedStart(shot.source);
     if (start <= source && source < start + lengthOf(shot.out)) {
       return shot.out.start + (source - start);
     }
@@ -45,5 +50,7 @@ export function outToSource(episode: Episode, timeline: Timeline, out: Frame): F
   assert(shot !== undefined, `the shots cover the output clock at ${out}`);
   assert(shot.out.start <= out, `the shots are in order at ${out}`);
   if (shot.source.kind !== "hosts") return null;
-  return partById(episode, shot.source.part).offset + shot.source.start + (out - shot.out.start);
+  return (
+    partById(episode, shot.source.part).offset + playedStart(shot.source) + (out - shot.out.start)
+  );
 }

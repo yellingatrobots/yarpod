@@ -345,9 +345,12 @@ function coverLegOf(value: unknown, where: string, fail: Fail): CoverLeg {
 function coverOf(value: unknown, where: string, fail: Fail): Cover | null {
   if (value === null) return null;
   const fields = fieldsOf(value, where, fail);
+  const { offset } = fields;
+  const frames = offset === undefined ? 0 : framesFromOf(offset, `${where}.offset`, fail);
   return {
     before: coverLegOf(fields["before"], `${where}.before`, fail),
     after: coverLegOf(fields["after"], `${where}.after`, fail),
+    ...(frames === 0 ? {} : { offset: frames }),
   };
 }
 

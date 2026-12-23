@@ -99,10 +99,15 @@ export function joinedCut(
     // A host's audio does not start again before it stops.
     return cutAudioInside({ in: stop, out: Math.max(stop, last.audio[host].out) }, lengthOf(range));
   };
+  const offset = first.cover?.offset ?? last.cover?.offset;
   const cover =
     first.cover === null || last.cover === null
       ? null
-      : { before: first.cover.before, after: last.cover.after };
+      : {
+          before: first.cover.before,
+          after: last.cover.after,
+          ...(offset === undefined ? {} : { offset }),
+        };
   const audio = { josh: audioOf("josh"), ian: audioOf("ian") };
   return { cut: { ...cut, range, cover, audio }, gone: over.map(({ id }) => id) };
 }

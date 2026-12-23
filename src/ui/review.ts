@@ -29,6 +29,14 @@ export function review(state: State, current: Decision) {
       ${out === undefined ? "" : `<span class="stamp">${clock(out)}</span>`}</span>
       <b>${icon(d.kind)}<span>${esc(nameOf(d))}</span></b><small>${description(d)}</small></button>`;
     })
+    .concat(
+      decisions.some((d) => d.kind === "closing")
+        ? []
+        : [
+            `<button class="card closing" data-act="closing"><span class="film">${still(state, state.timeline.frames - 1)}</span>
+      <b>${icon("closing")}<span>Closing</span></b><small>Make a video for the ending</small></button>`,
+          ],
+    )
     .join("");
   el("#stack").innerHTML =
     `<article class="${current.kind}"><div class="heading"><span class="symbol">${icon(current.kind)}</span>

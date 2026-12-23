@@ -552,6 +552,91 @@ describe("derive, for any episode and valid decisions", () => {
   });
 });
 
+describe("a picture that changes beside its cut", () => {
+  const episode = episodeOf([{ frames: 3000 }, { frames: 500 }]);
+  const made = (offset: number, start = 1000, end = 1100) => ({
+    ...cut("c", start, end),
+    cover: { ...cover("josh", "ian", 50), ...(offset === 0 ? {} : { offset }) },
+  });
+  const around = (offset: number) => {
+    const { shots } = derive(episode, [show(0, 3000), made(offset)]);
+    const join = 417 + 1000;
+    return shots
+      .filter(({ out }) => out.start < join + 90 && out.end > join - 90)
+      .map(({ out, source }) => {
+        const from = source.kind === "hosts" ? source.start : null;
+        const who =
+          source.kind === "hosts" && source.layout.kind === "single" ? source.layout.host : null;
+        return [out.start - join, out.end - join, who, from];
+      })
+      .filter(([, , who]) => who !== null);
+  };
+
+  it("goes on with the host before the cut, in what was cut out, and then changes", () => {
+    expect(around(0)).toEqual([
+      [-50, 0, "josh", 950],
+      [0, 50, "ian", 1100],
+    ]);
+    expect(around(12)).toEqual([
+      [-50, 0, "josh", 950],
+      // His own next frames: no jump.
+      [0, 12, "josh", 1000],
+      [12, 62, "ian", 1112],
+    ]);
+  });
+
+  it("brings the host after the cut in early, from just before it ends", () => {
+    expect(around(-12)).toEqual([
+      [-62, -12, "josh", 938],
+      [-12, 0, "ian", 1088],
+      [0, 50, "ian", 1100],
+    ]);
+  });
+
+  it("goes no further than the cut is long, and not at a bumper or into another part", () => {
+    expect(around(500)[1]).toEqual([0, 100, "josh", 1000]);
+    const changesAt = (decisions: Decision[]) =>
+      derive(episode, decisions).shots.filter(
+        ({ source }) => source.kind === "hosts" && source.plays !== undefined,
+      );
+    expect(changesAt([show(0, 3500), made(12, 2900, 3100)])).toEqual([]);
+    for (const offset of [12, -12]) {
+      const bumper = segment("s", 1100, { video: media("/v.mp4", 48) });
+      expect(changesAt([show(0, 3000), made(offset), bumper])).toEqual([]);
+    }
+  });
+
+  test.prop([
+    aScenario,
+    fc.array(fc.integer({ min: -40, max: 40 }), { minLength: 20, maxLength: 20 }),
+  ])("changes no sound, no length and no place of anything in the show", (given, offsets) => {
+    const moved = given.decisions.map((decision, index) => {
+      const offset = offsets[index % offsets.length]!;
+      return decision.kind === "cut" && decision.cover !== null && offset !== 0
+        ? { ...decision, cover: { ...decision.cover, offset } }
+        : decision;
+    });
+    const plain = derive(given.episode, given.decisions);
+    const timeline = derive(given.episode, moved);
+    expect(timeline.frames).toBe(plain.frames);
+    expect(timeline.sounds).toEqual(plain.sounds);
+    expect(timeline.markers).toEqual(plain.markers);
+    for (const shot of timeline.shots) {
+      for (const out of [shot.out.start, shot.out.end - 1]) {
+        expect(outToSource(given.episode, timeline, out)).toBe(
+          outToSource(given.episode, plain, out),
+        );
+      }
+      if (shot.source.kind !== "hosts") continue;
+      const part = given.episode.parts.find(
+        ({ id }) => id === (shot.source as { part: string }).part,
+      )!;
+      expect(shot.source.start).toBeGreaterThanOrEqual(0);
+      expect(shot.source.start + lengthOf(shot.out)).toBeLessThanOrEqual(part.frames);
+    }
+  });
+});
+
 describe("derive, for decisions that may be wrong", () => {
   test.prop([aMutatedScenario])("refuses exactly what parseDecisions refuses", (given) => {
     const { episode, mutated } = given;

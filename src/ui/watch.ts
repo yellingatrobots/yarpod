@@ -17,7 +17,16 @@ export function watch(state: State, current: Decision) {
       <span><b>${esc(nameOf(d))}</b><small>${out === undefined ? "Not in show" : clock(out)} · ${description(d)}</small></span>
       ${icon(active ? "down" : "right")}</button>${active ? inspector(state, d) : ""}</article>`;
     })
+    .concat(closingRow(state))
     .join("");
+}
+/** Every show has an ending: it is in the list before it has a slot of its own, which a click makes. */
+function closingRow(state: State) {
+  if (state.decisions.some((d) => d.kind === "closing")) return [];
+  return [
+    `<article class="closing"><button class="item" data-act="closing"><span class="symbol">${icon("closing")}</span>
+      <span><b>Closing</b><small>Stock credits · make a video for the ending</small></span>${icon("plus")}</button></article>`,
+  ];
 }
 
 function scale(state: State, view: Viewport) {

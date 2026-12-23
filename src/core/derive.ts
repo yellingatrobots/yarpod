@@ -78,6 +78,8 @@ interface Span {
   readonly range: Range;
   readonly layout: Layout;
   readonly decision: string | null;
+  /** How far from the range its picture is taken, for one that runs on into a cut. */
+  readonly shift?: number;
 }
 
 /** What `play` collects while it walks the show in output order. */
@@ -536,10 +538,26 @@ function hostSounds(episode: Episode, stretch: Stretch, edges: JoinEdges, videos
 }
 
 /**
+ * How far the picture at a join runs on into its cut, after the join or before
+ * it, in frames; at most as far as the cut goes. None where two cuts meet, or
+ * where the cut goes from one part to the next: the picture would be of another
+ * recording than the sound.
+ */
+function pictureOffset(join: Join | null, part: Part): number {
+  if (join === null || join.first !== join.last) return 0;
+  const { cover, range } = join.first;
+  if (!isInside(range, { start: part.offset, end: part.offset + part.frames })) return 0;
+  const frames = lengthOf(range);
+  return Math.max(-frames, Math.min(cover?.offset ?? 0, frames));
+}
+
+/**
  * The ranges in which the covers show one host alone, in source order, sharing no frame. A
  * leg stays inside the stretch next to its join; the legs at the two ends of one stretch
  * divide it. The leg after a join shows the other host when its own is the one alone
- * before the join: the same person on both sides would hide nothing.
+ * before the join: the same person on both sides would hide nothing. Where the picture
+ * changes after the join, the host before it goes on in what the cut removed, and the leg
+ * after it starts from there; where it changes before, the host after it comes in early.
  */
 function coverSpans(edges: JoinEdges, stretches: readonly Stretch[], videos: Videos): Span[] {
   const placed = stretches.map((stretch) => {
@@ -550,11 +568,14 @@ function coverSpans(edges: JoinEdges, stretches: readonly Stretch[], videos: Vid
     const later = beside.later;
     const after = earlier?.last.cover?.after ?? null;
     const before = later?.first.cover?.before ?? null;
+    const runsOn = Math.max(0, pictureOffset(earlier, stretch.part));
+    const videoLater = later !== null && videoPlaysAt(videos, stretch, later.last.range.end);
+    const comesIn = videoLater ? 0 : Math.max(0, -pictureOffset(later, stretch.part));
     const legs = shareGap(lengthOf(source), {
-      after: after?.frames ?? 0,
-      before: before?.frames ?? 0,
+      after: runsOn + (after?.frames ?? 0),
+      before: comesIn + (before?.frames ?? 0),
     });
-    return { source, earlier, later, after, before, legs };
+    return { source, earlier, later, after, before, legs, runsOn, comesIn };
   });
 
   const aloneBefore = new Map<Join, HostId>();
@@ -563,21 +584,27 @@ function coverSpans(edges: JoinEdges, stretches: readonly Stretch[], videos: Vid
   }
 
   const spans: Span[] = [];
-  for (const { source, earlier, later, after, before, legs } of placed) {
-    if (earlier !== null && after !== null && legs.after > 0) {
-      const host = aloneBefore.get(earlier) === after.host ? otherHost(after.host) : after.host;
-      spans.push({
-        range: { start: source.start, end: source.start + legs.after },
-        layout: { kind: "single", host },
-        decision: earlier.last.id,
-      });
+  const add = (start: Frame, end: Frame, host: HostId, decision: string, shift = 0): void => {
+    if (start >= end) return;
+    const layout: Layout = { kind: "single", host };
+    spans.push({ range: { start, end }, layout, decision, ...(shift === 0 ? {} : { shift }) });
+  };
+  for (const { source, earlier, later, after, before, legs, ...offset } of placed) {
+    if (earlier !== null && after !== null) {
+      const change = source.start + Math.min(offset.runsOn, legs.after);
+      const { cover, id, range } = earlier.last;
+      const alone = aloneBefore.get(earlier) ?? null;
+      const host = alone === after.host ? otherHost(after.host) : after.host;
+      add(source.start, change, cover!.before.host, id, -lengthOf(range));
+      add(change, source.start + legs.after, host, id);
     }
-    if (later !== null && before !== null && legs.before > 0) {
-      spans.push({
-        range: { start: source.end - legs.before, end: source.end },
-        layout: { kind: "single", host: before.host },
-        decision: later.first.id,
-      });
+    if (later !== null && before !== null) {
+      const change = source.end - Math.min(offset.comesIn, legs.before);
+      const { cover, id, range } = later.first;
+      const { host } = cover!.after;
+      const other = host === before.host ? otherHost(host) : host;
+      add(source.end - legs.before, change, before.host, id);
+      add(change, source.end, other, id, lengthOf(range));
     }
   }
   return spans.toSorted((a, b) => a.range.start - b.range.start);
@@ -652,19 +679,19 @@ function shotsOf(stretch: Stretch, spans: readonly Span[], ranges: readonly Rang
       last !== undefined &&
       last.source.kind === "hosts" &&
       last.decision === span.decision &&
+      last.source.plays === undefined &&
+      span.shift === undefined &&
       layoutsEqual(last.source.layout, span.layout)
     ) {
       shots[shots.length - 1] = { ...last, out: { start: last.out.start, end: out.end } };
       continue;
     }
+    const start = source.start - stretch.part.offset;
+    const { layout, shift } = span;
+    const taken = shift === undefined ? { start } : { start: start + shift, plays: start };
     shots.push({
       out,
-      source: {
-        kind: "hosts",
-        part: stretch.part.id,
-        start: source.start - stretch.part.offset,
-        layout: span.layout,
-      },
+      source: { kind: "hosts", part: stretch.part.id, layout, ...taken },
       decision: span.decision,
     });
   }

@@ -4,8 +4,8 @@ import {
   MUSIC_HEAD_FRAMES_MIN,
   STILLS_COUNT_DEFAULT,
 } from "../core/rules.ts";
-import { FRAME_RATE } from "../core/time.ts";
-import { HOSTS, type Decision, type Layout, type Slot } from "../core/types.ts";
+import { FRAME_RATE, lengthOf } from "../core/time.ts";
+import { HOSTS, type CutDecision, type Decision, type Layout, type Slot } from "../core/types.ts";
 import { heardTiming } from "./cut-audio.ts";
 import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
@@ -70,6 +70,10 @@ function cutTimings(cut: ReturnType<typeof heardTiming>) {
 function numberField(name: string, label: string, value: number, min = 0) {
   return `<label>${label}<input type="number" name="${name}" value="${value}" min="${min}" step="1" required></label>`;
 }
+function pictureChange(offset: number, most: number) {
+  return `<label class="row" title="The picture changes this many frames after the sound of the cut. A minus changes it before."><b>Picture change</b>
+    <span class="offset"><input type="number" name="coverOffset" value="${offset}" min="${-most}" max="${most}" step="1" required> frames ${offset < 0 ? "before" : "after"} the cut</span></label>`;
+}
 function choice(name: string, label: string, options: readonly string[], selected: string) {
   return `<label class="row"><b>${label}</b><select name="${name}">${options.map((value) => `<option ${selected === value ? "selected" : ""}>${esc(value)}</option>`).join("")}</select></label>`;
 }
@@ -124,7 +128,7 @@ function controls(state: State, d: Decision) {
         choice("certainty", "Review", ["certain", "judgment"], d.certainty) +
         choice("cover", "Cover", ["Off", "Josh → Ian", "Ian → Josh"], order) +
         (d.cover
-          ? `<div class="legs">${numberField("before", "Before · frames", d.cover.before.frames)}${numberField("after", "After · frames", d.cover.after.frames)}</div>`
+          ? `<div class="legs">${numberField("before", "Before · frames", d.cover.before.frames)}${numberField("after", "After · frames", d.cover.after.frames)}</div>${pictureChange(d.cover.offset ?? 0, lengthOf(d.range))}`
           : "")
       );
     }
@@ -180,6 +184,35 @@ export function inspector(state: State, d: Decision, extras = "") {
     ${d.kind === "show" ? "" : `<button data-act="remove" title="Remove decision">${icon("trash")}${d.kind === "cut" ? "Restore" : "Remove"}</button>`}</div></div>`;
 }
 
+/** A cut with one of its own fields as typed; undefined for a field it does not have. */
+function changeCut(d: CutDecision, name: string, value: string): CutDecision | undefined {
+  const { cover } = d;
+  if (name === "certainty")
+    return { ...d, certainty: value === "certain" ? "certain" : "judgment" };
+  if (name === "cover") {
+    if (value === "Off") return { ...d, cover: null };
+    const [before, after] = value === "Josh → Ian" ? HOSTS : HOSTS.toReversed();
+    const frames = COVER_LEG_FRAMES_DEFAULT;
+    return {
+      ...d,
+      cover: {
+        ...cover,
+        before: { frames, ...cover?.before, host: before! },
+        after: { frames, ...cover?.after, host: after! },
+      },
+    };
+  }
+  if (!cover) return undefined;
+  if (name === "coverOffset") {
+    const { before, after } = cover;
+    const offset = Number(value);
+    return { ...d, cover: offset === 0 ? { before, after } : { before, after, offset } };
+  }
+  if (name === "before" || name === "after")
+    return { ...d, cover: { ...cover, [name]: { ...cover[name], frames: Number(value) } } };
+  return undefined;
+}
+
 function change(
   state: State,
   d: Decision,
@@ -188,30 +221,8 @@ function change(
   const { name, value } = input;
   if (d.kind === "segment" && name === "title") return { ...d, title: value };
   if (d.kind === "cut") {
-    const cover = d.cover;
-    if (name === "certainty")
-      return { ...d, certainty: value === "certain" ? "certain" : "judgment" };
-    if (name === "cover") {
-      const josh = input instanceof HTMLSelectElement && input.selectedIndex === 1;
-      return {
-        ...d,
-        cover:
-          value === "Off"
-            ? null
-            : {
-                before: {
-                  host: josh ? "josh" : "ian",
-                  frames: cover?.before.frames ?? COVER_LEG_FRAMES_DEFAULT,
-                },
-                after: {
-                  host: josh ? "ian" : "josh",
-                  frames: cover?.after.frames ?? COVER_LEG_FRAMES_DEFAULT,
-                },
-              },
-      };
-    }
-    if (cover && (name === "before" || name === "after"))
-      return { ...d, cover: { ...cover, [name]: { ...cover[name], frames: Number(value) } } };
+    const changed = changeCut(d, name, value);
+    if (changed) return changed;
   }
   if ("slot" in d) {
     if (name === "musicHeadFrames")

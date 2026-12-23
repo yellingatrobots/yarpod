@@ -115,6 +115,12 @@ export interface CoverLeg {
 export interface Cover {
   readonly before: CoverLeg;
   readonly after: CoverLeg;
+  /**
+   * How many frames after the join the picture changes from the one host to
+   * the other, or before it when negative; left out when it changes at the
+   * join. The picture runs on into what the cut removed, and the sound does not.
+   */
+  readonly offset?: number;
 }
 
 /**
@@ -228,12 +234,17 @@ export type Decision =
 // Timeline
 
 export type ShotSource =
-  /** The hosts, from `start` frames into `part`, laid out as stated. */
+  /**
+   * The hosts, from `start` frames into `part`, laid out as stated. `plays` is
+   * the frame of the part that the show is at there, when the picture is from
+   * another: beside a cut whose picture changes before or after its sound.
+   */
   | {
       readonly kind: "hosts";
       readonly part: string;
       readonly start: Frame;
       readonly layout: Layout;
+      readonly plays?: Frame;
     }
   /** A clip, from `start` frames into it, filling the frame. */
   | { readonly kind: "clip"; readonly media: Media; readonly start: Frame }

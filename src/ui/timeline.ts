@@ -1,4 +1,5 @@
 import type { Undo } from "../core/editor.ts";
+import { playedStart } from "../core/clock.ts";
 import { CHUNK_FRAMES, COVER_LEG_FRAMES_DEFAULT } from "../core/rules.ts";
 import { contains, intersect, lengthOf, type Frame, type Range } from "../core/time.ts";
 import type {
@@ -43,7 +44,7 @@ export function shotStart(state: State, shot: Shot): Frame | null {
   if (source.kind !== "hosts") return null;
   const part = state.episode.parts.find((p) => p.id === source.part);
   if (!part) throw Error(`Unknown part: ${source.part}`);
-  return part.offset + source.start;
+  return part.offset + playedStart(source);
 }
 
 export function sourceAt(state: State, out: Frame): Frame | null {

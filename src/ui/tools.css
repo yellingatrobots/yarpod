@@ -988,3 +988,14 @@ meter::-moz-meter-bar {
     max-height: calc(100dvh - 115px);
   }
 }
+.offset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.offset input {
+  width: 68px;
+  color: var(--ink);
+}

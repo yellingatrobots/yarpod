@@ -93,7 +93,9 @@ owner then watches the show down and changes what he disagrees with.
     2026-12-23): one that a cut covers, or that is within half a second of
     its Stop or Start, goes to the cut's Start, with no frame between them,
     and stays there when the cut is trimmed.
-    Cuts that overlap become one cut (the owner, 2026-12-24).
+    Cuts that overlap become one cut (the owner, 2026-12-24). Under a cover
+    the picture can change some frames after the sound, or before it: the
+    host's picture runs on into what the cut removed.
     The timeline zooms. Keys follow
     Premiere where it has one.
 15. **The event log is the episode** (2026-12-23, ADR 0006). The episode is
