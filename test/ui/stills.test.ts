@@ -92,10 +92,11 @@ it("has one tile for each alternate of a slot's set: a picture to pick, the reas
   );
   expect(tiles).toHaveLength(4);
   expect(tiles[0]).toMatch(
-    /^<button data-candidate="0" data-job="stills-1" aria-pressed="false" title="A &quot;hand&quot;\.">/,
+    /<button data-candidate="0" data-job="stills-1" aria-pressed="false" title="A &quot;hand&quot;\."><b>Pick 1<\/b>/,
   );
+  // The picture is a button of its own: it shows the still large, and picks nothing.
+  expect(tiles[0]).toMatch(/<button data-large [^>]*>\s*<img [^>]*><\/button>/);
   expect(tiles[0]).toContain(encodeURIComponent("/state/generated/stills-a/hand_1.png"));
-  expect(tiles[0]).toContain("<b>Pick 1</b>");
   expect(tiles[1]).toBe('<span class="agent running"><b>Agent 2</b>working…</span>');
   expect(tiles[2]).toBe("<span>Refused: &lt;No&gt;</span>");
   expect(tiles[3]).toBe("<span>Failed: broke</span>");

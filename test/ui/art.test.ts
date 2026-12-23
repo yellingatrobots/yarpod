@@ -68,7 +68,7 @@ it("shows a refusal and a failure in the place of their pictures", () => {
     encodeURIComponent(candidates[0] && "file" in candidates[0] ? candidates[0].file : ""),
   );
   expect(html).toContain("Two &quot;plush&quot; hosts.");
-  expect(html.match(/<button/g)).toHaveLength(2);
+  expect(html.match(/<button data-candidate/g)).toHaveLength(2);
   expect(html).not.toContain("disabled");
 });
 
@@ -76,7 +76,7 @@ it("marks a filed candidate and takes no second click on it, nor any while one i
   const first = "/state/generated/stills-a/podcast_cover_1.png";
   const filed = artCandidates(candidates, new Map([[first, "/library/podcast_cover.png"]]), false);
   expect(filed).toMatch(/data-candidate="0" data-job="stills-1" aria-pressed="true" disabled/);
-  expect(filed).toMatch(/data-candidate="3" data-job="stills-1" aria-pressed="false" {2}title/);
+  expect(filed).toMatch(/data-candidate="3" data-job="stills-1" aria-pressed="false" title/);
   expect(filed).toContain("<b>Filed</b>");
   expect(filed).toContain("<b>File 4</b>");
   expect(artCandidates(candidates, new Map(), true).match(/disabled/g)).toHaveLength(2);
@@ -209,4 +209,11 @@ it("takes the mark off when the prompt was not saved or the job did not start, s
   });
   await expect(failing).rejects.toThrow("the server is gone");
   expect(part.pending.has("stills")).toBe(false);
+});
+
+it("shows a filed picture large too, though it cannot be filed again", () => {
+  const file = "/state/generated/stills-a/podcast_cover_1.png";
+  const [tile] = artTiles(setOf([{ file, reply: "", filed: "/lib/cover.png" }]), true);
+  expect(tile).toMatch(/<button data-large (?![^>]*disabled)/);
+  expect(tile).toMatch(/<button data-candidate="0" [^>]*disabled/);
 });

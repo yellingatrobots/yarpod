@@ -9,6 +9,7 @@ import {
   countField,
   generateLabel,
   pickedFile,
+  pictureTile,
   galleryDrawer,
   type StillSets,
 } from "./stills.ts";
@@ -69,8 +70,11 @@ export function artTiles(set: StillsSet, busy: boolean) {
     if (result === null) return agentTile(set, index);
     if (!("file" in result)) return `<span>${failure(result)}</span>`;
     const filed = result.filed !== undefined;
-    return `<button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="${filed}" ${filed || busy ? "disabled" : ""} title="${esc(result.reply)}">
-      <img src="${fileUrl(result.file)}" alt="Candidate ${index + 1}"><b>${filed ? "Filed" : `File ${index + 1}`}</b></button>`;
+    return pictureTile(set, index, result, {
+      label: filed ? "Filed" : `File ${index + 1}`,
+      pressed: filed,
+      disabled: filed || busy,
+    });
   });
 }
 

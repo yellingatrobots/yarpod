@@ -19,7 +19,7 @@ import { review } from "./review.ts";
 import { script } from "./script.ts";
 import { moveSting } from "./sting.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
-import { stillSets } from "./stills.ts";
+import { largeStill, stillSets } from "./stills.ts";
 import { trimming } from "./trim.ts";
 import { videoLists } from "./videos.ts";
 import {
@@ -52,6 +52,7 @@ function shortcuts(act: Dispatch) {
       event.target instanceof Element ? event.target.closest<HTMLElement>("[data-act]") : null;
     if (target?.dataset.act) act(target.dataset.act, target.dataset.id);
   });
+  largeStill();
   const held = holding();
   document.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();

@@ -5,7 +5,6 @@ import { dollars, type Jobs } from "./jobs.ts";
 import {
   compareVideos,
   failure,
-  fileUrl,
   lengths,
   modelLabel,
   picker,
@@ -19,6 +18,7 @@ import {
   galleryDrawer,
   generateLabel,
   pickedFile,
+  pictureTile,
   validCount,
   when,
   type StillSets,
@@ -53,8 +53,7 @@ export function stillTiles(set: StillsSet) {
   return set.candidates.map((result, index) => {
     if (result === null) return agentTile(set, index);
     if (!("file" in result)) return `<span>${failure(result)}</span>`;
-    return `<button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="false" title="${esc(result.reply)}">
-      <img src="${fileUrl(result.file)}" alt="Still ${index + 1}"><b>Pick ${index + 1}</b></button>`;
+    return pictureTile(set, index, result, { label: `Pick ${index + 1}` });
   });
 }
 

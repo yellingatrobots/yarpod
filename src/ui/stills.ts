@@ -4,7 +4,8 @@
 import { STILLS_COUNT_MAX } from "../core/rules.ts";
 import type { StillsSet, StillsTarget } from "./api.ts";
 import { elapsed, reader } from "./reader.ts";
-import { esc } from "./view.ts";
+import { fileUrl } from "./models.ts";
+import { el, esc } from "./view.ts";
 
 export type StillSets = ReturnType<typeof stillSets>;
 
@@ -63,6 +64,38 @@ export function stillsStatus(set: StillsSet, now: number) {
   const made = `${when(set.time)} · ${pictures} of ${total} made`;
   if (set.state === "failed") return `${made} · Failed: ${esc(set.error ?? "no reason given")}`;
   return set.state === "interrupted" ? `${made} · Interrupted` : made;
+}
+
+/** A picture of a set: a click on it shows it large, and the button under it takes it. */
+export function pictureTile(
+  set: StillsSet,
+  index: number,
+  picture: { file: string; reply: string },
+  take: { label: string; pressed?: boolean; disabled?: boolean },
+) {
+  const { label, pressed = false, disabled = false } = take;
+  return `<div class="still"><button data-large aria-label="Show still ${index + 1} large" title="Show large">
+      <img src="${fileUrl(picture.file)}" alt="Still ${index + 1}"></button>
+      <button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="${pressed}" ${disabled ? "disabled " : ""}title="${esc(picture.reply)}"><b>${label}</b></button></div>`;
+}
+
+/** Show a picture over the whole page when it is clicked, until the next click or Escape. */
+export function largeStill() {
+  const dialog = el<HTMLDialogElement>("#large");
+  const large = el<HTMLImageElement>("#large img");
+  const open = (event: Event) => {
+    const button =
+      event.target instanceof Element ? event.target.closest<HTMLElement>("[data-large]") : null;
+    const picture = button?.querySelector("img");
+    if (!picture) return;
+    // It is no action of the panel the picture is in.
+    event.stopPropagation();
+    large.src = picture.src;
+    large.alt = picture.alt;
+    dialog.showModal();
+  };
+  document.addEventListener("click", open, { capture: true });
+  dialog.onclick = () => dialog.close();
 }
 
 /** The place of an alternate whose agent has not ended, or never will. */
