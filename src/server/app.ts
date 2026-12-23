@@ -29,6 +29,7 @@ import {
 } from "../core/generation.ts";
 import {
   STILL_REFERENCES_MAX,
+  STILLS_VARIETY_DEFAULT,
   CHUNK_FRAMES,
   OUTPUT_WIDTH,
   STILLS_COUNT_DEFAULT,
@@ -112,6 +113,7 @@ import {
   parseRender,
   parseStartingPoint,
   parseStills,
+  type StillsAsked,
   parseVideo,
   parseVoiceStart,
   revisionOf,
@@ -1060,8 +1062,8 @@ export function createApp(deps: AppDeps): App {
     return { plushies: plushies!, normal: normal! };
   }
 
-  /** How many directions the sets for a target have had: the next set goes on after them. */
-  function directionsUsed(target: StillsTarget): number {
+  /** What the stills of a target were told in its earlier sets: the next set is told something else. */
+  function directionsBefore(target: StillsTarget): string[] {
     const now = slotNow(store.events());
     const isSame = (set: StillsSet) =>
       "art" in target
@@ -1069,7 +1071,7 @@ export function createApp(deps: AppDeps): App {
         : "slot" in set.for && now(set.for.slot, set.line) === target.slot;
     return projectStills(store.events())
       .filter(isSame)
-      .flatMap(({ directions }) => directions.filter((direction) => direction !== "")).length;
+      .flatMap(({ directions }) => directions);
   }
 
   /**
@@ -1080,10 +1082,10 @@ export function createApp(deps: AppDeps): App {
    */
   async function askStills(
     name: string,
-    request: { prompt: string; count?: number },
+    request: StillsAsked,
     target: StillsTarget,
   ): Promise<{ job: string }> {
-    const { prompt, count = STILLS_COUNT_DEFAULT } = request;
+    const { prompt, count = STILLS_COUNT_DEFAULT, variety = STILLS_VARIETY_DEFAULT } = request;
     const kind = stillKindOf(target, Infinity);
     const job = jobs.name("stills");
     async function asked() {
@@ -1097,7 +1099,8 @@ export function createApp(deps: AppDeps): App {
       }
       // The owner's prompt goes out inside a scaffold; the log keeps both, and what makes each differ.
       const sent = deps.generate.sent({ kind, prompt, references });
-      const directions = stillDirections(kind, count, directionsUsed(target));
+      const earlier = directionsBefore(target);
+      const directions = stillDirections({ kind, count, variety, earlier });
       const dir = inLog(await scratch("stills"));
       const what = { job, prompt, sent, directions, references, count, dir, name };
       return { type: "stills-requested" as const, ...what };

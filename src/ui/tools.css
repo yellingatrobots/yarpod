@@ -648,6 +648,7 @@ meter::-moz-meter-bar {
 }
 .stills-ask {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1009,4 +1010,10 @@ meter::-moz-meter-bar {
 }
 #artwork .cast {
   margin-bottom: 8px;
+}
+.still-count select {
+  max-width: none;
+  padding: 4px;
+  font-size: 13px;
+  color: var(--ink);
 }

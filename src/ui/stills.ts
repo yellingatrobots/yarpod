@@ -1,7 +1,7 @@
 // The stills of the episode: every set that was ever asked for, as the server
 // projects them from the event log. Nothing of a set is kept only in this
 // page, so a page loaded again, or one that missed an event, still shows it.
-import { STILLS_COUNT_MAX } from "../core/rules.ts";
+import { STILLS_COUNT_MAX, STILLS_VARIETIES, type StillsVariety } from "../core/rules.ts";
 import type { StillsSet, StillsTarget } from "./api.ts";
 import { elapsed, reader } from "./reader.ts";
 import { fileUrl } from "./models.ts";
@@ -34,6 +34,21 @@ export function stillsBusy(set: StillsSet) {
 
 export function countField(count: number) {
   return `<label class="still-count">How many <input type="number" name="stillCount" min="1" max="${STILLS_COUNT_MAX}" step="1" value="${count}" required title="1 to ${STILLS_COUNT_MAX} stills, each made by its own agent"></label>`;
+}
+
+const VARIETIES: Readonly<Record<StillsVariety, readonly [label: string, help: string]>> = {
+  high: ["High", "Each still is a scene from another film: other place, moment, light and camera"],
+  medium: ["Medium", "The first is your prompt as written; the others see it from elsewhere"],
+  low: ["Low", "All of them are your prompt as written"],
+};
+
+/** How much the stills are to differ: what other tools call temperature. */
+export function varietyField(chosen: StillsVariety) {
+  const options = Object.entries(VARIETIES).map(
+    ([value, [label, help]]) =>
+      `<option value="${value}" title="${help}"${value === chosen ? " selected" : ""}>${label}</option>`,
+  );
+  return `<label class="still-count" title="High: each still is a scene from another film. Medium: another camera and light. Low: your prompt as written, every time.">Variety <select name="stillVariety">${options.join("")}</select></label>`;
 }
 
 export function generateLabel(count: number, asking: boolean) {
@@ -216,10 +231,12 @@ export function galleryDrawer() {
   };
 }
 
-/** The number of stills he asks for: the page's box shows it, and the log keeps it. */
+/** How many stills he asks for, and how different: the page shows both, and the log keeps them. */
 export interface CountPreference {
   readonly count: number;
   prefer: (count: number) => void;
+  readonly variety: StillsVariety;
+  preferVariety: (variety: StillsVariety) => void;
 }
 
 export function stillSets(notify: (message: string) => void, preference: CountPreference) {
@@ -246,6 +263,15 @@ export function stillSets(notify: (message: string) => void, preference: CountPr
     /** The number of stills the owner last chose: what a box shows before it is changed. */
     get count() {
       return preference.count;
+    },
+    get variety() {
+      return preference.variety;
+    },
+    takeVariety(value: string) {
+      const variety = STILLS_VARIETIES.find((one) => one === value);
+      if (!variety) throw Error(`Unknown variety: ${value}`);
+      preference.preferVariety(variety);
+      sets.tell();
     },
     /** Take the number from its box. False, with the browser's own message, when it is none. */
     take(input: HTMLInputElement) {

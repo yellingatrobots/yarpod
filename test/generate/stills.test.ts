@@ -13,7 +13,6 @@ import {
   isRefusal,
   SATIRE_FRAMING,
   scaffold,
-  stillDirections,
   STILL_KINDS,
 } from "../../src/generate/stills.ts";
 
@@ -57,21 +56,7 @@ describe("scaffold", () => {
     expect(scaffold({ kind: "bumper", prompt: OWNER_PROMPT, direction: "" })).toBe(plain);
     const directed = scaffold({ kind: "bumper", prompt: OWNER_PROMPT, direction: "From above." });
     const added = directed.split("\n").filter((line) => !plain.split("\n").includes(line));
-    expect(added).toEqual([
-      expect.stringMatching(/^Direction for this version: .* From above\. The characters keep/),
-    ]);
-  });
-
-  it.each(STILL_KINDS)("makes the first %s the prompt as written, and no two alike", (kind) => {
-    const first = stillDirections(kind, 6, 0);
-    expect(first[0]).toBe("");
-    expect(new Set(first).size).toBe(6);
-    // The next set does not begin with those the last one had.
-    const used = 2;
-    const [, ...earlier] = stillDirections(kind, 1 + used, 0);
-    const [asWritten, ...later] = stillDirections(kind, 1 + used, used);
-    expect(asWritten).toBe("");
-    expect(later.some((direction) => earlier.includes(direction))).toBe(false);
+    expect(added).toEqual([expect.stringMatching(/^Direction for this version, .* From above\.$/)]);
   });
 
   it("lists each reference by file name", () => {

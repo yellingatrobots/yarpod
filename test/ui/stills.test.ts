@@ -199,6 +199,8 @@ function page() {
   const drawn = { times: 0 };
   const preference = {
     count: 3,
+    variety: "high" as const,
+    preferVariety() {},
     prefer(count: number) {
       preference.count = count;
     },

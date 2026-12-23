@@ -396,17 +396,19 @@ describe("a server that was stopped", () => {
 it("gives each alternate another direction, the next set too, and a restart the same ones", async () => {
   const { sets, handed, generate } = byHand();
   const harness = await withSlots(generate);
+  const vary = (variety: string) =>
+    postJson(`${harness.url}/api/slots/seg-1/stills`, { prompt: "A hand.", count: 3, variety });
   await ask(harness, "A hand.", 3);
   await handed(1);
-  await ask(harness, "A hand.", 3);
+  await vary("high");
   await handed(2);
-  await ask(harness, "A hand.", 3, "slots/closing");
+  await vary("low");
   await handed(3);
+  expect((await vary("wild")).status).toBe(400);
   const [first, second, other] = sets.map(({ request }) => request.directions!);
-  // The first of each set is the prompt as he wrote it.
-  expect([first![0], second![0], other![0]]).toEqual(["", "", ""]);
-  expect(new Set([...first!.slice(1), ...second!.slice(1)]).size).toBe(4);
-  expect(other).toEqual(first);
+  // Very different unless he says otherwise.
+  expect(new Set([...first!, ...second!]).size).toBe(6);
+  expect(other).toEqual(["", "", ""]);
 
   await close(harness);
   const again = byHand();

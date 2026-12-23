@@ -8,7 +8,13 @@
  */
 import { CHANGE, EPISODE_STARTED, replayEvents, type StoredEvent } from "./events.ts";
 import { ART_ID } from "./defaults.ts";
-import { STILLS_COUNT_DEFAULT, STILLS_COUNT_MAX } from "./rules.ts";
+import {
+  STILLS_COUNT_DEFAULT,
+  STILLS_COUNT_MAX,
+  STILLS_VARIETIES,
+  STILLS_VARIETY_DEFAULT,
+  type StillsVariety,
+} from "./rules.ts";
 import type { Frame } from "./time.ts";
 
 export type View = "watch" | "review";
@@ -42,6 +48,7 @@ export interface Roll {
 
 export interface Preferences {
   readonly stillsCount: number;
+  readonly stillsVariety: StillsVariety;
   readonly cutRoll: Roll;
   readonly transitionRoll: Roll;
   readonly hiddenTracks: readonly TrackName[];
@@ -54,6 +61,7 @@ const ROLL_DEFAULT: Roll = { before: ROLL_SECONDS_DEFAULT, after: ROLL_SECONDS_D
 
 export const PREFERENCES_DEFAULT: Preferences = {
   stillsCount: STILLS_COUNT_DEFAULT,
+  stillsVariety: STILLS_VARIETY_DEFAULT,
   cutRoll: ROLL_DEFAULT,
   transitionRoll: ROLL_DEFAULT,
   hiddenTracks: [],
@@ -107,6 +115,10 @@ export function preferenceOf(name: unknown, value: unknown): Partial<Preferences
         value <= STILLS_COUNT_MAX
         ? { stillsCount: value }
         : undefined;
+    case "stillsVariety": {
+      const variety = STILLS_VARIETIES.find((one) => one === value);
+      return variety === undefined ? undefined : { stillsVariety: variety };
+    }
     case "cutRoll":
     case "transitionRoll": {
       const roll = rollOf(value);

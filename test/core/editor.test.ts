@@ -73,6 +73,7 @@ describe("the owner's place", () => {
     [viewOf({ view: "watch", script: "yes", panel: null })],
     [viewOf({ view: "watch", script: true, panel: "picker" })],
     [preferenceOf("stillsCount", 7)],
+    [preferenceOf("stillsVariety", "wild")],
     [preferenceOf("stillsCount", 2.5)],
     [preferenceOf("cutRoll", { before: 0.1, after: 2 })],
     [preferenceOf("cutRoll", { before: 2 })],

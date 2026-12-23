@@ -3,6 +3,7 @@ import {
   COVER_LEG_FRAMES_DEFAULT,
   MUSIC_HEAD_FRAMES_MIN,
   STILLS_COUNT_DEFAULT,
+  STILLS_VARIETY_DEFAULT,
 } from "../core/rules.ts";
 import { FRAME_RATE, lengthOf } from "../core/time.ts";
 import { HOSTS, type CutDecision, type Decision, type Layout, type Slot } from "../core/types.ts";
@@ -10,7 +11,7 @@ import { CAST_LINE, castMark } from "./cast.ts";
 import { heardTiming } from "./cut-audio.ts";
 import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
-import { countField } from "./stills.ts";
+import { countField, varietyField } from "./stills.ts";
 import type { State } from "./timeline.ts";
 import { positionBox, takeTyped } from "./typed.ts";
 import { enhanceLabel, esc, hostName, icon } from "./view.ts";
@@ -88,7 +89,7 @@ function slotEditor(slot: Slot) {
   return `<section id="voice" aria-label="Voice-over"></section>
     ${slot.voiceOver ? `<section class="listen">${rollControls("Replay")}</section>` : ""}
     <section class="slot"><div id="setup"></div>${prompt("stillPrompt", "Still prompt")}
-    <div class="stills-ask"><button class="soft" data-slot="stills"></button>${countField(STILLS_COUNT_DEFAULT)}</div>
+    <div class="stills-ask"><button class="soft" data-slot="stills"></button>${countField(STILLS_COUNT_DEFAULT)}${varietyField(STILLS_VARIETY_DEFAULT)}</div>
     <p id="stills-status" class="stills-status" role="status"></p>
     <div id="candidates"></div>
     ${prompt("motionPrompt", "Motion prompt")}

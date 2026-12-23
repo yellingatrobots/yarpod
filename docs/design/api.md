@@ -235,11 +235,15 @@ interface ModelView {
 
 - `GET /api/ledger`:
   `{ creditsPerUsd: number; ceilingCredits: number; reservedCredits: number }`.
-- `POST /api/slots/:decisionId/stills`, body `{ prompt: string; count?: number }`:
+- `POST /api/slots/:decisionId/stills`, body
+  `{ prompt: string; count?: number; variety?: "low" | "medium" | "high" }`:
   `{ job }`, answered when the request is in the event log. `count` is how
   many alternates to make, each by its own agent: a whole number from 1 to
   6, and 3 when it is left out; 400 for any other. Any number of sets can be
   asked for, also for one slot: two are made at once and the others wait.
+  `variety` is how much they are to differ, `high` when it is left out: each
+  from another film, `medium`: another camera and light but for the first,
+  `low`: the prompt as written for all.
   The job's `result` is
   `{ candidates: ({ file: string; reply: string } | { refused: string } | { failed: string })[] }`:
   `refused` carries the model's words, `failed` what went wrong with that

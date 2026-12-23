@@ -2,6 +2,7 @@ import { defaultCutAudio, emptySlot } from "../core/defaults.ts";
 import { PANELS } from "../core/editor.ts";
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
 import { joinedCut, outOfCuts, segmentsAround } from "../core/around.ts";
+import { STILLS_VARIETY_DEFAULT } from "../core/rules.ts";
 import type { CutDecision, Decision } from "../core/types.ts";
 import { getPeaks, getPlace, getState, getTurns, listen, save, stepHistory } from "./api.ts";
 import { art } from "./art.ts";
@@ -270,6 +271,10 @@ async function start() {
       return at.preferences.stillsCount;
     },
     prefer: (count) => at.prefer("stillsCount", count),
+    get variety() {
+      return at.preferences.stillsVariety ?? STILLS_VARIETY_DEFAULT;
+    },
+    preferVariety: (variety) => at.prefer("stillsVariety", variety),
   });
   const videos = videoLists(notify);
   const cast = castLines(notify);

@@ -1,5 +1,6 @@
 import { ART_ID, emptyArt } from "../core/defaults.ts";
 import type { Undo } from "../core/editor.ts";
+import type { StillsVariety } from "../core/rules.ts";
 import type { ArtDecision, Decision } from "../core/types.ts";
 import { get, post, type StillsSet } from "./api.ts";
 import { CAST_LINE, castMark } from "./cast.ts";
@@ -8,6 +9,7 @@ import { failure, fileUrl } from "./models.ts";
 import {
   agentTile,
   countField,
+  varietyField,
   generateLabel,
   pickedFile,
   pictureTile,
@@ -84,13 +86,13 @@ export function artFiled(kind: ArtKind, filed: string | null) {
   return `<img src="${fileUrl(filed)}" alt="Filed ${labels[kind].toLowerCase()}"><small>Filed at ${esc(filed)}</small>`;
 }
 
-function partMarkup(kind: ArtKind, count: number) {
+function partMarkup(kind: ArtKind, count: number, variety: StillsVariety) {
   const id = `art-${kind}-prompt`;
   return `<section data-art="${kind}"><h3>${labels[kind]}</h3><div class="filed"></div>
     <div class="row"><label for="${id}">Prompt</label><span class="grow"></span>
     <button data-art-act="enhance">${enhanceLabel(false)}</button><button data-art-act="undo">Undo</button></div>
     <textarea id="${id}" maxlength="20000" rows="2" ${castMark(kind === "cover" ? "plushies" : "normal")}></textarea>${CAST_LINE}
-    <div class="stills-ask"><button class="soft" data-art-act="stills"></button>${countField(count)}</div>
+    <div class="stills-ask"><button class="soft" data-art-act="stills"></button>${countField(count)}${varietyField(variety)}</div>
     <p class="stills-status stale-stills" role="status"></p>
     <div class="candidates"></div><p class="message" role="status"></p></section>`;
 }
@@ -132,7 +134,9 @@ export function art(jobs: Jobs, actions: ArtActions) {
   const { notify } = actions;
   const root = el("#artwork");
   const body = el("#art-parts");
-  body.innerHTML = ART_KINDS.map((kind) => partMarkup(kind, actions.stills.count)).join("");
+  body.innerHTML = ART_KINDS.map((kind) =>
+    partMarkup(kind, actions.stills.count, actions.stills.variety),
+  ).join("");
   const parts: Record<ArtKind, Part> = {
     cover: { filed: null, stored: "", pending: new Set(), message: "" },
     thumbnail: { filed: null, stored: "", pending: new Set(), message: "" },
@@ -155,6 +159,7 @@ export function art(jobs: Jobs, actions: ArtActions) {
     button("stills").textContent = generateLabel(actions.stills.count, asking);
     const count = within<HTMLInputElement>(kind, '[name="stillCount"]');
     if (document.activeElement !== count) count.value = String(actions.stills.count);
+    within<HTMLSelectElement>(kind, '[name="stillVariety"]').value = actions.stills.variety;
     // The pictures are replaced only when they change, so they do not load again on every draw.
     const filed = artFiled(kind, part.filed);
     if (shown.get(kind) !== filed) {
@@ -237,7 +242,7 @@ export function art(jobs: Jobs, actions: ArtActions) {
     if (!prompt.trim()) return notify("Write a prompt first.");
     if (!actions.stills.take(within(kind, '[name="stillCount"]'))) return;
     // The number asked for is the one in the box at the click, whatever it is changed to after.
-    const count = actions.stills.count;
+    const { count, variety } = actions.stills;
     try {
       await startStillsOnce(part.pending, {
         changed: () => draw(kind),
@@ -246,7 +251,7 @@ export function art(jobs: Jobs, actions: ArtActions) {
         start: async () => {
           part.message = "";
           draw(kind);
-          await jobs.start("stills", `/api/art/${kind}/stills`, { prompt, count });
+          await jobs.start("stills", `/api/art/${kind}/stills`, { prompt, count, variety });
           // The set is in the log from here: its line says how it goes and ends.
           void actions.stills.refresh();
         },
@@ -287,6 +292,8 @@ export function art(jobs: Jobs, actions: ArtActions) {
     const box = event.target;
     if (box instanceof HTMLInputElement && box.name === "stillCount")
       return void actions.stills.take(box);
+    if (box instanceof HTMLSelectElement && box.name === "stillVariety")
+      return actions.stills.takeVariety(box.value);
     if (!(box instanceof HTMLTextAreaElement)) return;
     const kind = ART_KINDS.find((name) => box.closest(`[data-art="${name}"]`));
     if (kind) void write(kind, box.value);

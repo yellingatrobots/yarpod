@@ -58,11 +58,12 @@ owner then watches the show down and changes what he disagrees with.
      library's `CHARACTER_REF` (the owner, 2026-12-24): the plush one for the
      cover, the real one for the thumbnail and every slot. The page says
      under the prompt whose pictures will be used.
-   - The alternates of a set are to differ (the owner, 2026-12-23: "way too
-     much alike"). The first is his prompt as written. Each other one gets a
-     direction of its own for camera, staging and light, which replaces what
-     the prompt and Enhance say of those and nothing else. A later set for
-     the same slot goes on with other directions.
+   - The alternates of a set are to differ, much (the owner, 2026-12-23 and
+     24). The image model has no seed and no temperature, so each is told
+     something else (`src/generate/variety.ts`). Variety is his to set. High,
+     as it starts: each is a scene from another film, with only who is in it
+     and the joke kept. Medium: the first is his prompt as written, and each
+     other one has a camera and light of its own. Low: his prompt as written.
    - Video: Comfy Cloud, quality first. Every model picker shows each
      model's gate. A bake-off view runs one still through any models the
      owner ticks.
