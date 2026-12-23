@@ -43,6 +43,21 @@ it("goes on looping the restored cut at the new revision", async () => {
   expect(preview.state).toMatchObject({ without: cut.id, revision: 2 });
   expect(hearing.pass).toMatchObject({ mode: "uncut", span: range(52, 298) });
 });
+it.each(["around", "uncut"] as const)(
+  "does not start a paused loop of the cut %s when the cut changes, and leaves it ready",
+  async (mode) => {
+    const { hearing, preview, change, settle } = await stage();
+    await hearing.play(mode, true);
+    await settle();
+    preview.pause();
+    change({ range: range(1000, 1151) });
+    hearing.revise(true);
+    await settle();
+    expect(preview.rate).toBe(0);
+    expect(preview.looping).toBe(true);
+    expect(preview.state).toMatchObject({ without: undefined, revision: 2 });
+  },
+);
 it("ends a pass that was played once, and a loop over a decision no longer selected", async () => {
   const { hearing, preview, change, settle } = await stage();
   await hearing.play("uncut", false);
@@ -66,12 +81,11 @@ it("ends the pass on reverse; Space then plays the show on, past Out", async () 
   await hearing.play("around", false);
   await settle();
   await reach(120);
-  const { draws, ended } = world;
+  const { draws } = world;
 
   hearing.reverse(-1);
   expect(hearing.pass).toBeNull();
   expect(world.draws).toBe(draws + 1);
-  expect(world.ended).toBe(ended + 1);
   expect(preview.rate).toBe(-1);
 
   preview.pause();
@@ -157,7 +171,7 @@ it("plays only the pass asked for last when another is still being fetched", asy
   expect(world.notes).toEqual([]);
 });
 it("leaves a pass still being fetched, and has nothing to leave after", async () => {
-  const { hearing, preview, world, settle } = await stage();
+  const { hearing, preview, settle } = await stage();
   const asked = hearing.play("uncut", false);
   expect(hearing.leave()).toBe(true);
   await asked;
@@ -167,7 +181,6 @@ it("leaves a pass still being fetched, and has nothing to leave after", async ()
   expect(preview.state.without).toBeUndefined();
   expect(preview.rate).toBe(0);
   expect(hearing.leave()).toBe(false);
-  expect(world.ended).toBe(1);
 });
 it("returns from a restored cut to the finished show on leaving", async () => {
   const { hearing, preview, settle } = await stage();

@@ -1,23 +1,27 @@
+import { outOfCuts } from "../core/around.ts";
 import {
   COVER_LEG_FRAMES_DEFAULT,
   MUSIC_HEAD_FRAMES_MIN,
   STILLS_COUNT_DEFAULT,
 } from "../core/rules.ts";
-import { FRAME_RATE, timecode } from "../core/time.ts";
+import { FRAME_RATE } from "../core/time.ts";
 import { HOSTS, type Decision, type Layout, type Slot } from "../core/types.ts";
 import { heardTiming } from "./cut-audio.ts";
 import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
 import { countField } from "./stills.ts";
 import type { State } from "./timeline.ts";
-import { enhanceLabel, esc, hostName, icon, signedFrames } from "./view.ts";
+import { positionBox, takeTyped } from "./typed.ts";
+import { enhanceLabel, esc, hostName, icon } from "./view.ts";
 
 type Prompt = "stillPrompt" | "motionPrompt";
 interface Actions {
   put: (decision: Decision) => Promise<Decision | undefined>;
   jump: (source: number) => void;
   source: () => number | null;
-  trim: (edge: Edge, button: HTMLButtonElement) => void;
+  trim: (edge: Edge, control: HTMLElement) => void;
+  /** An edge of a cut was typed in its box. */
+  typed: (edge: Edge, input: HTMLInputElement) => void;
   notify: (text: string) => void;
   /** `count` is the number of stills in its box when the button was clicked. */
   slot: (
@@ -40,7 +44,7 @@ function timing(label: string, field: Edge | "at", value: number, cut = false) {
   const amount = audio ? "Five frames" : "One second";
   return `<div class="timing" data-field="${field}">${tag}
     ${nudge(-step, `−${text}`, `${amount} earlier`)}${nudge(-1, icon("left"), "One frame earlier")}
-    <button class="tc" title="${audio ? `Seek to ${label}` : "Seek to this source time"}">${audio ? signedFrames(value) : timecode(value)}</button>
+    ${positionBox(field, label, audio ? "frames" : "clock", value)}
     ${nudge(1, icon("right"), "One frame later")}${nudge(step, `+${text}`, `${amount} later`)}
     <button class="here" title="Set to playhead" aria-label="Set ${label} to playhead">${icon("pin")}</button></div>`;
 }
@@ -243,17 +247,26 @@ export function bindInspector(
     ))
       return;
     if (!input.reportValidity()) return;
+    if (input instanceof HTMLInputElement && input.matches(".tc")) return typed(input);
     fieldSave = actions.put(change(state, selected, input));
   };
   root.onclick = async (event) => {
     if (!(event.target instanceof Element)) return;
-    const button = event.target.closest("button");
+    const button = event.target.closest<HTMLElement>("button, .tc");
     if (!button) return;
+    // The first click takes the whole position, to type over it; the next one a place in it.
+    if (button instanceof HTMLInputElement && button.selectionStart === button.selectionEnd)
+      button.select();
     // Read at the click: a box can be changed while the save before it is awaited.
     const count = root.querySelector<HTMLInputElement>('.slot [name="stillCount"]')?.valueAsNumber;
     const d = fieldSave ? await fieldSave : selected;
     if (!d) return;
-    if ("slot" in d && button.closest(".slot") && !button.dataset.undo)
+    if (
+      button instanceof HTMLButtonElement &&
+      "slot" in d &&
+      button.closest(".slot") &&
+      !button.dataset.undo
+    )
       return actions.slot(button, d, count);
     const undo = button.dataset.undo;
     if ((undo === "stillPrompt" || undo === "motionPrompt") && "slot" in d) {
@@ -265,7 +278,35 @@ export function bindInspector(
     const field = button.closest<HTMLElement>(".timing")?.dataset.field;
     if (field !== undefined) return move(d, field, button);
   };
-  async function move(d: Decision, field: string, button: HTMLButtonElement) {
+  const endpoint = (field: string) => {
+    if (selected.kind === "segment") return selected.at;
+    return "range" in selected && (field === "start" || field === "end")
+      ? selected.range[field]
+      : null;
+  };
+  function typed(input: HTMLInputElement) {
+    const field = input.closest<HTMLElement>(".timing")?.dataset.field;
+    if (field === undefined) return;
+    if (selected.kind === "cut" && isEdge(field)) return actions.typed(field, input);
+    const now = endpoint(field);
+    if (now === null) throw Error(`Unexpected decision endpoint: ${field}`);
+    const to = takeTyped(input, now, actions.notify);
+    if (to !== null && to !== now) fieldSave = place(selected, field, to);
+  }
+  async function place(d: Decision, field: string, to: number) {
+    if (to < 0 || to > state.episode.frames) {
+      actions.notify("Outside the recording");
+      return undefined;
+    }
+    if (d.kind === "segment") {
+      const at = outOfCuts(state.decisions, to);
+      if (at !== to) actions.notify("That is inside a cut: the segment starts right at its Start.");
+      return at === d.at ? d : actions.put({ ...d, at });
+    }
+    if (!("range" in d)) throw Error("Missing decision endpoint");
+    return actions.put({ ...d, range: { ...d.range, [field]: to } });
+  }
+  async function move(d: Decision, field: string, button: HTMLElement) {
     if (d.kind === "cut") {
       if (!isEdge(field)) throw Error(`Unexpected cut edge: ${field}`);
       return actions.trim(field, button);
@@ -277,9 +318,6 @@ export function bindInspector(
     if (current === null) throw Error("Missing decision endpoint");
     if (button.classList.contains("tc")) return actions.jump(current);
     const value = button.dataset.delta ? current + Number(button.dataset.delta) : actions.source();
-    if (value === null) return;
-    if (value < 0 || value > state.episode.frames) return actions.notify("Outside the recording");
-    if (d.kind === "segment") await actions.put({ ...d, at: value });
-    else if ("range" in d) await actions.put({ ...d, range: { ...d.range, [field]: value } });
+    if (value !== null) await place(d, field, value);
   }
 }

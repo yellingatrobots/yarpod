@@ -996,8 +996,16 @@ aside {
   font-size: 12px;
 }
 .timing .tc {
-  font-size: 14px;
+  font: 14px var(--mono);
   color: var(--accent);
+  width: 10ch;
+  padding: 5px 2px;
+  text-align: center;
+  background: transparent;
+  border-color: transparent;
+}
+.timing .tc:is(:hover, :focus) {
+  border-color: var(--line);
 }
 .trim-controls > small {
   display: flex;
@@ -1065,6 +1073,7 @@ aside {
   color: inherit;
 }
 .audio-pair .tc {
+  width: 100%;
   color: var(--ink);
   font-size: 13px;
 }

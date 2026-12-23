@@ -104,7 +104,6 @@ export async function stage(preferences: Partial<Preferences> = {}) {
     notes: [] as string[],
     problems: [] as string[],
     draws: 0,
-    ended: 0,
   };
   vi.stubGlobal("MediaSource", Source);
   vi.stubGlobal("document", { querySelectorAll: () => [] });
@@ -125,7 +124,6 @@ export async function stage(preferences: Partial<Preferences> = {}) {
     show: () => world.state,
     selected: () => world.selected,
     changed: () => world.draws++,
-    ended: () => world.ended++,
     notify: (note) => world.notes.push(note),
     places: { preferences: { ...PREFERENCES_DEFAULT, ...preferences }, prefer() {} },
   });

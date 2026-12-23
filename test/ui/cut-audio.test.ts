@@ -213,8 +213,8 @@ it("shows and steps from what plays, not a stored excess", async () => {
   const base = { ...original, audio: { ...original.audio, ian: { in: 0, out: 500 } } };
   const others = [show(0, 130)];
   const html = inspector(screen([...others, base]), base);
-  expect(html).toContain(">+10</button>");
-  expect(html).not.toContain(">+500</button>");
+  expect(html).toContain('value="+10"');
+  expect(html).not.toContain('value="+500"');
   const { moves, saves } = desk(base, others);
   moves.move(base, { edge: "ian-out", by: -1 });
   await vi.advanceTimersByTimeAsync(500);
@@ -415,7 +415,7 @@ it("shows signed frames, steppers, direct picks and reset in the shared inspecto
     ["Ian audio · Start", "6", "+23"],
   ]) {
     expect(html).toContain(`<kbd>${key}</kbd>${label}`);
-    expect(html).toContain(`>${text}</button>`);
+    expect(html).toContain(`value="${text}"`);
     expect(html).toContain(`aria-label="${label} One frame earlier"`);
     expect(html).toContain(`aria-label="${label} Five frames later"`);
     expect(html).toContain(`aria-label="Set ${label} to playhead"`);

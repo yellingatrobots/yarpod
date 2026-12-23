@@ -20,6 +20,8 @@ async function editor() {
       querySelector: (selector: string) => ({
         classList: { toggle() {}, contains: (name: string) => selector.endsWith(`.${name}`) },
         scrollIntoView() {},
+        dataset: { unit: selector.includes("-") ? "frames" : "clock" },
+        value: "",
         setAttribute(name: string, value: string) {
           expect(name).toBe("aria-pressed");
           if (value === "true") picked.add(selector);
@@ -85,20 +87,44 @@ it("picks with Alt down, holds through the repeat delay, saves a host's audio on
   expect(world.notes).toEqual([]);
 });
 
-it("plays the same view again after a move of the cut's Start", async () => {
-  const { trim, world, video, preview, hearing } = await editor();
-  await hearing.play("uncut");
-  preview.pause();
+it.each([true, false])(
+  "plays nothing after a move of the cut's Start (a paused loop: %s)",
+  async (loop) => {
+    const { trim, world, video, preview, hearing } = await editor();
+    await hearing.play("uncut", loop);
+    preview.pause();
+    vi.useFakeTimers();
+    trim.key("end");
+    trim.key("trim-forward");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(world.selected).toEqual({ ...cut, range: range(1000, 1151) });
+    expect(world.state.revision).toBe(2);
+    expect(preview.rate).toBe(0);
+    expect(video.paused).toBe(true);
+    expect(world.notes).toEqual([]);
+  },
+);
+
+it("puts an edge where its box says, and says what can be typed when it cannot be read", async () => {
+  const { trim, world } = await editor();
   vi.useFakeTimers();
-  trim.key("end");
-  trim.key("trim-forward");
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(world.selected).toEqual({ ...cut, range: range(1000, 1151) });
-  expect(world.state.revision).toBe(2);
-  expect(hearing.mode).toBe("uncut");
-  expect(preview.frame()).toBe(52);
-  expect(video.paused).toBe(false);
+  const box = (value: string, unit: string) =>
+    ({ value, dataset: { unit } }) as unknown as HTMLInputElement;
+  trim.typed("end", box("48:01", "clock"));
+  await vi.advanceTimersByTimeAsync(500);
   expect(world.notes).toEqual([]);
+  expect(world.selected).toMatchObject({ range: range(1000, (48 * 60 + 1) * 24) });
+  trim.typed("end", box("+2", "clock"));
+  trim.typed("josh-in", box("-3", "frames"));
+  await vi.advanceTimersByTimeAsync(500);
+  expect(world.selected).toMatchObject({
+    range: range(1000, (48 * 60 + 1) * 24 + 2),
+    audio: { josh: { in: -3 } },
+  });
+  const wrong = box("soon", "clock");
+  trim.typed("start", wrong);
+  expect(wrong.value).toBe("00:41:16");
+  expect(world.notes).toEqual(["Type a time such as 12:18:04, or +10 or -10 frames."]);
 });
 
 it("keeps the picked stepper highlighted on the next cut", async () => {

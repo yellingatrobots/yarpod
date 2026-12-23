@@ -44,8 +44,8 @@ either on the screen, and nobody has run them in a browser.
   (the show starts again). Each host's audio has a Stop and a Start of its
   own. He said "i guess": the words are provisional.
 - A move of a host's audio saves the value and plays nothing. A loop that
-  is running goes on from the top. A move of the cut's own Stop or Start
-  still plays the same view again, as decision 14 says.
+  is running goes on from the top. Since 2026-12-23 a move of the cut's own
+  Stop or Start plays nothing either, and every position can be typed.
 
 ## A cut today
 

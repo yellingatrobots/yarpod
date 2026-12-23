@@ -1,7 +1,7 @@
 import { assert } from "../core/assert.ts";
 import { defaultCutAudio } from "../core/defaults.ts";
 import { cutAudioInside } from "../core/parse.ts";
-import { contains, lengthOf, overlaps, timecode, type Range } from "../core/time.ts";
+import { contains, lengthOf, overlaps, type Range } from "../core/time.ts";
 import {
   HOSTS,
   type CutAudio,
@@ -15,6 +15,7 @@ import { isEdge, pickEdge, picks, trimSteps, type Edge } from "./keys.ts";
 import type { listening } from "./listening.ts";
 import type { player } from "./player.ts";
 import type { State } from "./timeline.ts";
+import { forgetTyped, showPosition, takeTyped } from "./typed.ts";
 import { audioFrame, el, errorText, hostName, marker, signedFrames } from "./view.ts";
 
 type Move = { edge: Edge; held?: string } & ({ by: number } | { to: number });
@@ -217,7 +218,6 @@ function rebase(draft: Draft, now: CutDecision) {
 }
 
 export function gather(actions: Changes) {
-  let replay = false;
   const batch = bursts<CutDecision, Draft>({
     ...actions,
     async save(draft) {
@@ -249,19 +249,12 @@ export function gather(actions: Changes) {
       } else audio = moveAudio({ ...cut, range, audio }, edit, actions);
     }
     if (range === timing.range && sameAudio(audio, timing.audio)) return;
-    replay = true;
     batch.set({ base: draft?.base ?? cut, range, audio, placed }, edit?.held);
   }
   return {
     reset: (cut: CutDecision) => editCut(cut),
     move: (cut: CutDecision, edit: Move) => editCut(cut, edit),
     release: batch.release,
-    silence() {
-      replay = false;
-    },
-    get replay() {
-      return replay;
-    },
     get draft() {
       return draftTiming(batch.draft);
     },
@@ -317,14 +310,9 @@ export function trimming(actions: Actions) {
     changed: draw,
     async save(base, range, audio) {
       if (actions.saving()) return "busy";
-      // A move of the cut's own Stop or Start plays again. A host's audio only changes.
-      const moved = !samePicture(base, { range, audio });
-      const mode = sameAudio(base.audio, audio) ? (hearing.mode ?? "around") : "around";
-      const repeat = preview.looping;
+      // A move changes the value and plays nothing (the owner, 2026-12-22 and 23).
       const accepted = await actions.put({ ...base, range, audio });
-      if (accepted?.kind !== "cut") return;
-      if (moved && actions.selected() === accepted && moves.replay) void hearing.play(mode, repeat);
-      return accepted;
+      return accepted?.kind === "cut" ? accepted : undefined;
     },
   });
   const words = edgeWords(actions.turns);
@@ -354,8 +342,7 @@ export function trimming(actions: Actions) {
       assert(isEdge(field), "each pick names an edge");
       const selector = `.trim-controls [data-field="${field}"]`;
       const at = value(timing, field);
-      el(`${selector} .tc`).textContent =
-        field === "start" || field === "end" ? timecode(at) : signedFrames(at);
+      showPosition(el<HTMLInputElement>(`${selector} .tc`), at);
       el(`${selector} .pick-edge`).setAttribute("aria-pressed", String(field === edge));
       el(selector).classList.toggle("pending", at !== value(saved, field));
     }
@@ -377,7 +364,7 @@ export function trimming(actions: Actions) {
     if (marker(actions.state(), cut) !== undefined) return cut;
     actions.notify("This cut is not in the show.");
   }
-  function button(side: Edge, button: HTMLButtonElement) {
+  function button(side: Edge, button: HTMLElement) {
     const cut = inShow(actions.selected());
     if (!cut) return;
     edge = side;
@@ -385,6 +372,16 @@ export function trimming(actions: Actions) {
     if (button.classList.contains("tc")) jump(cut);
     else if (button.classList.contains("here")) extend(cut);
     else if (button.dataset.delta) moves.move(cut, { edge, by: Number(button.dataset.delta) });
+  }
+  /** Put an edge where its box says. */
+  function typed(side: Edge, input: HTMLInputElement) {
+    const cut = inShow(actions.selected());
+    if (!cut) return forgetTyped(input);
+    edge = side;
+    const now = value(timingOf(cut), side);
+    const to = takeTyped(input, now, actions.notify);
+    if (to !== null && to !== now) moves.move(cut, { edge, to });
+    draw();
   }
   function key(action: string, held?: string) {
     const cut = actions.selected();
@@ -424,6 +421,6 @@ export function trimming(actions: Actions) {
     reveal,
     key,
     button,
-    silence: () => moves.silence(),
+    typed,
   };
 }

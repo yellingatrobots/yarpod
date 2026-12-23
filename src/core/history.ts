@@ -102,12 +102,17 @@ function changedFields(one: Fields, other: Fields): string[] {
 
 function labelOf(
   fields: Fields,
+  ops: readonly DecisionOp[],
   ids: readonly string[],
   before: readonly RawDecision[],
   after: readonly RawDecision[],
 ): string {
   if (typeof fields.proposal === "number") return `proposal ${fields.proposal} applied`;
-  const id = ids.at(-1)!;
+  // What came along with it, as a segment does with a cut, is put before it.
+  const last = ids.at(-1)!;
+  const op = ops.at(-1);
+  const named = op?.op === "put" ? op.decision.id : op?.id;
+  const id = named !== undefined && ids.includes(named) ? named : last;
   const [was, is] = [find(before, id), find(after, id)];
   if (was === undefined) return `${nameOf(is!)} added`;
   if (is === undefined) return `${nameOf(was)} removed`;
@@ -167,7 +172,7 @@ export function projectHistory(events: readonly StoredEvent[]): History {
     const ids = changedIds(before, after);
     // A job's change is not the owner's, and one that changed nothing is nothing to undo.
     if (fields.job !== undefined || ids.length === 0) return;
-    const label = labelOf(fields, ids, before, after);
+    const label = labelOf(fields, ops, ids, before, after);
     undo.push({
       revision,
       line: event.line,

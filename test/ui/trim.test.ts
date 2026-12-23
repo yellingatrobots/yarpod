@@ -130,19 +130,6 @@ it("rolls a refused draft back and starts the next edit from accepted state", as
   expect(writes).toEqual([{ start: 2020, end: 2000 }, range(999, 2000)]);
   expect(notes).toEqual([]);
 });
-it("leaving a pass suppresses replay, not the pending write or the next trim", async () => {
-  const { moves, writes } = recorder();
-  moves.move(cut, { edge: "start", by: 1 });
-  moves.silence();
-  expect(moves.replay).toBe(false);
-  await vi.advanceTimersByTimeAsync(500);
-  expect(writes).toEqual([range(1001, 2000)]);
-  moves.move({ ...cut, range: range(1001, 2000) }, { edge: "start", by: 1 });
-  expect(moves.replay).toBe(true);
-  await vi.advanceTimersByTimeAsync(500);
-  expect(writes).toEqual([range(1001, 2000), range(1002, 2000)]);
-});
-
 it("serializes a second burst that starts during a slow write", async () => {
   const { moves, writes, notes } = recorder(async (base, span) => {
     await new Promise<void>((resolve) => setTimeout(resolve, 750));

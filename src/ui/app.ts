@@ -1,7 +1,8 @@
 import { defaultCutAudio, emptySlot } from "../core/defaults.ts";
 import { PANELS } from "../core/editor.ts";
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
-import type { Decision } from "../core/types.ts";
+import { outOfCuts, segmentsAround } from "../core/around.ts";
+import type { CutDecision, Decision } from "../core/types.ts";
 import { getPeaks, getPlace, getState, getTurns, listen, save, stepHistory } from "./api.ts";
 import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
@@ -21,6 +22,7 @@ import { moveSting } from "./sting.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
 import { largeStill, stillSets } from "./stills.ts";
 import { trimming } from "./trim.ts";
+import { forgetTyped } from "./typed.ts";
 import { videoLists } from "./videos.ts";
 import {
   audition,
@@ -79,6 +81,7 @@ function shortcuts(act: Dispatch) {
     if (key === "escape") {
       if (dismissOverlay()) return;
       if (focus === "page") return act("escape");
+      if (target instanceof HTMLInputElement && target.matches(".tc")) forgetTyped(target);
       return target.blur();
     }
     if (key === "enter" && focus !== "page" && target.localName !== "textarea")
@@ -116,7 +119,6 @@ async function start() {
     show: () => state,
     selected: () => current,
     changed: timeline,
-    ended: () => trim.silence(),
     notify,
     places: at,
   });
@@ -210,6 +212,19 @@ async function start() {
     const next = await commit([{ op: "put", decision: d }]);
     return next?.decisions.find((item) => item.id === d.id);
   }
+  /** A cut takes the segments it covers along, and those at its Start. */
+  const alongWith = (cut: CutDecision) =>
+    segmentsAround(
+      state.decisions,
+      cut,
+      state.decisions.flatMap((d) => (d.kind === "cut" && d.id === cut.id ? [d.range] : []))[0] ??
+        null,
+    );
+  async function putCut(cut: CutDecision) {
+    const moved = alongWith(cut).map((decision): Op => ({ op: "put", decision }));
+    const next = await commit([...moved, { op: "put", decision: cut }]);
+    return next?.decisions.find((item) => item.id === cut.id);
+  }
   const work = jobs(
     notify,
     () => proposals.list(),
@@ -279,7 +294,7 @@ async function start() {
     preview,
     hearing,
     saving: () => saving,
-    put,
+    put: putCut,
     notify,
   });
   function bindEditor() {
@@ -290,6 +305,7 @@ async function start() {
       notify,
       source: atPlayhead,
       trim: trim.button,
+      typed: trim.typed,
       put,
       slot: slot.action,
     });
@@ -497,8 +513,9 @@ async function start() {
     let decision: Decision;
     const ops: Op[] = [];
     if (kind === "segment") {
-      const at = atPlayhead();
-      if (at === null) return;
+      const source = atPlayhead();
+      if (source === null) return;
+      const at = outOfCuts(state.decisions, source);
       decision = { ...base, kind, at, title: "New segment", slot };
     } else if (kind === "closing") {
       const existing = state.decisions.find((d) => d.kind === "closing");
@@ -508,9 +525,15 @@ async function start() {
       const range = marked();
       if (!range) return notify("Mark a range with I and O, or drag across words in the script.");
       const cover = coverFor(turns, range.start);
-      if (kind === "cut")
+      if (kind === "cut") {
         decision = { ...base, kind, range, cover, certainty: "certain", audio: defaultCutAudio() };
-      else if (kind === "picture")
+        const moved = alongWith(decision);
+        ops.push(...moved.map((segment): Op => ({ op: "put", decision: segment })));
+        if (moved.length > 0) {
+          const names = moved.map(({ title }) => `“${title}”`).join(", ");
+          notify(`${names} now starts exactly at the cut.`);
+        }
+      } else if (kind === "picture")
         decision = { ...base, kind, range, layout: { kind: "single", host: cover.before.host } };
       else if (kind === "coldOpen") {
         const show = state.decisions.find((d) => d.kind === "show")!;
@@ -530,7 +553,6 @@ async function start() {
     const decision = state.decisions.find((d) => d.id === id);
     if (!decision) throw Error(`Missing decision ${id}`);
     const looping = preview.looping;
-    trim.silence();
     hearing.leave();
     current = decision;
     at.select(id);
@@ -639,7 +661,6 @@ async function start() {
       case "source":
         return jump(Number(id));
       case "seek":
-        trim.silence();
         hearing.leave();
         return preview.seek(Number(id));
       case "in":
@@ -726,7 +747,6 @@ async function start() {
       action === "leave" ||
       (action === "escape" && !document.querySelector(".panel:not([hidden])"))
     ) {
-      trim.silence();
       if (hearing.leave()) return;
       if (action === "leave") return;
     }

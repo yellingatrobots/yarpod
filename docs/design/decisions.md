@@ -85,10 +85,15 @@ owner then watches the show down and changes what he disagrees with.
     uncut, the cut portion alone, and around the join, from some seconds
     before to some seconds after. Its edges are its Stop, where the show
     stops, and its Start, where it starts again. The active edge moves from
-    the keyboard while it plays around, and every accepted move of the Stop
-    or the Start plays the same view again. A move of a host's audio only
-    changes the value (the owner, 2026-12-22). No dragging: steppers and
-    keys. The timeline zooms. Keys follow
+    the keyboard while it plays around. A move changes the value and never
+    starts to play (the owner, 2026-12-22 for a host's audio, 2026-12-23 for
+    the Stop and the Start); a loop that runs goes on from the top. No
+    dragging: steppers, keys, and a position typed in its box: `12:18:04`,
+    `121804`, or `+10` frames. A segment happens exactly at a cut (the owner,
+    2026-12-23): one that a cut covers, or that is within half a second of
+    its Stop or Start, goes to the cut's Start, with no frame between them,
+    and stays there when the cut is trimmed.
+    The timeline zooms. Keys follow
     Premiere where it has one.
 15. **The event log is the episode** (2026-12-23, ADR 0006). The episode is
     event-sourced: every action is a command that appends events, the

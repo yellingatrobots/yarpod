@@ -263,7 +263,6 @@ it("replaySting replaces a looping transition with a loop through the full sting
   await settle();
   hearing.replaySting(bumper);
   await settle();
-  expect(world.ended).toBe(1);
   expect(preview.frame()).toBe(start - 24);
   const end = start + 300 + MUSIC_STING_FRAMES;
   await reach(end - 1);

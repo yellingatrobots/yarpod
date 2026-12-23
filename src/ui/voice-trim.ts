@@ -1,8 +1,9 @@
-import { lengthOf, timecode } from "../core/time.ts";
+import { lengthOf } from "../core/time.ts";
 import type { Decision, Slot, VoiceOver } from "../core/types.ts";
 import { trimSteps } from "./keys.ts";
 import type { State } from "./timeline.ts";
 import { bursts } from "./trim.ts";
+import { positionBox, showPosition, takeTyped } from "./typed.ts";
 import { icon, marker } from "./view.ts";
 
 export type Slotted = Extract<Decision, { slot: Slot }>;
@@ -113,26 +114,36 @@ export function voiceMoves(actions: VoiceEdits & { changed: () => void }) {
     return position - at(take, picked);
   }
   function key(action: string, held?: string) {
+    if (action !== "edge")
+      return move((d, take) => {
+        const by = action === "extend" ? distanceAtPlayhead(d, take) : trimSteps[action];
+        if (by === undefined) throw Error(`Unknown voice-over action: ${action}`);
+        return by;
+      }, held);
     const d = actions.selected();
     if (!hasRecording(d)) return actions.notify("Select a recorded slot first.");
     select(d);
-    if (action === "edge") {
-      picked = parts[(parts.indexOf(picked) + 1) % parts.length]!;
-      return actions.changed();
-    }
+    picked = parts[(parts.indexOf(picked) + 1) % parts.length]!;
+    actions.changed();
+  }
+  /** Move the picked part by what `distance` says; null, with the reason said, moves nothing. */
+  function move(distance: (d: Recorded, take: VoiceOver) => number | null, held?: string) {
+    const d = actions.selected();
+    if (!hasRecording(d)) return actions.notify("Select a recorded slot first.");
+    select(d);
     const draft = batch.draft;
     if (draft && (draft.base.id !== d.id || draft.take.recorded.path !== owner))
       return actions.notify("Still saving the previous voice-over.");
     const take = draft?.take ?? d.slot.voiceOver;
-    const by = action === "extend" ? distanceAtPlayhead(d, take) : trimSteps[action];
+    const by = distance(d, take);
     if (by === null) return;
-    if (by === undefined) throw Error(`Unknown voice-over action: ${action}`);
     const next = moveVoice(take, { part: picked, by });
     if (value(next, picked) - value(take, picked) !== by) actions.notify(limit(picked, by, next));
     if (!sameTiming(take, next)) batch.set({ base: draft?.base ?? d, take: next }, held);
   }
   return {
     key,
+    move,
     release: batch.release,
     select,
     pick(part: Part) {
@@ -154,7 +165,7 @@ function controls(part: Part) {
   return `<div class="timing" data-part="${part}">
     <button class="pick-edge" title="Pick ${part} (T)">${part}</button>
     ${step("trim-back-five", "−5", "Five frames earlier")}${step("trim-back", icon("left"), "One frame earlier")}
-    <button class="tc" title="Seek to ${part} on the output clock"></button>
+    ${positionBox(`voice-${part}`, part, "clock", 0)}
     ${step("trim-forward", icon("right"), "One frame later")}${step("trim-forward-five", "+5", "Five frames later")}
     ${step("extend", icon("pin"), "Set to playhead (E)")}</div>`;
 }
@@ -176,7 +187,7 @@ export function voiceTrimming(actions: VoiceEdits & { seek: (out: number) => voi
     for (const part of parts) {
       const row = document.querySelector(`[data-part="${part}"]`);
       if (!row) continue;
-      row.querySelector(".tc")!.textContent = timecode(value(take, part));
+      showPosition(row.querySelector<HTMLInputElement>(".tc")!, value(take, part));
       row.querySelector(".pick-edge")!.setAttribute("aria-pressed", String(part === moves.picked));
       row.classList.toggle("pending", value(take, part) !== value(d.slot.voiceOver, part));
     }
@@ -187,8 +198,21 @@ export function voiceTrimming(actions: VoiceEdits & { seek: (out: number) => voi
       <small><kbd>T</kbd> Pick <kbd>Alt + ← →</kbd> Move <kbd>E</kbd> Set here</small>`;
     for (const part of parts) {
       const row = root.querySelector<HTMLElement>(`[data-part="${part}"]`)!;
+      row.onchange = (event) => {
+        // The inspector's own handler takes every other field for a field of the decision.
+        event.stopPropagation();
+        const input = event.target as HTMLInputElement;
+        moves.pick(part);
+        moves.move((_, take) => {
+          const now = value(take, part);
+          const to = takeTyped(input, now, actions.notify);
+          return to === null || to === now ? null : to - now;
+        });
+        draw();
+      };
       row.onclick = (event) => {
-        const button = event.target instanceof Element && event.target.closest("button");
+        const button =
+          event.target instanceof Element && event.target.closest<HTMLElement>("button, .tc");
         if (!button) return;
         moves.pick(part);
         if (button.dataset.step) moves.key(button.dataset.step);

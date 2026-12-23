@@ -12,7 +12,6 @@ interface Actions {
   selected: () => Decision;
   changed: () => void;
   /** Playback left the pass, by Esc or by going elsewhere. */
-  ended: () => void;
   notify: (message: string) => void;
   places: Pick<Places, "preferences" | "prefer">;
 }
@@ -141,29 +140,31 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
     }
   }
   /**
-   * The show changed. A loop over the decision still selected goes on, from
-   * the top; a pass played once ends, as does a loop over any other decision.
+   * The show changed. A loop that runs over the decision still selected goes
+   * on, from the top; a pass played once ends, as does a loop over any other
+   * decision. One that was paused stays paused: no edit starts to play.
    */
   function revise(kept: boolean) {
     const mode = pass?.mode;
     const looping = kept && preview.looping;
+    const running = preview.rate !== 0;
     const show = actions.show();
     const selected = actions.selected();
     clear();
     preview.replace(show);
     if (!looping) return preview.setLoop(null);
-    if (mode === "transition") {
+    if (running && mode === "transition") {
       if ("slot" in selected && selected.slot.voiceOver) transition(true);
       return;
     }
-    if (mode && selected.kind === "cut") return void play(mode, true);
+    if (running && mode && mode !== "transition" && selected.kind === "cut")
+      return void play(mode, true);
     preview.setLoop(audition(show, selected, "around", rollOf(currentGroup())));
   }
   function leave() {
     if (!pass && !pending) return false;
     clear();
     if (preview.state.without) preview.replace(actions.show());
-    actions.ended();
     actions.changed();
     return true;
   }
