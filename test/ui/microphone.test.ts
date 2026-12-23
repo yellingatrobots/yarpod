@@ -54,6 +54,7 @@ async function picker(
     {
       async start(_kind, _url, body) {
         starts.push(body);
+        return "voice-over-1";
       },
     },
     {

@@ -37,5 +37,10 @@ export const SHARE_FRAMES_MIN: Frame = 96;
 export const OUTPUT_WIDTH = 1280;
 export const OUTPUT_HEIGHT = 720;
 
+/** Stills asked for at once, each made by its own agent: three unless the owner says otherwise. */
+export const STILLS_COUNT_DEFAULT = 3;
+/** Each still is one Codex run; more than this at once is a mistake, not a wish. */
+export const STILLS_COUNT_MAX = 6;
+
 /** A preview chunk: two seconds. */
 export const CHUNK_FRAMES: Frame = 48;

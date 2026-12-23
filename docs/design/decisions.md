@@ -50,7 +50,10 @@ owner then watches the show down and changes what he disagrees with.
      and a few bullets of what was said). Every prompt box has Enhance, which
      only makes his prompt more explicit for the model, and Undo.
    - Stills: always Codex first, with satire framing; three alternates to
-     choose from. Other routes only when Codex refuses.
+     choose from, or the number the owner sets, 1 to 6 (the owner,
+     2026-12-23). Each alternate is one agent. The page shows every agent
+     from the moment the set is asked for, and each picture when its agent
+     ends. Other routes only when Codex refuses.
    - Video: Comfy Cloud, quality first. Every model picker shows each
      model's gate. A bake-off view runs one still through any models the
      owner ticks.
@@ -224,7 +227,10 @@ bumpers inserted, closing.
 - Lineage (ADR 0004): not in the log yet are a segment's setup asked from a
   model, a voice-over recording that was abandoned, and what each model of a
   bake-off cost.
-- A slot does not keep which still was picked; a reload loses it.
+- A slot does not keep which still was picked; a reload loses it. The
+  stills themselves are shown again after a reload and after a restart.
+- A new set of stills takes the place of the one before it on the page.
+  The earlier pictures stay in `generated/` and are not shown.
 
 ## Queued by the owner
 
@@ -269,6 +275,9 @@ Found by the reviews in `docs/research/` (26 to 34) and not fixed:
 - Enhance in one tab can overwrite a prompt saved in another.
 - A cover leg with a picture override can show one host on both sides of a
   cut.
+- The Art panel reads the filed cover and thumbnail when it opens. When that
+  answer comes after a candidate was filed, the panel shows the picture
+  filed before it (found by review, 2026-12-23).
 - Cut tuning, left from `docs/research/34-review-trim-fixes.md`: a held move
   is given up when a job's change arrives at the same moment; a correction
   made while a refused save is still out is lost with it; a loop can stop

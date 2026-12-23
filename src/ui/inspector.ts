@@ -1,9 +1,14 @@
-import { COVER_LEG_FRAMES_DEFAULT, MUSIC_HEAD_FRAMES_MIN } from "../core/rules.ts";
+import {
+  COVER_LEG_FRAMES_DEFAULT,
+  MUSIC_HEAD_FRAMES_MIN,
+  STILLS_COUNT_DEFAULT,
+} from "../core/rules.ts";
 import { FRAME_RATE, timecode } from "../core/time.ts";
 import { HOSTS, type Decision, type Layout, type Slot } from "../core/types.ts";
 import { heardTiming } from "./cut-audio.ts";
 import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
+import { countField } from "./stills.ts";
 import type { State } from "./timeline.ts";
 import { esc, hostName, icon, signedFrames } from "./view.ts";
 
@@ -15,7 +20,12 @@ interface Actions {
   source: () => number | null;
   trim: (edge: Edge, button: HTMLButtonElement) => void;
   notify: (text: string) => void;
-  slot: (button: HTMLButtonElement, decision: Extract<Decision, { slot: Slot }>) => void;
+  /** `count` is the number of stills in its box when the button was clicked. */
+  slot: (
+    button: HTMLButtonElement,
+    decision: Extract<Decision, { slot: Slot }>,
+    count: number | undefined,
+  ) => void;
 }
 
 function timing(label: string, field: Edge | "at", value: number, cut = false) {
@@ -70,7 +80,8 @@ function slotEditor(slot: Slot) {
   return `<section id="voice" aria-label="Voice-over"></section>
     ${slot.voiceOver ? `<section class="listen">${rollControls("Replay")}</section>` : ""}
     <section class="slot"><div id="setup"></div>${prompt("stillPrompt", "Still prompt")}
-    <button class="soft" data-slot="stills">Generate 3 stills</button>
+    <div class="stills-ask"><button class="soft" data-slot="stills"></button>${countField(STILLS_COUNT_DEFAULT)}</div>
+    <p id="stills-status" class="stills-status" role="status"></p>
     <div id="candidates"></div>
     ${prompt("motionPrompt", "Motion prompt")}
     <div class="row"><b>Video length</b><div id="seconds"></div></div>
@@ -242,10 +253,12 @@ export function bindInspector(
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest("button");
     if (!button) return;
+    // Read at the click: a box can be changed while the save before it is awaited.
+    const count = root.querySelector<HTMLInputElement>('.slot [name="stillCount"]')?.valueAsNumber;
     const d = fieldSave ? await fieldSave : selected;
     if (!d) return;
     if ("slot" in d && button.closest(".slot") && !button.dataset.undo)
-      return actions.slot(button, d);
+      return actions.slot(button, d, count);
     const undo = button.dataset.undo;
     if ((undo === "stillPrompt" || undo === "motionPrompt") && "slot" in d) {
       const value = history.get(d.id)?.[undo];

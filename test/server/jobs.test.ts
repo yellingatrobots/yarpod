@@ -43,3 +43,25 @@ it("lets a page that saw one run's job end follow the next run's", async () => {
   expect(book.receive(later[0] as never)).toBe(true);
   expect(book.latest.get(second)?.state).toBe("running");
 });
+
+it("tells how far a job is and what it is doing in one event, and never goes back", async () => {
+  const told: JobEvent[] = [];
+  const job = run(undefined, told).start(
+    "stills",
+    async (report) => {
+      report.update(0.5, "1 of 2 agents finished");
+      report.update(0.25, "still 1 of 2");
+      report.update(1, "2 of 2 agents finished");
+      return null;
+    },
+    { measured: true },
+  );
+  await settled(told, job);
+  expect(told.map((event) => [event.state, event.progress, event.message])).toEqual([
+    ["running", 0, undefined],
+    ["running", 0.5, "1 of 2 agents finished"],
+    ["running", 0.5, "still 1 of 2"],
+    ["running", 1, "2 of 2 agents finished"],
+    ["done", 1, undefined],
+  ]);
+});

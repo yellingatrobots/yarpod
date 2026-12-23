@@ -40,7 +40,7 @@ export {
 export { STILL_ROUTES, stillRouteOf } from "./routes.ts";
 export type { StillRoute } from "./routes.ts";
 export { generateStills, scaffold, STILL_KINDS } from "./stills.ts";
-export type { StillAlternate, StillKind, StillsRequest } from "./stills.ts";
+export type { StillAlternate, StillKind, StillsRequest, StillsWatch } from "./stills.ts";
 export { DeadlineError, generateVideo } from "./video.ts";
 export type { VideoDeps, VideoOutcome, VideoRequest } from "./video.ts";
 

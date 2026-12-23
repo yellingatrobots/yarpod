@@ -3,6 +3,17 @@ import type { Decision, Media, Peaks, Timeline, Turn } from "../core/types.ts";
 import type { Op, State } from "./timeline.ts";
 
 export type Candidate = { file: string; reply: string } | { refused: string } | { failed: string };
+export type StillsTarget = { slot: string } | { art: "cover" | "thumbnail" };
+/** The newest set of stills for one target. A null candidate's agent has not ended. */
+export interface StillsSet {
+  for: StillsTarget;
+  job: string;
+  state: "waiting" | "running" | "done" | "failed";
+  prompt: string;
+  time: string;
+  candidates: (Candidate | null)[];
+  error?: string;
+}
 export type BakeResult = { model: string; seconds: number } & (
   { media: Media } | { refused: string } | { failed: string }
 );

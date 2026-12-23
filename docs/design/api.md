@@ -181,10 +181,37 @@ interface ModelView {
 - `GET /api/ledger`:
   `{ creditsPerUsd: number; ceilingCredits: number; reservedCredits: number }`.
 - `POST /api/slots/:decisionId/stills`, body `{ prompt: string; count?: number }`:
-  `{ job }`. The job's `result` is
+  `{ job }`. `count` is how many alternates to make, each by its own agent:
+  a whole number from 1 to 6, and 3 when it is left out; 400 for any other.
+  409 while a set for the same slot is still being made. The job's `result`
+  is
   `{ candidates: ({ file: string; reply: string } | { refused: string } | { failed: string })[] }`:
   `refused` carries the model's words, `failed` what went wrong with that
-  one alternate.
+  one alternate. While it runs, the job has one event for each agent that
+  ends: its `progress` is the share of agents that ended and its `message`
+  says how many.
+- `GET /api/stills`: the newest set of stills for each slot and each kind
+  of art, as
+  `{ for: { slot: string } | { art: "cover" | "thumbnail" }; job: string; state: "waiting" | "running" | "done" | "failed"; prompt: string; time: string; candidates: (candidate | null)[]; error?: string }[]`.
+  - A set is listed from the moment it is asked for, with one place for
+    each alternate. A place is `null` until that alternate's agent ends.
+    `waiting` is a set whose turn has not come. `time` is when the set was
+    asked for.
+  - `failed` is a set that broke as a whole, with why in `error`. Its
+    places hold what its agents made before it broke. A set whose pictures
+    were made and whose line could not be written to the event log is
+    `failed` with all its candidates.
+  - A set that ended in an earlier run of the server is read from the event
+    log: its `time` is when it ended, and a candidate whose picture was
+    since removed is a `failed` that says so. The log holds no candidates
+    for a set that failed as a whole, so after a restart the newest set
+    that ended with candidates is listed in its place.
+  - The page shows stills from this list and from nothing else. It asks for
+    the list again on every `stills` job event, when it loads, when its
+    connection comes back, and every ten seconds while a set is being made,
+    so that a page which missed a set's end still learns of it. It reads
+    the list once at a time. When the server does not answer three times,
+    the page says the list is stale and no longer holds Generate for it.
 - `POST /api/slots/:decisionId/video`, body
   `{ still: string; prompt: string; model: string; seconds: 8 | 12 }`:
   `{ job }`. When it is done the video is filed in the library, the
@@ -196,7 +223,8 @@ interface ModelView {
   `{ model: string; media?: Media; refused?: string; failed?: string; seconds: number }[]`.
 - `POST /api/art/:kind/stills`, `kind` is `cover` (square) or `thumbnail`
   (16:9), body `{ prompt: string; count?: number }`: `{ job }`, a `stills`
-  job with the result a slot's stills job has. The prompt is the owner's,
+  job with the `count` (and its 400), the 409 while a set of the same kind
+  is still being made, and the result that a slot's stills job has. The prompt is the owner's,
   used as written, and can be asked for at any time. The interface keeps the
   two prompts in the art decision (kind `art`, id `art`, at most one), which
   it writes through `POST /api/decisions` like any other; that decision

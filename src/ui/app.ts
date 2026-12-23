@@ -18,6 +18,7 @@ import { review } from "./review.ts";
 import { script } from "./script.ts";
 import { moveSting } from "./sting.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
+import { stillSets } from "./stills.ts";
 import { trimming } from "./trim.ts";
 import {
   audition,
@@ -215,8 +216,20 @@ async function start() {
     },
   });
   learn(work, notify, () => voice.busy);
-  const artwork = art(work, { notify, decisions: () => state.decisions, put });
-  const slot = slots(work, { state: () => state, selected: () => current, put, history, notify });
+  const stills = stillSets(notify);
+  const artwork = art(work, { notify, decisions: () => state.decisions, put, stills });
+  const slot = slots(work, {
+    state: () => state,
+    selected: () => current,
+    put,
+    history,
+    notify,
+    stills,
+  });
+  stills.changed(() => {
+    slot.draw();
+    artwork.draw();
+  });
   const trim = trimming({
     selected: () => current,
     state: () => state,
@@ -634,8 +647,13 @@ async function start() {
     (job) => {
       work.receive(job);
       voice.observe(job);
+      // Every word of a stills job means its set moved.
+      if (job.kind === "stills") void stills.refresh();
     },
-    work.refresh,
+    () => {
+      void work.refresh();
+      void stills.refresh();
+    },
   );
   shortcuts(withRetry(retry, edit));
   function tick(stamp: number) {

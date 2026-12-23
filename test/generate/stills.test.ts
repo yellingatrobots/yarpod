@@ -2,7 +2,7 @@
 // framing, and three alternates each end on their own: a refusal of one leaves
 // the other two.
 // Method: the pure parts directly; the Codex path with a stand-in `codex` on PATH.
-import { chmod, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -133,6 +133,19 @@ if (mode === "hang") {
   process.exit(1);
 } else {
   let refuse = false;
+  if (mode === "one-slow") {
+    // The first run to take the mark waits until the test lets it go.
+    let slow = false;
+    try {
+      fs.mkdirSync(path.join(home, "slow"));
+      slow = true;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    while (slow && !fs.existsSync(path.join(home, "go"))) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
   if (mode === "refuse-one") {
     try {
       fs.mkdirSync(path.join(home, "refused"));
@@ -227,6 +240,62 @@ describe("generateStills with a stand-in codex", () => {
     expect(hung[0]).toMatchObject({ kind: "failed", error: /passed its deadline of 0\.3 s/ });
   });
 
+  it("tells a watcher that the runs started, then each alternate once as it ends", async () => {
+    process.env.FAKE_CODEX_MODE = "refuse-one";
+    const told: string[] = [];
+    const settled = new Map<number, string>();
+    const alternates = await generateStills(
+      { ...request(), count: 5 },
+      { codexHome },
+      {
+        started: () => told.push("started"),
+        settled(index, alternate) {
+          expect(settled.has(index)).toBe(false);
+          settled.set(index, alternate.kind);
+          told.push("settled");
+        },
+      },
+    );
+    expect(told).toEqual(["started", "settled", "settled", "settled", "settled", "settled"]);
+    expect(alternates.map((alternate, index) => settled.get(index) === alternate.kind)).toEqual(
+      Array.from({ length: 5 }, () => true),
+    );
+    expect(alternates.filter((alternate) => alternate.kind === "refused")).toHaveLength(1);
+  });
+
+  it("tells a watcher of each alternate when its own run ends, while another still runs", async () => {
+    process.env.FAKE_CODEX_MODE = "one-slow";
+    const settled: number[] = [];
+    let twoEnded = () => {};
+    const two = new Promise<void>((done) => (twoEnded = done));
+    const all = generateStills(
+      { ...request(), count: 3 },
+      { codexHome, deadlineMs: 20_000 },
+      {
+        settled(index) {
+          settled.push(index);
+          if (settled.length === 2) twoEnded();
+        },
+      },
+    );
+    await two;
+    // Two pictures are there and were told of. The third agent has not ended.
+    expect(settled).toHaveLength(2);
+    expect(await readdir(outDir)).toHaveLength(2);
+    await writeFile(join(codexHome, "go"), "");
+    const alternates = await all;
+    expect(alternates.map((alternate) => alternate.kind)).toEqual(["image", "image", "image"]);
+    expect(settled.toSorted((a, b) => a - b)).toEqual([0, 1, 2]);
+  });
+
+  it("tells a watcher nothing about a request it cannot run", async () => {
+    const told: string[] = [];
+    await expect(
+      generateStills({ ...request(), count: 7 }, { codexHome }, { started: () => told.push("x") }),
+    ).rejects.toThrow(/1 to 6 alternates, not 7/);
+    expect(told).toEqual([]);
+  });
+
   it("does not hand codex the Comfy key", async () => {
     process.env.COMFY_CLOUD_API_KEY = "comfy-key-9f3a71c2";
     process.env.FAKE_CODEX_MODE = "leak-environment";
@@ -267,5 +336,14 @@ describe("generateStills with a stand-in codex", () => {
       generateStills({ ...request(), references: ["/no/such/reference.png"] }),
     ).rejects.toThrow(/reference image not found/);
     await expect(readFile(join(codexHome, "calls.jsonl"), "utf8")).rejects.toThrow(/ENOENT/);
+  });
+
+  it("says a reference is not found only when it is not there: another failure is told as it is", async () => {
+    // A link to itself is there and cannot be read.
+    const loop = join(outDir, "loop.png");
+    await symlink(loop, loop);
+    const asked = generateStills({ ...request(), references: [loop] });
+    await expect(asked).rejects.toThrow(/ELOOP/);
+    await expect(asked).rejects.not.toThrow(/reference image not found/);
   });
 });

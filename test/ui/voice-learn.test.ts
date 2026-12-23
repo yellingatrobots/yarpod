@@ -54,6 +54,7 @@ function session(failure?: Error) {
         expect(kind).toBe("voice-over");
         requests.push({ url, method: "POST", body });
         finishes.push(watch!.finish);
+        return "voice-over-1";
       },
     },
     {

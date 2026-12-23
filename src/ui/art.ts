@@ -1,8 +1,18 @@
 import { emptyArt } from "../core/defaults.ts";
 import type { ArtDecision, Decision } from "../core/types.ts";
-import { get, post, type Candidate, type Job } from "./api.ts";
+import { get, post, type StillsSet } from "./api.ts";
 import type { Jobs } from "./jobs.ts";
 import { failure, fileUrl } from "./models.ts";
+import {
+  agentTile,
+  countField,
+  generateLabel,
+  pickedFile,
+  staleNotice,
+  stillsStatus,
+  tileDrawer,
+  type StillSets,
+} from "./stills.ts";
 import { el, errorText, esc, icon, panel } from "./view.ts";
 
 export const ART_KINDS = ["cover", "thumbnail"] as const;
@@ -11,7 +21,6 @@ export type Pending = "enhance" | "stills" | "pick";
 interface Part {
   /** The newest filed picture, as the server names it. */
   filed: string | null;
-  candidates?: Candidate[];
   /** Where each candidate picked in this page was filed, by the candidate's file. */
   picks: Map<string, string>;
   /** The prompt as the art decision held it when the panel last looked. */
@@ -46,22 +55,23 @@ export interface ArtActions {
   readonly decisions: () => readonly Decision[];
   /** Saves a decision. Nothing comes back when it was not saved; the reason has then been shown. */
   readonly put: (decision: Decision) => Promise<Decision | undefined>;
+  /** The sets of stills as the server holds them. */
+  readonly stills: StillSets;
 }
 
-/** A refusal or a failure takes the place of its picture. A filed candidate cannot be filed twice. */
-export function artCandidates(
-  candidates: readonly Candidate[],
-  picks: ReadonlyMap<string, string>,
-  busy: boolean,
-) {
-  return candidates
-    .map((result, index) => {
-      if (!("file" in result)) return `<span>${failure(result)}</span>`;
-      const filed = picks.has(result.file);
-      return `<button data-candidate="${index}" aria-pressed="${filed}" ${filed || busy ? "disabled" : ""} title="${esc(result.reply)}">
+/**
+ * One tile for each alternate of a set. A refusal or a failure takes the place
+ * of its picture, and an agent still at work the place of what it will make.
+ * A filed candidate cannot be filed twice.
+ */
+export function artTiles(set: StillsSet, picks: ReadonlyMap<string, string>, busy: boolean) {
+  return set.candidates.map((result, index) => {
+    if (result === null) return agentTile(set, index);
+    if (!("file" in result)) return `<span>${failure(result)}</span>`;
+    const filed = picks.has(result.file);
+    return `<button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="${filed}" ${filed || busy ? "disabled" : ""} title="${esc(result.reply)}">
       <img src="${fileUrl(result.file)}" alt="Candidate ${index + 1}"><b>${filed ? "Filed" : `File ${index + 1}`}</b></button>`;
-    })
-    .join("");
+  });
 }
 
 export function artFiled(kind: ArtKind, filed: string | null) {
@@ -69,21 +79,24 @@ export function artFiled(kind: ArtKind, filed: string | null) {
   return `<img src="${fileUrl(filed)}" alt="Filed ${labels[kind].toLowerCase()}"><small>Filed at ${esc(filed)}</small>`;
 }
 
-function partMarkup(kind: ArtKind) {
+function partMarkup(kind: ArtKind, count: number) {
   const id = `art-${kind}-prompt`;
   return `<section data-art="${kind}"><h3>${labels[kind]}</h3><div class="filed"></div>
     <div class="row"><label for="${id}">Prompt</label><span class="grow"></span>
     <button data-art-act="enhance">${icon("magic")}Enhance</button><button data-art-act="undo">Undo</button></div>
     <textarea id="${id}" maxlength="20000" rows="2"></textarea>
-    <button class="soft" data-art-act="stills">Generate 3</button>
+    <div class="stills-ask"><button class="soft" data-art-act="stills"></button>${countField(count)}</div>
+    <p class="stills-status" role="status"></p>
     <div class="candidates"></div><p class="message" role="status"></p></section>`;
 }
 
 /**
  * Start a part's stills job, once. Returns whether one was started. The part
  * is marked from the click, before the prompt is saved, so a second click
- * while the save is on its way starts nothing. The mark stays on the part
- * until its job ends; it is taken off here only when no job was started.
+ * while the save is on its way starts nothing. The mark is taken off when the
+ * job was asked for or was not: from then on the server's set says whether
+ * stills are being made, so nothing in this page can hold the button for
+ * a job whose end it never hears of.
  */
 export async function startStillsOnce(
   pending: Set<Pending>,
@@ -98,17 +111,13 @@ export async function startStillsOnce(
   if (pending.has("stills")) return false;
   pending.add("stills");
   steps.changed();
-  let started = false;
   try {
     if (!(await steps.save())) return false;
     await steps.start();
-    started = true;
     return true;
   } finally {
-    if (!started) {
-      pending.delete("stills");
-      steps.changed();
-    }
+    pending.delete("stills");
+    steps.changed();
   }
 }
 
@@ -120,12 +129,13 @@ export function art(jobs: Jobs, actions: ArtActions) {
   const { notify } = actions;
   const root = el("#artwork");
   const body = el("#art-parts");
-  body.innerHTML = ART_KINDS.map(partMarkup).join("");
+  body.innerHTML = ART_KINDS.map((kind) => partMarkup(kind, actions.stills.count)).join("");
   const parts: Record<ArtKind, Part> = {
     cover: { filed: null, picks: new Map(), stored: "", pending: new Set(), message: "" },
     thumbnail: { filed: null, picks: new Map(), stored: "", pending: new Set(), message: "" },
   };
   const shown = new Map<ArtKind, string>();
+  const drawTiles = tileDrawer();
   const within = <T extends HTMLElement>(kind: ArtKind, selector: string) =>
     el<T>(`#artwork [data-art="${kind}"] ${selector}`);
 
@@ -136,17 +146,26 @@ export function art(jobs: Jobs, actions: ArtActions) {
     within<HTMLTextAreaElement>(kind, "textarea").readOnly = enhancing;
     button("enhance").innerHTML = `${icon("magic")}${enhancing ? "Enhancing…" : "Enhance"}`;
     button("enhance").disabled = button("undo").disabled = enhancing;
-    button("stills").disabled = enhancing || part.pending.has("stills");
-    button("stills").textContent = part.pending.has("stills") ? "Generating…" : "Generate 3";
+    const set = actions.stills.of({ art: kind });
+    const making = part.pending.has("stills") || actions.stills.making({ art: kind });
+    button("stills").disabled = enhancing || making;
+    button("stills").textContent = generateLabel(actions.stills.count, making);
+    const count = within<HTMLInputElement>(kind, '[name="stillCount"]');
+    count.disabled = making;
+    if (document.activeElement !== count) count.value = String(actions.stills.count);
     // The pictures are replaced only when they change, so they do not load again on every draw.
     const filed = artFiled(kind, part.filed);
-    const gallery = artCandidates(part.candidates ?? [], part.picks, part.pending.has("pick"));
-    const html = JSON.stringify([filed, gallery]);
-    if (shown.get(kind) !== html) {
+    if (shown.get(kind) !== filed) {
       within(kind, ".filed").innerHTML = filed;
-      within(kind, ".candidates").innerHTML = gallery;
-      shown.set(kind, html);
+      shown.set(kind, filed);
     }
+    drawTiles(
+      within(kind, ".candidates"),
+      set?.job ?? "",
+      set ? artTiles(set, part.picks, part.pending.has("pick")) : [],
+    );
+    within(kind, ".stills-status").innerHTML =
+      staleNotice(actions.stills.stale) + stillsStatus(set, Date.now());
     within(kind, ".message").textContent = part.message;
   }
   /**
@@ -204,17 +223,13 @@ export function art(jobs: Jobs, actions: ArtActions) {
       draw(kind);
     }
   }
-  function finished(kind: ArtKind, job: Job) {
-    const part = parts[kind];
-    part.pending.delete("stills");
-    if (job.state === "failed") part.message = job.message ?? "Job failed";
-    if (job.state === "done" && job.kind === "stills") part.candidates = job.result.candidates;
-    draw(kind);
-  }
   async function stills(kind: ArtKind) {
     const part = parts[kind];
     const prompt = within<HTMLTextAreaElement>(kind, "textarea").value;
     if (!prompt.trim()) return notify("Write a prompt first.");
+    if (!actions.stills.take(within(kind, '[name="stillCount"]'))) return;
+    // The number asked for is the one in the box at the click, whatever it is changed to after.
+    const count = actions.stills.count;
     try {
       await startStillsOnce(part.pending, {
         changed: () => draw(kind),
@@ -223,12 +238,9 @@ export function art(jobs: Jobs, actions: ArtActions) {
         start: async () => {
           part.message = "";
           draw(kind);
-          await jobs.start(
-            "stills",
-            `/api/art/${kind}/stills`,
-            { prompt, count: 3 },
-            { finish: (job) => finished(kind, job) },
-          );
+          const job = await jobs.start("stills", `/api/art/${kind}/stills`, { prompt, count });
+          // The set is the server's from here: its status line says how it goes and ends.
+          actions.stills.expect({ art: kind }, job, prompt, count);
         },
       });
     } catch (error) {
@@ -236,19 +248,18 @@ export function art(jobs: Jobs, actions: ArtActions) {
       draw(kind);
     }
   }
-  async function pick(kind: ArtKind, index: number) {
+  async function pick(kind: ArtKind, index: number, job: string | undefined) {
     const part = parts[kind];
-    const result = part.candidates?.[index];
-    if (!result || !("file" in result) || part.picks.has(result.file) || part.pending.has("pick"))
-      return;
+    // A click that waited files nothing from a set that took the place of its own.
+    const still = pickedFile(actions.stills.of({ art: kind }), job, index);
+    if (still === null) return notify("These stills changed. Pick again.");
+    if (part.picks.has(still) || part.pending.has("pick")) return;
     part.pending.add("pick");
     part.message = "Filing…";
     draw(kind);
     try {
-      const { file } = await post<{ file: string }>(`/api/art/${kind}/pick`, {
-        still: result.file,
-      });
-      part.picks.set(result.file, file);
+      const { file } = await post<{ file: string }>(`/api/art/${kind}/pick`, { still });
+      part.picks.set(still, file);
       part.filed = file;
       part.message = "";
     } catch (error) {
@@ -268,6 +279,8 @@ export function art(jobs: Jobs, actions: ArtActions) {
   }
   body.onchange = (event) => {
     const box = event.target;
+    if (box instanceof HTMLInputElement && box.name === "stillCount")
+      return void actions.stills.take(box);
     if (!(box instanceof HTMLTextAreaElement)) return;
     const kind = ART_KINDS.find((name) => box.closest(`[data-art="${name}"]`));
     if (kind) void write(kind, box.value);
@@ -278,7 +291,8 @@ export function art(jobs: Jobs, actions: ArtActions) {
     const kind = ART_KINDS.find((name) => button?.closest(`[data-art="${name}"]`));
     if (!button || !kind) return;
     const act = button.dataset.artAct;
-    if (button.dataset.candidate !== undefined) void pick(kind, Number(button.dataset.candidate));
+    if (button.dataset.candidate !== undefined)
+      void pick(kind, Number(button.dataset.candidate), button.dataset.job);
     else if (act === "enhance") void enhance(kind);
     else if (act === "stills") void stills(kind);
     else if (act === "undo") void undo(kind);
@@ -287,7 +301,8 @@ export function art(jobs: Jobs, actions: ArtActions) {
     panel(root.hidden ? "artwork" : undefined);
     if (!root.hidden) void load();
   };
-  for (const kind of ART_KINDS) draw(kind);
+  const drawAll = () => ART_KINDS.forEach(draw);
+  drawAll();
   sync();
-  return { sync };
+  return { sync, draw: drawAll };
 }

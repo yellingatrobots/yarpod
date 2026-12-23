@@ -7,7 +7,7 @@
 // counts its calls; for the master, a stand-in program.
 import { chmod, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComfyClient } from "../../src/generate/index.ts";
 import { fileVideo } from "../../src/generate/index.ts";
 import { assetsDirOf, openGeneration } from "../../src/server/generation.ts";
@@ -137,6 +137,16 @@ describe("generation", () => {
       job: "stills-1",
       kind: "stills",
       state: "running",
+      progress: 0,
+    });
+    // The stand-in tells no watcher anything, so the job says only that it waits.
+    expect(await events.next()).toEqual({
+      type: "job",
+      job: "stills-1",
+      kind: "stills",
+      state: "running",
+      progress: 0,
+      message: "3 agents waiting for a turn",
     });
     const done = await events.next();
     events.close();
@@ -153,6 +163,7 @@ describe("generation", () => {
       job: "stills-1",
       kind: "stills",
       state: "done",
+      progress: 1,
       result: {
         candidates: [
           { file: join(request.outDir, "the_tax_audit_1.png"), reply: "A hand." },
@@ -378,6 +389,52 @@ console.log(JSON.stringify({ type: "thread.started", thread_id: "t-1" }));
 fs.writeFileSync(args[args.indexOf("-o") + 1], "I can't create that image.\\n");
 `;
 
+/** A Codex that refuses, but not before the test's file is there. */
+const WAITING_CODEX = `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+console.log(JSON.stringify({ type: "thread.started", thread_id: "t-" + process.pid }));
+function end() {
+  if (!fs.existsSync(process.env.YARPOD_TEST_GO)) return setTimeout(end, 20);
+  fs.writeFileSync(args[args.indexOf("-o") + 1], "I can't create that image.\\n");
+}
+end();
+`;
+
+describe("a set of stills that waits its turn", () => {
+  it("starts its agents, and tells its watcher so, only when one of the two sets before it has ended", async () => {
+    const dir = await tempDir("turn");
+    const codex = join(dir, "codex");
+    await writeFile(codex, WAITING_CODEX);
+    await chmod(codex, 0o755);
+    const go = join(dir, "go");
+    const generate = openGeneration({
+      stateDir: dir,
+      stills: {
+        codex,
+        codexHome: dir,
+        deadlineMs: 20_000,
+        environment: { ...process.env, YARPOD_TEST_GO: go },
+      },
+    });
+    const started: number[] = [];
+    const set = (n: number) =>
+      generate.stills(
+        { kind: "cover", prompt: "Two hosts.", count: 1, outDir: join(dir, `out-${n}`), name: "c" },
+        { started: () => started.push(n) },
+      );
+    const sets = [set(1), set(2), set(3)];
+    await vi.waitFor(() => expect(started).toEqual([1, 2]));
+    // Time enough for the third to start, were nothing holding it.
+    await new Promise((done) => setTimeout(done, 200));
+    expect(started).toEqual([1, 2]);
+    await writeFile(go, "");
+    const ended = await Promise.all(sets);
+    expect(started).toEqual([1, 2, 3]);
+    expect(ended.map(([alternate]) => alternate?.kind)).toEqual(["refused", "refused", "refused"]);
+  });
+});
+
 describe("what a stills request sends", () => {
   it("is the text Codex is handed for the image model, with the owner's prompt in it", async () => {
     const dir = await tempDir("sent");
@@ -404,9 +461,16 @@ describe("what a stills request sends", () => {
     expect(sent).toContain("Primary request: Two plush hosts on a couch.");
     expect(sent.length).toBeGreaterThan(request.prompt.length + 200);
 
-    expect(await generate.stills(request)).toEqual([
+    // A watcher is told through the queue the set waits its turn in.
+    const told: unknown[] = [];
+    const watch = {
+      started: () => told.push("started"),
+      settled: (index: number, alternate: { kind: string }) => told.push([index, alternate.kind]),
+    };
+    expect(await generate.stills(request, watch)).toEqual([
       { kind: "refused", words: "I can't create that image." },
     ]);
+    expect(told).toEqual(["started", [0, "refused"]]);
     expect(await readFile(handed, "utf8")).toContain(sent);
   });
 });

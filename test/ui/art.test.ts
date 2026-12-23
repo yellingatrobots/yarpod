@@ -1,13 +1,14 @@
 // Goal: in the Art panel a refusal or a failure stands where its picture
-// would, in order, and a candidate that was filed cannot be filed again.
+// would, in order, an agent still at work stands where its picture will, and
+// a candidate that was filed cannot be filed again.
 // Method: the markup the panel builds, read as text; no browser.
 import { expect, it } from "vitest";
-import type { Candidate } from "../../src/ui/api.ts";
+import type { Candidate, StillsSet } from "../../src/ui/api.ts";
 import { emptyArt, emptySlot } from "../../src/core/index.ts";
 import type { Decision } from "../../src/core/types.ts";
 import {
-  artCandidates,
   artFiled,
+  artTiles,
   artPrompt,
   artWithPrompt,
   startStillsOnce,
@@ -23,6 +24,30 @@ const candidates: Candidate[] = [
   { failed: "codex exited with 1" },
   { file: "/state/generated/stills-a/podcast_cover_4.png", reply: "" },
 ];
+
+const setOf = (list: StillsSet["candidates"], state: StillsSet["state"] = "done"): StillsSet => ({
+  for: { art: "cover" },
+  job: "stills-1",
+  state,
+  prompt: "Two plush hosts.",
+  time: "2026-12-16T12:00:00.000Z",
+  candidates: list,
+});
+const artCandidates = (...[list, picks, busy]: [Candidate[], Map<string, string>, boolean]) =>
+  artTiles(setOf(list), picks, busy).join("");
+
+it("has one tile for each alternate, an agent at work in the place of a picture not made yet", () => {
+  const tiles = artTiles(
+    setOf([candidates[0]!, null, candidates[2]!, null], "running"),
+    new Map(),
+    false,
+  );
+  expect(tiles).toHaveLength(4);
+  expect(tiles[0]).toContain('data-candidate="0"');
+  expect(tiles[1]).toBe('<span class="agent running"><b>Agent 2</b>working…</span>');
+  expect(tiles[2]).toBe("<span>Failed: codex exited with 1</span>");
+  expect(tiles[3]).toContain("Agent 4");
+});
 
 it("shows a refusal and a failure in the place of their pictures", () => {
   const html = artCandidates(candidates, new Map(), false);
@@ -46,8 +71,8 @@ it("shows a refusal and a failure in the place of their pictures", () => {
 it("marks a filed candidate and takes no second click on it, nor any while one is being filed", () => {
   const first = "/state/generated/stills-a/podcast_cover_1.png";
   const filed = artCandidates(candidates, new Map([[first, "/library/podcast_cover.png"]]), false);
-  expect(filed).toMatch(/data-candidate="0" aria-pressed="true" disabled/);
-  expect(filed).toMatch(/data-candidate="3" aria-pressed="false" {2}title/);
+  expect(filed).toMatch(/data-candidate="0" data-job="stills-1" aria-pressed="true" disabled/);
+  expect(filed).toMatch(/data-candidate="3" data-job="stills-1" aria-pressed="false" {2}title/);
   expect(filed).toContain("<b>Filed</b>");
   expect(filed).toContain("<b>File 4</b>");
   expect(artCandidates(candidates, new Map(), true).match(/disabled/g)).toHaveLength(2);
@@ -129,21 +154,20 @@ it("is not listed among the decisions, and a proposal is not shown as removing i
   });
 });
 
-/** A part's Generate, with a prompt save that ends when the test says. */
+/** A part's Generate, with a prompt save and a request for the job that end when the test says. */
 function generate() {
   const pending = new Set<Pending>();
   const saves: ((saved: boolean) => void)[] = [];
-  let jobs = 0;
+  const asks: (() => void)[] = [];
   const click = () =>
     startStillsOnce(pending, {
       save: () => new Promise<boolean>((done) => saves.push(done)),
-      start: async () => {
-        jobs += 1;
-      },
+      start: () => new Promise<void>((done) => asks.push(done)),
       changed: () => {},
     });
-  return { pending, saves, click, jobs: () => jobs };
+  return { pending, saves, asks, click, jobs: () => asks.length };
 }
+const turn = () => new Promise<void>((done) => setTimeout(done, 0));
 
 it("starts one stills job for two clicks while the prompt is being saved", async () => {
   const part = generate();
@@ -152,11 +176,17 @@ it("starts one stills job for two clicks while the prompt is being saved", async
   // The button is marked from the first click, before the save has ended.
   expect(part.pending.has("stills")).toBe(true);
   for (const saved of part.saves) saved(true);
+  await turn();
+  // Still marked while the job is being asked for: a third click starts nothing.
+  expect(part.pending.has("stills")).toBe(true);
+  expect(await part.click()).toBe(false);
+  for (const asked of part.asks) asked();
   expect(await Promise.all([first, second])).toEqual([true, false]);
   expect(part.jobs()).toBe(1);
   expect(part.saves).toHaveLength(1);
-  // The mark stays until the job ends.
-  expect(part.pending.has("stills")).toBe(true);
+  // From here the server's set says whether stills are being made. The page
+  // holds no mark for a job whose end it may never hear of.
+  expect(part.pending.has("stills")).toBe(false);
 });
 
 it("takes the mark off when the prompt was not saved or the job did not start, so Generate can be clicked again", async () => {

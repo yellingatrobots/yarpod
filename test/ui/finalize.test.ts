@@ -32,6 +32,7 @@ function session(failure?: Error) {
         expect(body).toEqual({});
         if (failure) throw failure;
         finishes.push(watch!.finish);
+        return "finalize-1";
       },
     },
     (id) => changes.push(id),

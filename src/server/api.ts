@@ -126,6 +126,25 @@ export type StillCandidate =
   | { readonly refused: string }
   | { readonly failed: string };
 
+/** What a set of stills is for: a slot's decision, or the episode's cover or thumbnail. */
+export type StillsTarget = { readonly slot: string } | { readonly art: "cover" | "thumbnail" };
+
+/** The newest set of stills for one target. `GET /api/stills` lists one for each target. */
+export interface StillsView {
+  readonly for: StillsTarget;
+  readonly job: string;
+  /** `waiting` until its turn comes among the sets being made. */
+  readonly state: "waiting" | "running" | "done" | "failed";
+  /** The owner's prompt, as the set was asked for. */
+  readonly prompt: string;
+  /** When the set was asked for. Of a set of an earlier run: when it ended. */
+  readonly time: string;
+  /** One for each alternate, in order. Null while that alternate's agent has not ended. */
+  readonly candidates: readonly (StillCandidate | null)[];
+  /** Why the set as a whole failed, when it did. */
+  readonly error?: string;
+}
+
 /** How one model of a bake-off ended: with a video, a refusal in its words, or a failure. */
 export type BakeoffResult = { readonly model: string; readonly seconds: number } & (
   { readonly media: Media } | { readonly refused: string } | { readonly failed: string }

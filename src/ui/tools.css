@@ -539,6 +539,76 @@ meter::-moz-meter-bar {
   aspect-ratio: 16/9;
   object-fit: contain;
 }
+/* An alternate whose agent has not ended holds the place of its picture. */
+:is(#candidates, .candidates) .agent {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 2px;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+  color: var(--muted);
+  border-style: dashed;
+}
+#artwork [data-art="cover"] .candidates .agent {
+  aspect-ratio: 1;
+}
+.agent.running {
+  animation: agent-working 1.4s ease-in-out infinite;
+}
+.agent.failed {
+  color: var(--coral);
+}
+@keyframes agent-working {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent.running {
+    animation: none;
+  }
+}
+.stills-ask {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.stills-ask > button {
+  flex: 1;
+}
+.still-count {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.still-count input {
+  width: 52px;
+  margin: 0;
+  padding: 4px;
+  color: var(--ink);
+}
+.stills-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.stills-status:empty {
+  display: none;
+}
+.stills-status .stale {
+  display: block;
+  color: var(--coral);
+}
+.stills-status .stale button {
+  display: inline;
+  padding: 2px 6px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+}
 #artwork {
   width: min(565px, calc(100vw - 40px));
 }

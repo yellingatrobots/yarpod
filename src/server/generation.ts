@@ -30,6 +30,7 @@ import type {
   JobKind,
   StillAlternate,
   StillsRequest,
+  StillsWatch,
   VideoOutcome,
   VideoRequest,
 } from "../generate/index.ts";
@@ -52,7 +53,8 @@ export interface GenerateDeps {
   ledger(): LedgerView;
   /** The whole text the image model is handed for a stills request: the owner's prompt in its scaffold. */
   sent(request: Pick<StillsRequest, "kind" | "prompt" | "references" | "title">): string;
-  stills(request: StillsRequest): Promise<StillAlternate[]>;
+  /** `watch` is told when the set's turn comes and as each alternate ends. */
+  stills(request: StillsRequest, watch?: StillsWatch): Promise<StillAlternate[]>;
   /** A CeilingError when it does not fit under the ceiling; nothing is sent. */
   video(request: VideoRequest): Promise<VideoOutcome>;
   /** One entry per model, in the order given. A CeilingError when the set does not fit. */
@@ -180,8 +182,8 @@ export function openGeneration(options: GenerationOptions): GenerateDeps {
 
     sent: scaffold,
 
-    stills(request) {
-      return inTurn("stills", request.name, () => generateStills(request, options.stills));
+    stills(request, watch) {
+      return inTurn("stills", request.name, () => generateStills(request, options.stills, watch));
     },
 
     video(request) {

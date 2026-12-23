@@ -12,6 +12,7 @@ import { copyFile, mkdir, mkdtemp, open, readdir, readFile, rm, stat } from "nod
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { assert } from "../core/assert.ts";
+import { STILLS_COUNT_DEFAULT, STILLS_COUNT_MAX } from "../core/rules.ts";
 import { apiKeyIfAny, KEY_NAME } from "./comfy.ts";
 import { messageOf, redactorOf } from "./redact.ts";
 import type { Redact } from "./redact.ts";
@@ -20,9 +21,6 @@ import { runProgram } from "./run.ts";
 export const STILL_KINDS = ["bumper", "closing", "cover", "thumbnail"] as const;
 export type StillKind = (typeof STILL_KINDS)[number];
 
-export const STILL_COUNT_DEFAULT = 3;
-/** More alternates than this at once is a mistake, not a wish. */
-const STILL_COUNT_MAX = 6;
 /** Codex's image tool takes at most this many reference images. */
 const REFERENCES_MAX = 5;
 /** One `codex exec` with an image generation ends well inside this. */
@@ -213,6 +211,14 @@ export interface StillsOptions {
   readonly environment?: NodeJS.ProcessEnv;
 }
 
+/** Told as a set of alternates moves, so its state can be shown before the set ends. */
+export interface StillsWatch {
+  /** The set's Codex runs were started: it no longer waits for anything. */
+  readonly started?: () => void;
+  /** One alternate ended. Each index is told once, in the order the runs end. */
+  readonly settled?: (index: number, alternate: StillAlternate) => void;
+}
+
 /** What one Codex run is given, settled once for a set of alternates. */
 interface CodexRun {
   readonly codex: string;
@@ -331,6 +337,23 @@ async function generateOne(
   }
 }
 
+/** The request's reference images as absolute paths, each one a file that is there. */
+async function referencesOf(request: StillPrompt): Promise<string[]> {
+  const references = (request.references ?? []).map((path) => resolve(path));
+  if (references.length > REFERENCES_MAX) {
+    throw new Error(`Codex takes at most ${REFERENCES_MAX} reference images`);
+  }
+  for (const path of references) {
+    const info = await stat(path).catch((error: unknown) => {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "ENOENT" || code === "ENOTDIR") return null;
+      throw error;
+    });
+    if (info === null || !info.isFile()) throw new Error(`reference image not found: ${path}`);
+  }
+  return references;
+}
+
 /**
  * Make `count` alternates of one still at once. The result has one entry per
  * alternate, in order; the files are `<outDir>/<name>_<n>.<ext>`.
@@ -338,23 +361,17 @@ async function generateOne(
 export async function generateStills(
   request: StillsRequest,
   options: StillsOptions = {},
+  watch: StillsWatch = {},
 ): Promise<StillAlternate[]> {
-  const count = request.count ?? STILL_COUNT_DEFAULT;
-  if (!Number.isInteger(count) || count < 1 || count > STILL_COUNT_MAX) {
-    throw new Error(`a still has 1 to ${STILL_COUNT_MAX} alternates, not ${count}`);
+  const count = request.count ?? STILLS_COUNT_DEFAULT;
+  if (!Number.isInteger(count) || count < 1 || count > STILLS_COUNT_MAX) {
+    throw new Error(`a still has 1 to ${STILLS_COUNT_MAX} alternates, not ${count}`);
   }
   if (request.prompt.trim() === "") throw new Error("the still prompt is empty");
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(request.name)) {
     throw new Error(`a name is letters, digits, _ and -: "${request.name}"`);
   }
-  const references = (request.references ?? []).map((path) => resolve(path));
-  if (references.length > REFERENCES_MAX) {
-    throw new Error(`Codex takes at most ${REFERENCES_MAX} reference images`);
-  }
-  for (const path of references) {
-    const info = await stat(path).catch(() => null);
-    if (info === null || !info.isFile()) throw new Error(`reference image not found: ${path}`);
-  }
+  const references = await referencesOf(request);
   const environment = options.environment ?? process.env;
   const key = await apiKeyIfAny(environment);
   const redact: Redact = key === null ? (text) => text : redactorOf(key);
@@ -368,10 +385,18 @@ export async function generateStills(
   const outDir = resolve(request.outDir);
   await mkdir(outDir, { recursive: true });
   const instructions = codexInstructions(scaffold({ ...request, references }), references);
-  const alternates = Array.from({ length: count }, (_, index) =>
-    generateOne(instructions, join(outDir, `${request.name}_${index + 1}`), settled).catch(
-      (error: unknown): StillAlternate => ({ kind: "failed", error: redact(messageOf(error)) }),
-    ),
-  );
+  watch.started?.();
+  const alternates = Array.from({ length: count }, async (_, index) => {
+    const alternate = await generateOne(
+      instructions,
+      join(outDir, `${request.name}_${index + 1}`),
+      settled,
+    ).catch((error: unknown): StillAlternate => ({
+      kind: "failed",
+      error: redact(messageOf(error)),
+    }));
+    watch.settled?.(index, alternate);
+    return alternate;
+  });
   return Promise.all(alternates);
 }

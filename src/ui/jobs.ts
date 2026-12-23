@@ -176,6 +176,7 @@ export function jobs(
     }
     if (!book.latest.has(job)) receive({ type: "job", job, kind, state: "running" });
     else draw();
+    return job;
   }
   el("#jobs").onclick = () => {
     panel(tray.hidden ? "tray" : undefined);

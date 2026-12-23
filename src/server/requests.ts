@@ -1,5 +1,6 @@
 /** The bodies of the routes that start work, from untrusted JSON to typed values. */
 import type { RunnerChoice } from "../assist/index.ts";
+import { STILLS_COUNT_MAX } from "../core/rules.ts";
 import { RequestError } from "./ops.ts";
 
 export const RUNNERS = ["claude", "codex"] as const satisfies readonly RunnerChoice[];
@@ -79,8 +80,11 @@ export function parseEnhance(value: unknown): {
 export function parseStills(value: unknown): { prompt: string; count?: number } {
   const fields = fieldsOf(value);
   const count = fields.count;
-  if (count !== undefined && (typeof count !== "number" || !Number.isInteger(count) || count < 1)) {
-    throw new RequestError(400, "count is not a whole number from 1");
+  if (
+    count !== undefined &&
+    (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > STILLS_COUNT_MAX)
+  ) {
+    throw new RequestError(400, `count is not a whole number from 1 to ${STILLS_COUNT_MAX}`);
   }
   return { prompt: textOf(fields, "prompt"), ...(count === undefined ? {} : { count }) };
 }

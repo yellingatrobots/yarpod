@@ -10,7 +10,7 @@ import { pipeline } from "node:stream/promises";
 import type { RunnerChoice } from "../assist/index.ts";
 import type { FilePeaks, FinePeaks } from "../ingest/index.ts";
 import { assert } from "../core/assert.ts";
-import { CHUNK_FRAMES, OUTPUT_WIDTH } from "../core/rules.ts";
+import { CHUNK_FRAMES, OUTPUT_WIDTH, STILLS_COUNT_DEFAULT } from "../core/rules.ts";
 import { range, type Frame, type Range } from "../core/time.ts";
 import type {
   ChunkRequest,
@@ -32,6 +32,7 @@ import {
   type ServerEvent,
   type State,
   type StillCandidate,
+  type StillsTarget,
 } from "./api.ts";
 import { ART, fileArt, newestArt, type ArtKind } from "./art.ts";
 import type { Enhance, SetupFor } from "./deps.ts";
@@ -68,6 +69,7 @@ import {
 } from "./requests.ts";
 import { readSettings, saveSettings } from "./settings.ts";
 import { createStatic } from "./static.ts";
+import { createStillSets } from "./stills.ts";
 import type { Store } from "./store.ts";
 import { finalizeKeepDirOf, notFinalized, rawPathOf, type Recording, type Voice } from "./voice.ts";
 import { createWithout } from "./without.ts";
@@ -704,41 +706,94 @@ export function createApp(deps: AppDeps): App {
     return mkdtemp(join(deps.dirs.generated, `${kind}-`));
   }
 
-  /** A `stills` job: alternates of one kind, each ending as a picture, a refusal or a failure. */
+  /** The newest set of stills for each slot and each kind of art: `./stills.ts`. */
+  const stillSets = createStillSets({
+    eventsPath: join(store.dir, "events.jsonl"),
+    now: deps.now,
+    log: deps.log,
+  });
+
+  type StillAlternate = Awaited<ReturnType<GenerateDeps["stills"]>>[number];
+
+  function candidateOf(alternate: StillAlternate): StillCandidate {
+    if (alternate.kind === "image") return { file: alternate.file, reply: alternate.reply };
+    if (alternate.kind === "refused") return { refused: alternate.words };
+    return { failed: alternate.error };
+  }
+
+  /**
+   * A `stills` job: alternates of one kind, each made by its own agent and
+   * ending as a picture, a refusal or a failure. The set is shown from the
+   * moment it is asked for, and each alternate as its agent ends.
+   */
   function stillsJob(
     kind: Parameters<GenerateDeps["stills"]>[0]["kind"],
     name: string,
     request: { prompt: string; count?: number },
-    target: { readonly slot: string } | { readonly art: ArtKind },
+    target: StillsTarget,
   ): { job: string } {
+    if (stillSets.busy(target)) {
+      throw new RequestError(409, "stills for this are still being made");
+    }
     const asked = { kind, prompt: request.prompt };
+    const count = request.count ?? STILLS_COUNT_DEFAULT;
     // The owner's prompt goes out inside a scaffold; the log keeps both.
     const sent = deps.generate.sent(asked);
-    const job = startLogged("stills", {
-      work: async () => {
-        const alternates = await deps.generate.stills({
-          ...asked,
-          ...(request.count === undefined ? {} : { count: request.count }),
-          outDir: await scratch("stills"),
-          name,
-        });
-        const candidates = alternates.map((alternate): StillCandidate => {
-          if (alternate.kind === "image") return { file: alternate.file, reply: alternate.reply };
-          if (alternate.kind === "refused") return { refused: alternate.words };
-          return { failed: alternate.error };
-        });
-        return { candidates };
+    const agents = `${count} ${count === 1 ? "agent" : "agents"}`;
+    const job: string = jobs.start(
+      "stills",
+      async (report) => {
+        /** Every agent's end, once all have ended. */
+        let made: StillCandidate[] | undefined;
+        try {
+          const result = await logged({
+            record,
+            work: async () => {
+              report.message(`${agents} waiting for a turn`);
+              const alternates = await deps.generate.stills(
+                {
+                  ...asked,
+                  ...(request.count === undefined ? {} : { count: request.count }),
+                  outDir: await scratch("stills"),
+                  name,
+                },
+                {
+                  started() {
+                    set.started();
+                    report.message(`${agents} working`);
+                  },
+                  settled(index, alternate) {
+                    set.settled(index, candidateOf(alternate));
+                    report.update(set.ended / count, `${set.ended} of ${agents} finished`);
+                  },
+                },
+              );
+              made = alternates.map(candidateOf);
+              return { candidates: made };
+            },
+            line: (end) => ({
+              type: "stills",
+              job,
+              for: target,
+              prompt: request.prompt,
+              sent,
+              ...("error" in end ? { error: end.error } : { candidates: end.result.candidates }),
+            }),
+            made: () => "the stills were made",
+          });
+          // Only now is the set in the log, from which a later run of the server reads it.
+          set.done(result.candidates);
+          return result;
+        } catch (error) {
+          // Pictures that were made stay shown when only their line could not be written.
+          set.failed(error instanceof Error ? error.message : String(error), made);
+          throw error;
+        }
       },
-      line: (id, end) => ({
-        type: "stills",
-        job: id,
-        for: target,
-        prompt: request.prompt,
-        sent,
-        ...("error" in end ? { error: end.error } : { candidates: end.result.candidates }),
-      }),
-      made: () => "the stills were made",
-    });
+      { measured: true },
+    );
+    // The work starts on a later turn, so the set is there before it moves.
+    const set = stillSets.begin({ for: target, job, prompt: request.prompt, count });
     return { job };
   }
 
@@ -1424,6 +1479,7 @@ export function createApp(deps: AppDeps): App {
     "/api/render": "POST",
     "/api/events": "GET",
     "/api/jobs": "GET",
+    "/api/stills": "GET",
     "/api/starting-point": "POST",
     "/api/proposals": "GET",
     "/api/enhance": "POST",
@@ -1564,6 +1620,8 @@ export function createApp(deps: AppDeps): App {
         return events(response);
       case "/api/jobs":
         return sendJson(response, 200, jobs.list());
+      case "/api/stills":
+        return sendJson(response, 200, await stillSets.list());
       case "/api/starting-point":
         return sendJson(
           response,

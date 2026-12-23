@@ -15,6 +15,8 @@ export interface JobReport {
   progress(fraction: number): void;
   /** What the job is doing now, in words. */
   message(text: string): void;
+  /** Both at once, told once: how far the job is and what it is doing. */
+  update(fraction: number, text: string): void;
 }
 
 export interface JobOptions {
@@ -73,14 +75,23 @@ export function createJobs(options: {
         ...(words === undefined ? {} : { message: words }),
       });
       move(running());
+      /** Whether the job got further: it never goes back. */
+      function further(fraction: number): boolean {
+        const next = Math.floor(Math.min(Math.max(fraction, 0), 1) * 100);
+        if (!measured || next <= percent) return false;
+        percent = next;
+        return true;
+      }
       const report: JobReport = {
         progress(fraction) {
-          const next = Math.floor(Math.min(Math.max(fraction, 0), 1) * 100);
-          if (!measured || next <= percent) return;
-          percent = next;
-          move(running());
+          if (further(fraction)) move(running());
         },
         message(text) {
+          words = text;
+          move(running());
+        },
+        update(fraction, text) {
+          further(fraction);
           words = text;
           move(running());
         },
