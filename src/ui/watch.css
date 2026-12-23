@@ -122,6 +122,24 @@ button:disabled {
   opacity: 0.5;
   cursor: default;
 }
+/* Disabled because it works: as clear as one that waits for a click. */
+.row button[aria-busy="true"]:disabled {
+  opacity: 1;
+  color: var(--accent);
+}
+.wheel {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: wheel 0.8s linear infinite;
+}
+@keyframes wheel {
+  to {
+    rotate: 1turn;
+  }
+}
 input,
 textarea,
 select {
@@ -135,6 +153,9 @@ select {
 textarea {
   width: 100%;
   resize: vertical;
+  /* As high as its text, and never less than two lines. */
+  field-sizing: content;
+  min-height: calc(2lh + 18px);
   line-height: 1.45;
   display: block;
 }

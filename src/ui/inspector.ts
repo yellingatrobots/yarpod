@@ -10,7 +10,7 @@ import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
 import { countField } from "./stills.ts";
 import type { State } from "./timeline.ts";
-import { esc, hostName, icon, signedFrames } from "./view.ts";
+import { enhanceLabel, esc, hostName, icon, signedFrames } from "./view.ts";
 
 type Prompt = "stillPrompt" | "motionPrompt";
 interface Actions {
@@ -74,7 +74,7 @@ function slotEditor(slot: Slot) {
     name: Prompt,
     label: string,
   ) => `<div class="row"><label for="${name}">${label}</label><span class="grow"></span>
-    <button data-slot="${name}">${icon("magic")}Enhance</button><button data-undo="${name}">Undo</button></div>
+    <button data-slot="${name}">${enhanceLabel(false)}</button><button data-undo="${name}">Undo</button></div>
     <textarea id="${name}" name="${name}" maxlength="20000" rows="2">${esc(slot[name])}</textarea>`;
   return `<section id="voice" aria-label="Voice-over"></section>
     ${slot.voiceOver ? `<section class="listen">${rollControls("Replay")}</section>` : ""}

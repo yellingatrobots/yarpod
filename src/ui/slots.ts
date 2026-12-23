@@ -25,7 +25,7 @@ import {
 } from "./stills.ts";
 import type { State } from "./timeline.ts";
 import { bakeoffStatus, videoStatus, type VideoLists } from "./videos.ts";
-import { el, errorText, esc, icon } from "./view.ts";
+import { el, enhanceLabel, errorText, esc, icon } from "./view.ts";
 
 type Slotted = Extract<Decision, { slot: Slot }>;
 type Prompt = "stillPrompt" | "motionPrompt";
@@ -160,7 +160,8 @@ export function slots(jobs: Jobs, actions: Actions) {
     for (const name of ["stillPrompt", "motionPrompt"] as const) {
       const busy = work.pending.has(name);
       el<HTMLTextAreaElement>(`#${name}`).readOnly = busy;
-      button(name).innerHTML = `${icon("magic")}${busy ? "Enhancing…" : "Enhance"}`;
+      button(name).innerHTML = enhanceLabel(busy);
+      button(name).ariaBusy = String(busy);
       button(name).disabled = busy || (name === "motionPrompt" && !still);
       el<HTMLButtonElement>(`[data-undo="${name}"]`).disabled = busy;
     }

@@ -221,3 +221,16 @@ it("says from the server's list what is being made, and how the last video ended
   const placed = { ...asked, state: "done", outcome: { file: "/v.mp4", credits: 1 } } as const;
   expect(await show(placed, refused)).not.toContain("Refused");
 });
+
+it("shows a wheel on Enhance for as long as it works, and then the plain button again", async () => {
+  const { click, text } = await panel(3);
+  let answer: (response: Response) => void = () => {};
+  vi.stubGlobal("fetch", () => new Promise<Response>((done) => (answer = done)));
+  await click({ slot: "stillPrompt" });
+  const button = text('[data-slot="stillPrompt"]') as unknown as HTMLButtonElement;
+  expect(button).toMatchObject({ ariaBusy: "true", disabled: true });
+  expect(button.innerHTML).toMatch(/class="wheel".*Enhancing…/);
+  answer(Response.json({ text: "A hand lifts a robot, slowly." }));
+  await vi.waitFor(() => expect(button).toMatchObject({ ariaBusy: "false", disabled: false }));
+  expect(button.innerHTML).not.toContain("wheel");
+});

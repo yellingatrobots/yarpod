@@ -87,6 +87,12 @@ export function icon(name: string) {
   if (!Object.hasOwn(paths, name)) throw Error(`Missing icon: ${name}`);
   return `<svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="${name === "pause" ? 4 : 1.8}" stroke-linecap="round" stroke-linejoin="round" fill="${name === "play" ? "currentColor" : "none"}" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 }
+/** What an Enhance button holds: while it works, a wheel that turns. */
+export function enhanceLabel(working: boolean) {
+  return working
+    ? '<span class="wheel" aria-hidden="true"></span>Enhancing…'
+    : `${icon("magic")}Enhance`;
+}
 export const hostName = { ian: "Ian", josh: "Josh" };
 export const clock = (frame: number) => timecode(frame).slice(0, -3);
 export function layoutName(layout: Layout) {

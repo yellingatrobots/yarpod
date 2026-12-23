@@ -15,7 +15,7 @@ import {
 } from "./stills.ts";
 import { staleNotice } from "./reader.ts";
 import type { State } from "./timeline.ts";
-import { el, errorText, esc, icon, panel } from "./view.ts";
+import { el, enhanceLabel, errorText, esc, panel } from "./view.ts";
 
 export const ART_KINDS = ["cover", "thumbnail"] as const;
 export type ArtKind = (typeof ART_KINDS)[number];
@@ -87,7 +87,7 @@ function partMarkup(kind: ArtKind, count: number) {
   const id = `art-${kind}-prompt`;
   return `<section data-art="${kind}"><h3>${labels[kind]}</h3><div class="filed"></div>
     <div class="row"><label for="${id}">Prompt</label><span class="grow"></span>
-    <button data-art-act="enhance">${icon("magic")}Enhance</button><button data-art-act="undo">Undo</button></div>
+    <button data-art-act="enhance">${enhanceLabel(false)}</button><button data-art-act="undo">Undo</button></div>
     <textarea id="${id}" maxlength="20000" rows="2"></textarea>
     <div class="stills-ask"><button class="soft" data-art-act="stills"></button>${countField(count)}</div>
     <p class="stills-status stale-stills" role="status"></p>
@@ -146,7 +146,8 @@ export function art(jobs: Jobs, actions: ArtActions) {
     const button = (act: string) => within<HTMLButtonElement>(kind, `[data-art-act="${act}"]`);
     const enhancing = part.pending.has("enhance");
     within<HTMLTextAreaElement>(kind, "textarea").readOnly = enhancing;
-    button("enhance").innerHTML = `${icon("magic")}${enhancing ? "Enhancing…" : "Enhance"}`;
+    button("enhance").innerHTML = enhanceLabel(enhancing);
+    button("enhance").ariaBusy = String(enhancing);
     button("enhance").disabled = button("undo").disabled = enhancing;
     const asking = part.pending.has("stills");
     button("stills").disabled = enhancing || asking;
