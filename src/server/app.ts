@@ -966,18 +966,31 @@ export function createApp(deps: AppDeps): App {
   }
 
   /**
+   * The owner's own words in a prompt. One that is as Enhance left it goes back
+   * to what it was made from, so that Enhance again is another take, and not
+   * directions on top of directions.
+   */
+  function ownWords(text: string): string {
+    const last = store
+      .events()
+      .findLast(({ type, fields }) => type === "enhanced" && fields.after === text);
+    return typeof last?.fields.before === "string" ? last.fields.before : text;
+  }
+
+  /**
    * Make a prompt more explicit. With the box it is from, the server puts the
    * answer in it: a page that was loaded again meanwhile loses nothing.
    */
   async function enhance(body: unknown): Promise<{ text: string; state?: State }> {
     const request = parseEnhance(await store.safely(body));
     const { box } = request;
+    const own = ownWords(request.text);
     const line = currentLine();
     const still = request.still === undefined ? undefined : await stillOf(request.still);
     const { text } = await logged({
       record,
       work: () =>
-        deps.enhance(request.text, request.target, {
+        deps.enhance(own, request.target, {
           ...(still === undefined ? {} : { still }),
           ...(request.seconds === undefined ? {} : { seconds: request.seconds }),
         }),
@@ -985,7 +998,7 @@ export function createApp(deps: AppDeps): App {
         type: "enhanced",
         target: request.target,
         ...box,
-        before: request.text,
+        before: own,
         ...("error" in end ? { error: end.error } : { after: end.result.text }),
       }),
       made: () => "the prompt was enhanced",

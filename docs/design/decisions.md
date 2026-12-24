@@ -48,7 +48,10 @@ owner then watches the show down and changes what he disagrees with.
 8. **Generation.**
    - The owner writes every prompt. yarpod shows the segment's setup (topic
      and a few bullets of what was said). Every prompt box has Enhance, which
-     only makes his prompt more explicit for the model, and Undo.
+     keeps his words and adds directions to them, and Undo. The directions are
+     for action: things happen, get bigger and hit, with a camera that moves;
+     nothing static and no timestamps (the owner, 2026-12-24). Enhance again
+     is another take of his words.
    - Stills: always Codex first, with satire framing; three alternates to
      choose from, or the number the owner sets, 1 to 6 (the owner,
      2026-12-23). Each alternate is one agent. The page shows every agent

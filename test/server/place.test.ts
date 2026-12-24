@@ -341,3 +341,30 @@ it("carries an empty slot in which something is just being asked for", async () 
   const sets = (await getJson(`${harness.url}/api/stills`)).body as any;
   expect(sets).toMatchObject([{ for: { slot: "b" } }]);
 });
+
+it("gives another take of what the owner wrote when a prompt is enhanced again", async () => {
+  let take = 0;
+  const asked: string[] = [];
+  const harness = await server({
+    overrides: {
+      enhance: async (text) => {
+        asked.push(text);
+        return { text: `${text}\n\nTake ${(take += 1)}.`, log: {} };
+      },
+    },
+  });
+  const box = { decision: "s", prompt: "stillPrompt" };
+  const written = (text: string) => segment("s", 30, "Audit", { ...slot(), stillPrompt: text });
+  const prompt = async () => (await stateOf(harness)).decisions[1].slot.stillPrompt;
+  const enhance = async () =>
+    postJson(`${harness.url}/api/enhance`, { text: await prompt(), target: "still", ...box });
+  await put(harness, 0, written("A hand."));
+  await enhance();
+  await enhance();
+  expect(await prompt()).toBe("A hand.\n\nTake 2.");
+  // What he wrote into it is his: it is kept, and added to.
+  await put(harness, 3, written("A hand.\n\nTake 2, but blue."));
+  await enhance();
+  expect(await prompt()).toBe("A hand.\n\nTake 2, but blue.\n\nTake 3.");
+  expect(asked).toEqual(["A hand.", "A hand.", "A hand.\n\nTake 2, but blue."]);
+});
