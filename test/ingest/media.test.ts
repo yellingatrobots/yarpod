@@ -167,10 +167,10 @@ describe.skipIf(ep30Absent !== null)(`episode 30, raw${ep30Absent ?? ""}`, () =>
     expect(part.shares.map((share) => share.id)).toEqual(["screenshare1", "screenshare2"]);
     const [share1, share2] = part.shares;
     expect(share1!.active).toHaveLength(1);
-    expectNear(share1!.active[0]!.start, 883.125);
+    expect(share1!.active[0]!.start).toBe(21_196);
     expect(share1!.active[0]!.end).toBe(24913);
     expect(share2!.active).toHaveLength(1);
-    expectNear(share2!.active[0]!.start, 728.0);
+    expect(share2!.active[0]!.start).toBe(17_473);
     expect(share2!.active[0]!.end).toBe(20896);
   }, 600_000);
 

@@ -5,6 +5,12 @@ import { run } from "./run.ts";
 
 /** The settings the shares were measured with in docs/research/05. */
 const BLACK_FILTER = "blackdetect=d=0.1:pix_th=0.03";
+/**
+ * A share's first real frame can change a property of the picture. ffmpeg then
+ * builds its filters again, and blackdetect ends the black at its last frame
+ * and not at the frame after it.
+ */
+const NO_GRAPH_REBUILD = ["-reinit_filter", "0"];
 /** A 17-minute share takes about half a minute; the longest seen so far runs an hour. */
 const SHARE_DEADLINE_MS = 15 * 60_000;
 
@@ -30,7 +36,9 @@ export function activeRangesOf(blackdetectLog: string, frames: Frame): Range[] {
 export async function activeRangesOfShare(media: Media): Promise<Range[]> {
   const { stderr } = await run(
     "ffmpeg",
-    ["-hide_banner", "-nostats", "-nostdin", "-i", media.path, "-map", "0:v:0"].concat([
+    ["-hide_banner", "-nostats", "-nostdin", ...NO_GRAPH_REBUILD, "-i", media.path].concat([
+      "-map",
+      "0:v:0",
       "-vf",
       BLACK_FILTER,
       "-an",

@@ -188,7 +188,8 @@ async function partOf(dir: string, scanned: ScannedPart): Promise<Omit<Part, "of
 // 2: a take's length became the shorter of its picture and its sound.
 // 3: a screen share is as long as its picture; sound is measured to the sample.
 // 4: an episode is cached only when every picture keeps one size and pixel format.
-const CACHE_VERSION = 4;
+// 5: a screen share starts at its first real picture, not at the last black frame.
+const CACHE_VERSION = 5;
 const CACHE_NAME = "episode.json";
 
 interface Cached {
