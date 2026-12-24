@@ -5,6 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { assert } from "../core/assert.ts";
+import { VIDEO_SECONDS, videoSecondsOf, type VideoSeconds } from "../core/rules.ts";
 
 export const GATE_KINDS = [
   "none",
@@ -24,9 +25,6 @@ export interface Gate {
   /** Where the sentence was read. */
   readonly url: string;
 }
-
-export const VIDEO_SECONDS = [8, 12] as const;
-export type VideoSeconds = (typeof VIDEO_SECONDS)[number];
 
 interface PricePhase {
   /** The rate applies while the date is before this; the last phase has none. */
@@ -242,8 +240,10 @@ function parseModel(value: unknown, index: number): VideoModel {
   const where = `model ${id}`;
   if (!Array.isArray(model.durations)) return fail(`${where}.durations`, "is not a list");
   const seconds = model.durations.map((entry: unknown): VideoSeconds => {
-    const known = VIDEO_SECONDS.find((candidate) => candidate === entry);
-    return known ?? fail(`${where}.durations`, `holds ${String(entry)}, not 8 or 12`);
+    const known = videoSecondsOf(entry);
+    return (
+      known ?? fail(`${where}.durations`, `holds ${String(entry)}, not ${VIDEO_SECONDS.join(", ")}`)
+    );
   });
   if (seconds.length === 0) fail(`${where}.durations`, "is empty");
   const price = parsePrice(model.price, `${where}.price`);

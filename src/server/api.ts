@@ -117,6 +117,7 @@ export interface ModelView {
   readonly gateNote: string;
   /** Null when the model cannot do that length. */
   readonly credits8: number | null;
+  readonly credits10: number | null;
   readonly credits12: number | null;
   /** For example "720p, silent". */
   readonly output: string;

@@ -11,7 +11,7 @@ import { heardTiming } from "../../src/ui/cut-audio.ts";
 import { inspector } from "../../src/ui/inspector.ts";
 import { gather } from "../../src/ui/trim.ts";
 import { description } from "../../src/ui/view.ts";
-import { aScenario, cut, episodeOf, media, segment, show } from "../core/scenario.ts";
+import { aScenario, closing, cut, episodeOf, media, segment, show } from "../core/scenario.ts";
 
 const episode = episodeOf([{ frames: 500 }]);
 const original = cut("join", 100, 120);
@@ -433,4 +433,13 @@ it("names only hosts with audio edits in the decision list", () => {
   const two = description({ ...original, audio: both });
   expect(two).toContain("Josh audio");
   expect(two).toContain("Ian audio");
+});
+
+it("has no sting for the closing, which has the show's own sound", () => {
+  const end = closing();
+  const bumper = segment("s", 100);
+  const state = screen([show(0, 500), bumper, end]);
+  expect(inspector(state, bumper)).toContain('name="musicHeadFrames"');
+  expect(inspector(state, end)).not.toContain("musicHeadFrames");
+  expect(inspector(state, end)).toContain('id="motionPrompt"');
 });

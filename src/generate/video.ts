@@ -6,8 +6,9 @@
  */
 import { extname, join } from "node:path";
 import { assert } from "../core/assert.ts";
-import { buildGraph, deadlineSecondsOf, modelOf, priceOf, VIDEO_SECONDS } from "./catalogue.ts";
-import type { Catalogue, VideoModel, VideoSeconds } from "./catalogue.ts";
+import { VIDEO_SECONDS, type VideoSeconds } from "../core/rules.ts";
+import { buildGraph, deadlineSecondsOf, modelOf, priceOf } from "./catalogue.ts";
+import type { Catalogue, VideoModel } from "./catalogue.ts";
 import { ComfyRejection } from "./comfy.ts";
 import type { ComfyClient } from "./comfy.ts";
 import type { CreditLedger } from "./ledger.ts";

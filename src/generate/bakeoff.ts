@@ -4,7 +4,7 @@
  * video. All of it is reserved before any of it is sent: when the set does
  * not fit under the ceiling, nothing is uploaded or submitted.
  */
-import type { VideoSeconds } from "./catalogue.ts";
+import type { VideoSeconds } from "../core/rules.ts";
 import type { Job, Jobs } from "./jobs.ts";
 import { animate, checkVideoRequest, reserveVideo } from "./video.ts";
 import type { VideoDeps, VideoOutcome, VideoRequest } from "./video.ts";

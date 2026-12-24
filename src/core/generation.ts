@@ -7,6 +7,7 @@
  * Paths are as the events hold them: from the folder the log is in, or
  * absolute for a file elsewhere and in events from before 2026-12-23.
  */
+import { videoSecondsOf, type VideoSeconds } from "./rules.ts";
 import { EventError, replayEvents, type StoredEvent } from "./events.ts";
 import type { Media } from "./types.ts";
 
@@ -57,7 +58,7 @@ export interface VideoWork {
   readonly job: string;
   readonly slot: string;
   readonly model: string;
-  readonly seconds: 8 | 12;
+  readonly seconds: VideoSeconds;
   readonly still: string;
   readonly prompt: string;
   /** The stem of its files. */
@@ -261,8 +262,7 @@ function outcomeOf(value: unknown): VideoOutcome {
 /** What `video-requested`, and the `video` event of before 2026-12-23, both say. */
 function askedVideo(event: StoredEvent, job: string, name: string): VideoWork {
   const { fields, line } = event;
-  const { seconds } = fields;
-  if (seconds !== 8 && seconds !== 12) throw new EventError("its seconds are neither 8 nor 12");
+  const seconds = secondsIn(fields);
   return {
     job,
     slot: textOf(fields, "slot"),
@@ -332,6 +332,12 @@ export function projectVideos(events: readonly StoredEvent[]): VideoWork[] {
   return [...videos.values()];
 }
 
+function secondsIn({ seconds }: Fields): VideoSeconds {
+  const known = videoSecondsOf(seconds);
+  if (known === undefined) throw new EventError("its seconds are no length a video is made in");
+  return known;
+}
+
 /** How one model of a bake-off ended, `seconds` after the bake-off was asked for. */
 export type BakeoffResult = { readonly model: string; readonly seconds: number } & (
   { readonly media: Media } | { readonly refused: string } | { readonly failed: string }
@@ -354,7 +360,7 @@ export interface BakeoffWork {
   readonly slot: string | null;
   readonly still: string;
   readonly prompt: string;
-  readonly seconds: 8 | 12;
+  readonly seconds: VideoSeconds;
   readonly time: string;
   readonly line: number;
   readonly state: "running" | "done" | "failed";
@@ -377,8 +383,8 @@ function resultOf(value: unknown): BakeoffResult {
 }
 
 function askedBakeoff({ fields, line }: StoredEvent, job: string): BakeoffWork {
-  const { models, seconds } = fields;
-  if (seconds !== 8 && seconds !== 12) throw new EventError("its seconds are neither 8 nor 12");
+  const { models } = fields;
+  const seconds = secondsIn(fields);
   if (!Array.isArray(models)) throw new EventError("its models are not a list");
   return {
     job,

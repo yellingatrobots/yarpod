@@ -163,6 +163,7 @@ export function openGeneration(options: GenerationOptions): GenerateDeps {
           gate: model.gate.kind,
           gateNote: `${model.gate.quote} (${model.gate.url})`,
           credits8: credits(8),
+          credits10: credits(10),
           credits12: credits(12),
           output: says,
         };

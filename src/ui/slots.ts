@@ -1,3 +1,4 @@
+import { BUMPER_SECONDS_DEFAULT, CLOSING_SECONDS_DEFAULT, videoSecondsOf } from "../core/rules.ts";
 import type { Decision, Slot } from "../core/types.ts";
 import { setupContext, type Setup } from "../core/setups.ts";
 import { get, post, type Model, type StillsSet } from "./api.ts";
@@ -89,7 +90,8 @@ export function slots(jobs: Jobs, actions: Actions) {
     }
     return work;
   }
-  const secondsOf = (d: Slotted): Seconds => d.slot.seconds ?? (d.kind === "closing" ? 12 : 8);
+  const secondsOf = (d: Slotted): Seconds =>
+    d.slot.seconds ?? (d.kind === "closing" ? CLOSING_SECONDS_DEFAULT : BUMPER_SECONDS_DEFAULT);
   /** The model he picked, or the first that makes the length. */
   function modelOf(d: Slotted) {
     const picked = models.find((model) => model.id === d.slot.model);
@@ -248,6 +250,7 @@ export function slots(jobs: Jobs, actions: Actions) {
         // With a still he picked the model starts from it; without one, from the words alone.
         target: name === "motionPrompt" ? "video" : "still",
         still,
+        ...(name === "motionPrompt" ? { seconds: secondsOf(d) } : {}),
         decision: d.id,
         prompt: name,
       });
@@ -308,7 +311,7 @@ export function slots(jobs: Jobs, actions: Actions) {
     if (actions.selected().id !== d.id) return;
     const work = workFor(d);
     const { slot, candidate, seconds } = button.dataset;
-    if (seconds) return choose(d, { seconds: seconds === "12" ? 12 : 8 });
+    if (seconds) return choose(d, { seconds: videoSecondsOf(Number(seconds)) ?? secondsOf(d) });
     if (candidate) {
       const sets = actions.stills.of({ slot: d.id });
       const file = pickedFile(sets, button.dataset.job, Number(candidate));

@@ -228,6 +228,7 @@ interface ModelView {
     | "unknown";
   gateNote: string;
   credits8: number | null; // null when the model cannot do that length
+  credits10: number | null;
   credits12: number | null;
   output: string; // for example "720p, silent"
 }

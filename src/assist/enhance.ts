@@ -8,7 +8,7 @@ const schema = object({ text: { type: "string" } });
 export async function enhance(
   text: string,
   target: "still" | "video",
-  options: { runner?: RunnerChoice; still?: string } = {},
+  options: { runner?: RunnerChoice; still?: string; seconds?: number } = {},
 ): Promise<{ text: string; log: unknown }> {
   if (!text.trim()) throw new Error("Cannot enhance an empty prompt");
   if (target !== "still" && target !== "video") throw new Error("Unknown Enhance target");
@@ -22,7 +22,9 @@ export async function enhance(
   const withStill = route.withStill[runner];
   const still = target === "video" && withStill ? options.still : undefined;
   const frame = still === undefined ? "No starting image attached." : "Starting image attached.";
-  const user = `${target === "video" ? frame + "\n" : ""}Owner's prompt:\n${text}`;
+  const { seconds } = options;
+  const length = seconds === undefined ? "" : `The video lasts ${seconds} seconds.\n`;
+  const user = `${target === "video" ? `${frame}\n${length}` : ""}Owner's prompt:\n${text}`;
   const request = { system, prompt: user, schema, deadlineMs: route.deadlineMs };
   const { answer, model, raw, elapsedMs } =
     withStill && still !== undefined

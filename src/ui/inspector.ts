@@ -79,7 +79,7 @@ function pictureChange(offset: number, most: number) {
 function choice(name: string, label: string, options: readonly string[], selected: string) {
   return `<label class="row"><b>${label}</b><select name="${name}">${options.map((value) => `<option ${selected === value ? "selected" : ""}>${esc(value)}</option>`).join("")}</select></label>`;
 }
-function slotEditor(slot: Slot) {
+function slotEditor({ kind, slot }: Extract<Decision, { slot: Slot }>) {
   const prompt = (
     name: Prompt,
     label: string,
@@ -98,7 +98,17 @@ function slotEditor(slot: Slot) {
     <div class="generation"><button class="primary" data-slot="video"></button><button data-slot="bakeoff" class="soft">Bake-off…</button></div>
     <div id="videos" class="tiles"></div>
     <div id="outcome"></div>
-    ${numberField("musicHeadFrames", "Sting · frames into bumper", slot.musicHeadFrames, MUSIC_HEAD_FRAMES_MIN)}</section>`;
+    ${
+      // The closing has the show's own sound under it, and no sting to place.
+      kind === "closing"
+        ? ""
+        : numberField(
+            "musicHeadFrames",
+            "Sting · frames into bumper",
+            slot.musicHeadFrames,
+            MUSIC_HEAD_FRAMES_MIN,
+          )
+    }</section>`;
 }
 const presets = ["overlay", "rail", "shelf", "loupe"] as const;
 const corners = ["topLeft", "topRight", "bottomLeft", "bottomRight"] as const;
@@ -161,7 +171,7 @@ function controls(state: State, d: Decision) {
     }
     case "closing":
     case "segment":
-      return slotEditor(d.slot);
+      return slotEditor(d);
     default:
       return "";
   }

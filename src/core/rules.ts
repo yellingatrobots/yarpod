@@ -47,3 +47,13 @@ export const CHUNK_FRAMES: Frame = 48;
 
 /** The image model takes at most this many pictures of characters for one still. */
 export const STILL_REFERENCES_MAX = 5;
+
+/** The lengths a video is made in. */
+export const VIDEO_SECONDS = [8, 10, 12] as const;
+export type VideoSeconds = (typeof VIDEO_SECONDS)[number];
+/** A length from untrusted JSON; undefined when it is none of them. */
+export const videoSecondsOf = (value: unknown): VideoSeconds | undefined =>
+  VIDEO_SECONDS.find((seconds) => seconds === value);
+export const BUMPER_SECONDS_DEFAULT: VideoSeconds = 8;
+/** The closing plays for 12.3 s with its fade to black: a video of 10 s is what the show uses. */
+export const CLOSING_SECONDS_DEFAULT: VideoSeconds = 10;

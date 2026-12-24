@@ -1,7 +1,12 @@
 /** The bodies of the routes that start work, from untrusted JSON to typed values. */
 import type { RunnerChoice } from "../assist/index.ts";
 import { PROMPTS, type PromptName } from "../core/editor.ts";
-import { STILLS_COUNT_MAX } from "../core/rules.ts";
+import {
+  STILLS_COUNT_MAX,
+  VIDEO_SECONDS,
+  videoSecondsOf,
+  type VideoSeconds,
+} from "../core/rules.ts";
 import { varietyOf, type Variety } from "../core/variety.ts";
 import { RequestError } from "./ops.ts";
 
@@ -36,9 +41,11 @@ function optionalTextOf(fields: Fields, name: string): string | undefined {
   return fields[name] === undefined ? undefined : textOf(fields, name);
 }
 
-function secondsOf(fields: Fields): 8 | 12 {
-  const seconds = fields.seconds;
-  if (seconds !== 8 && seconds !== 12) throw new RequestError(400, "seconds is neither 8 nor 12");
+function secondsOf(fields: Fields): VideoSeconds {
+  const seconds = videoSecondsOf(fields.seconds);
+  if (seconds === undefined) {
+    throw new RequestError(400, `seconds is none of ${VIDEO_SECONDS.join(", ")}`);
+  }
   return seconds;
 }
 
@@ -69,6 +76,8 @@ export function parseEnhance(value: unknown): {
   text: string;
   target: "still" | "video";
   still?: string;
+  /** How long the video is to be. */
+  seconds?: VideoSeconds;
   /** The prompt's box, when the server is to put the answer in it. */
   box?: { decision: string; prompt: PromptName };
 } {
@@ -90,6 +99,7 @@ export function parseEnhance(value: unknown): {
     text: textOf(fields, "text"),
     target,
     ...(still === undefined ? {} : { still }),
+    ...(fields.seconds === undefined ? {} : { seconds: secondsOf(fields) }),
     ...(decision === undefined || prompt === undefined ? {} : { box: { decision, prompt } }),
   };
 }
@@ -131,7 +141,7 @@ export function parseVideo(value: unknown): {
   still: string;
   prompt: string;
   model: string;
-  seconds: 8 | 12;
+  seconds: VideoSeconds;
 } {
   const fields = fieldsOf(value);
   return {
@@ -146,7 +156,7 @@ export function parseBakeoff(value: unknown): {
   slot: string;
   still: string;
   prompt: string;
-  seconds: 8 | 12;
+  seconds: VideoSeconds;
   models: string[];
 } {
   const fields = fieldsOf(value);

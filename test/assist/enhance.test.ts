@@ -49,6 +49,9 @@ it("attaches a starting frame as one argument to Codex for video only", async ()
   expect(input.endsWith(original)).toBe(true);
   expect(argv.join(" ")).not.toContain(original);
   expect(result.text).toContain(directions);
+  // The beats are timed over the length he chose.
+  await enhance(original, "video", { still, runner: "codex", seconds: 10 });
+  expect((await args.last()).input).toContain("The video lasts 10 seconds.");
   await enhance(original, "still", { still, runner: "codex" });
   expect(await args()).not.toContain("--image");
 });

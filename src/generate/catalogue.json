@@ -12,7 +12,7 @@
       "name": "Kling 4.5 Preview",
       "provider": "Kling",
       "node": "Kling45ImageToVideoNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "3-45 s",
       "resolutions_accepted": ["480p (draft)", "1080p"],
       "output": {
@@ -128,7 +128,7 @@
       "name": "Seedance 2.5",
       "provider": "ByteDance",
       "node": "ByteDance2FirstLastFrameNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "4-30 s",
       "resolutions_accepted": ["480p", "720p", "1080p", "4k"],
       "output": {
@@ -192,7 +192,7 @@
       "name": "Kling 4.0",
       "provider": "Kling",
       "node": "Kling4ImageToVideoNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "3-30 s",
       "resolutions_accepted": ["720p", "1080p", "4k", "1080p HDR", "4k HDR"],
       "output": {
@@ -248,7 +248,7 @@
       "name": "FLUX 3 Max",
       "provider": "Black Forest Labs (hosted by fal)",
       "node": "Flux3MaxImageToVideoNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "5-20 s",
       "resolutions_accepted": ["720p", "1080p"],
       "output": {
@@ -307,7 +307,7 @@
       "name": "Wan 3.0 Prime",
       "provider": "Alibaba",
       "node": "Wan3ImageToVideoApi",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "2-30 s or auto",
       "resolutions_accepted": ["480P", "720P", "1080P"],
       "output": {
@@ -367,7 +367,7 @@
       "name": "HappyHorse 1.1",
       "provider": "Alibaba",
       "node": "HappyHorseImageToVideoApi",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "3-15 s",
       "resolutions_accepted": ["720P", "1080P"],
       "output": {
@@ -424,7 +424,7 @@
       "name": "Grok Imagine Video 1.5",
       "provider": "xAI",
       "node": "GrokVideoNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "1-15 s",
       "resolutions_accepted": ["480p", "720p", "1080p"],
       "output": {
@@ -483,7 +483,7 @@
       "name": "Gemini Omni Flash 1.2",
       "provider": "Google",
       "node": "GeminiVideoOmniV2",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "3-15 s, asked for in the prompt; the real length is the model's choice",
       "resolutions_accepted": ["360p", "720p", "1080p", "4k"],
       "output": {
@@ -542,7 +542,7 @@
       "name": "Vidu Q4 Preview",
       "provider": "Vidu",
       "node": "Vidu4ImageToVideoNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "3-16 s",
       "resolutions_accepted": ["540p", "720p", "1080p", "2K", "4K"],
       "output": {
@@ -599,7 +599,7 @@
       "name": "PixVerse V7",
       "provider": "PixVerse",
       "node": "PixverseV7ImageToVideoNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "3-60 s",
       "resolutions_accepted": ["480p", "720p", "1080p", "2k"],
       "output": {
@@ -656,7 +656,7 @@
       "name": "LTX-2.5 Pro",
       "provider": "Lightricks",
       "node": "LtxApi25ImageToVideo",
-      "durations": [8],
+      "durations": [8, 10],
       "durations_accepted": "2, 3, 4, 5, 6, 8 or 10 s",
       "resolutions_accepted": ["1280x720", "720x1280", "1920x1080", "1080x1920"],
       "output": {
@@ -715,7 +715,7 @@
       "name": "MAGI-2",
       "provider": "Sand.ai",
       "node": "Magi2ImageToVideoApi",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "4-30 s",
       "resolutions_accepted": ["1080p"],
       "output": {
@@ -772,7 +772,7 @@
       "name": "MiniMax H3 (partner API)",
       "provider": "MiniMax",
       "node": "MinimaxHailuo03FirstLastFrameNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "4-15 s",
       "resolutions_accepted": ["768P", "2K"],
       "output": {
@@ -829,8 +829,8 @@
       "name": "MiniMax H3 (open weights)",
       "provider": "MiniMax, run on Comfy GPUs",
       "node": "MiniMaxH3ImageToVideo",
-      "durations": [8, 12],
-      "durations_accepted": "17k+5 frames at 24 fps: 8 s gives 8.00 s, 12 s gives 12.25 s",
+      "durations": [8, 10, 12],
+      "durations_accepted": "17k+5 frames at 24 fps: 8 s gives 8.00 s, 10 s gives 10.13 s, 12 s gives 12.25 s",
       "resolutions_accepted": ["any multiple of 32; this graph renders 1376x768"],
       "output": {
         "resolution": "1376x768",
@@ -843,9 +843,10 @@
         "credits_per_gpu_second": 0.266,
         "gpu_seconds_budget": {
           "8": 600,
+          "10": 750,
           "12": 900
         },
-        "formula": "0.266 credits * GPU seconds. The estimate is the budget (600 s for 8 s, 900 s for 12 s); the job is cancelled when it is still running at the budget. Five past runs of this graph took 201-403 s.",
+        "formula": "0.266 credits * GPU seconds. The estimate is the budget (600 s for 8 s, 750 s for 10 s, 900 s for 12 s); the job is cancelled when it is still running at the budget. Five past runs of this graph took 201-403 s.",
         "source": "https://docs.comfy.org/tutorials/partner-nodes/pricing.md (RTX PRO 6000 GPU-second) and /api/jobs history",
         "badge_constants": []
       },
@@ -991,7 +992,7 @@
       "name": "Seedance 2.0 (baseline)",
       "provider": "ByteDance",
       "node": "ByteDance2FirstLastFrameNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "4-15 s",
       "resolutions_accepted": ["480p", "720p", "1080p", "4k"],
       "output": {
@@ -1052,7 +1053,7 @@
       "name": "FLUX 3.1 Video Quality",
       "provider": "Black Forest Labs",
       "node": "Flux31ImageToVideoNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "5-20 s",
       "resolutions_accepted": ["720p", "1080p", "1440p", "2160p"],
       "output": {
@@ -1128,7 +1129,7 @@
       "name": "HeyGen Video 1.0",
       "provider": "HeyGen",
       "node": "HeyGenImageToVideoNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "5-30 s",
       "resolutions_accepted": ["480p", "768p", "1080p", "2k"],
       "output": {
@@ -1185,7 +1186,7 @@
       "name": "Creatify Boreal-H3",
       "provider": "Creatify (post-trained MiniMax H3)",
       "node": "CreatifyBorealH3VideoNode",
-      "durations": [8, 12],
+      "durations": [8, 10, 12],
       "durations_accepted": "1-15 s",
       "resolutions_accepted": ["768p", "1088p", "2k"],
       "output": {

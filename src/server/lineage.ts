@@ -4,6 +4,7 @@
  * that takes time is written as it goes: `src/core/work.ts` says how.
  */
 
+import type { VideoSeconds } from "../core/rules.ts";
 import type { PromptName } from "../core/editor.ts";
 import type { BakeoffResult, CreditEntry, StillsTarget, VideoOutcome } from "../core/generation.ts";
 import type { Setup } from "../core/setups.ts";
@@ -111,7 +112,7 @@ export type LogLine =
       readonly job: string;
       readonly slot: string;
       readonly model: string;
-      readonly seconds: 8 | 12;
+      readonly seconds: VideoSeconds;
       readonly still: string;
       readonly prompt: string;
       readonly name: string;
@@ -133,7 +134,7 @@ export type LogLine =
       readonly slot: string;
       readonly still: string;
       readonly prompt: string;
-      readonly seconds: 8 | 12;
+      readonly seconds: VideoSeconds;
       readonly models: readonly string[];
     }
   | { readonly type: "bakeoff-submitting"; readonly job: string; readonly model: string }

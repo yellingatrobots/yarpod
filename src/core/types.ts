@@ -7,6 +7,7 @@
  * laid end to end, so one frame number names one moment of the recording.
  * Positions in a Timeline are on the OUTPUT CLOCK: the finished show.
  */
+import type { VideoSeconds } from "./rules.ts";
 import type { Frame, Range } from "./time.ts";
 
 export type HostId = "josh" | "ian";
@@ -150,7 +151,7 @@ export interface Slot {
   /** The video model that was picked; null while the default stands. */
   readonly model: string | null;
   /** The length that was picked for the video; null while the default for the slot stands. */
-  readonly seconds: 8 | 12 | null;
+  readonly seconds: VideoSeconds | null;
   /** How many frames of the first part play before the sting. */
   readonly musicHeadFrames: Frame;
   /** The prompts as last written, kept with the decision they belong to. */

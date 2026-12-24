@@ -194,7 +194,7 @@ describe("the videos", () => {
     [[steps[0]!], "v was not asked for"],
     [[asked, steps[0]!, steps[0]!], "v was already submitted"],
     [[asked, steps[3]!, steps[1]!], "line 3 (video-made): v has already ended"],
-    [[{ ...asked, seconds: 9 }], "its seconds are neither 8 nor 12"],
+    [[{ ...asked, seconds: 9 }], "its seconds are no length a video is made in"],
     [[asked, { type: "video-ended", job: "v", outcome: {} }], "its outcome is of no known kind"],
   ])("refuse events that cannot be true: %#", (lines, message) => {
     expect(() => projectVideos(eventsOf(...lines))).toThrow(message);

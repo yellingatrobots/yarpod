@@ -69,6 +69,8 @@ export interface Model {
     | "unknown";
   gateNote: string;
   credits8: number | null;
+  /** Not there while an older server still runs. */
+  credits10?: number | null;
   credits12: number | null;
   output: string;
 }

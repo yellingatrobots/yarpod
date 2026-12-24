@@ -67,7 +67,7 @@ describe("the catalogue", () => {
   });
 
   it("prices by each kind of formula", () => {
-    const price = (id: string, seconds: 8 | 12, now = NOW) =>
+    const price = (id: string, seconds: 8 | 10 | 12, now = NOW) =>
       priceOf(catalogue, modelOf(catalogue, id), seconds, now);
     // floor(900 * (24 * 8 + 1)) / 1000 * 0.015301 * 211, the figure of report 17.
     expect(price("seedance-2-5", 8).credits).toBe(560.8);
@@ -75,6 +75,9 @@ describe("the catalogue", () => {
     expect(price("wan-3-0-prime", 12).credits).toBe(506.91);
     // (0.14 * 8 + 0.01) * 1.43 * 211
     expect(price("grok-imagine-video-1-5", 8).credits).toBe(340.96);
+    // 0.35178 * 10 * 211; 0.266 credits * 750 GPU seconds.
+    expect(price("kling-4-5-preview", 10).credits).toBe(742.26);
+    expect(price("minimax-h3-open", 10).credits).toBe(199.5);
     // ceil(27 * 8 / 50) * 0.0572 * 211
     expect(price("creatify-boreal-h3", 8).credits).toBe(60.35);
     // 0.266 credits * 600 GPU seconds
@@ -93,6 +96,15 @@ describe("the catalogue", () => {
         expect(cost.usd).toBeCloseTo(cost.credits / 211, 10);
       }
     }
+  });
+
+  it("offers every length but where the model has another list", () => {
+    const lengths = Object.fromEntries(catalogue.models.map(({ id, seconds }) => [id, seconds]));
+    expect(lengths["veo-3-1-generate"]).toEqual([8]);
+    expect(lengths["ltx-2-5-pro"]).toEqual([8, 10]);
+    delete lengths["veo-3-1-generate"];
+    delete lengths["ltx-2-5-pro"];
+    for (const seconds of Object.values(lengths)) expect(seconds).toEqual([8, 10, 12]);
   });
 
   it("gives a GPU-billed model its budget as its deadline, and the others half an hour", () => {

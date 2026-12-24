@@ -288,7 +288,7 @@ describe("generation", () => {
     const url = `${harness.url}/api/slots/seg-1/video`;
     const body = { still, prompt: "x", model: "seedance", seconds: 8 };
     expect((await postJson(url, { ...body, model: "nobody" })).status).toBe(400);
-    expect((await postJson(url, { ...body, seconds: 10 })).status).toBe(400);
+    expect((await postJson(url, { ...body, seconds: 9 })).status).toBe(400);
     const short = await postJson(url, { ...body, model: "short-only", seconds: 12 });
     expect(short.body).toEqual({ error: "Short Only does not make 12 s videos" });
     expect((await postJson(url, { ...body, still: "/etc/hostname" })).status).toBe(403);

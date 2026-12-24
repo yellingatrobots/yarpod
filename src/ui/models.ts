@@ -1,17 +1,17 @@
+import { VIDEO_SECONDS, videoSecondsOf, type VideoSeconds } from "../core/rules.ts";
 import type { Media } from "../core/types.ts";
 import type { BakeResult, Ledger, Model } from "./api.ts";
 import { dollars } from "./jobs.ts";
 import { el, errorText, esc, panel } from "./view.ts";
 
-export type Seconds = 8 | 12;
+export type Seconds = VideoSeconds;
 export const fileUrl = (file: string) => `/api/file?path=${encodeURIComponent(file)}`;
-export const price = (model: Model, seconds: Seconds) =>
-  seconds === 8 ? model.credits8 : model.credits12;
+export const price = (model: Model, seconds: Seconds) => model[`credits${seconds}`] ?? null;
 
 export function lengths(seconds: Seconds) {
-  return [8, 12]
-    .map((n) => `<button data-seconds="${n}" aria-pressed="${seconds === n}">${n}s</button>`)
-    .join("");
+  return VIDEO_SECONDS.map(
+    (n) => `<button data-seconds="${n}" aria-pressed="${seconds === n}">${n}s</button>`,
+  ).join("");
 }
 function chip(model: Model) {
   return `<span class="gate ${model.gate}" title="${esc(model.gateNote)}">${esc(model.gate.replaceAll("-", " "))}</span>`;
@@ -50,7 +50,7 @@ export function picker(options: Selection) {
     el("#length").innerHTML = lengths(seconds);
     for (const button of document.querySelectorAll<HTMLButtonElement>("#length button"))
       button.onclick = () => {
-        seconds = button.dataset.seconds === "12" ? 12 : 8;
+        seconds = videoSecondsOf(Number(button.dataset.seconds)) ?? seconds;
         for (const m of picked) if (price(m, seconds) === null) picked.delete(m);
         render();
       };

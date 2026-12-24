@@ -45,6 +45,7 @@ import type {
   VoiceOver,
 } from "../core/types.ts";
 import { ART_ID } from "../core/defaults.ts";
+import type { VideoSeconds } from "../core/rules.ts";
 import { VARIETY_RANDOM } from "../core/variety.ts";
 import { projectHistory, swapOf, type Keep } from "../core/history.ts";
 import { projectPlace, projectUndo, type Place, type PromptName } from "../core/editor.ts";
@@ -975,7 +976,11 @@ export function createApp(deps: AppDeps): App {
     const still = request.still === undefined ? undefined : await stillOf(request.still);
     const { text } = await logged({
       record,
-      work: () => deps.enhance(request.text, request.target, still === undefined ? {} : { still }),
+      work: () =>
+        deps.enhance(request.text, request.target, {
+          ...(still === undefined ? {} : { still }),
+          ...(request.seconds === undefined ? {} : { seconds: request.seconds }),
+        }),
       line: (end) => ({
         type: "enhanced",
         target: request.target,
@@ -1258,10 +1263,10 @@ export function createApp(deps: AppDeps): App {
     };
   }
 
-  function requireModel(id: string, seconds: 8 | 12): void {
+  function requireModel(id: string, seconds: VideoSeconds): void {
     const model = deps.generate.models().find((candidate) => candidate.id === id);
     if (model === undefined) throw new RequestError(400, `no video model with id ${id}`);
-    if ((seconds === 8 ? model.credits8 : model.credits12) === null) {
+    if (model[`credits${seconds}`] === null) {
       throw new RequestError(400, `${model.name} does not make ${seconds} s videos`);
     }
   }

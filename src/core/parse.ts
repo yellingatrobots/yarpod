@@ -9,6 +9,8 @@ import {
   MUSIC_STING_FRAMES,
   MUSIC_STING_START,
   OPENING_PICTURE_FRAMES,
+  VIDEO_SECONDS,
+  videoSecondsOf,
 } from "./rules.ts";
 import { contains, FRAME_RATE, isFrame, lengthOf, overlaps } from "./time.ts";
 import type { Frame, Range } from "./time.ts";
@@ -444,10 +446,11 @@ function slotOf(value: unknown, where: string, fail: Fail): Slot {
     // Slots from before 2026-12-24 do not have the three choices.
     still: choiceOf(fields["still"], (value) => textOf(value, `${where}.still`, fail)),
     model: choiceOf(fields["model"], (value) => textOf(value, `${where}.model`, fail)),
-    seconds: choiceOf(fields["seconds"], (value) => {
-      if (value !== 8 && value !== 12) return fail(`${where}.seconds`, "is neither 8 nor 12");
-      return value;
-    }),
+    seconds: choiceOf(
+      fields["seconds"],
+      (value) =>
+        videoSecondsOf(value) ?? fail(`${where}.seconds`, `is none of ${VIDEO_SECONDS.join(", ")}`),
+    ),
     stillPrompt: textOf(fields["stillPrompt"], `${where}.stillPrompt`, fail),
     motionPrompt: textOf(fields["motionPrompt"], `${where}.motionPrompt`, fail),
   };

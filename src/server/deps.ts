@@ -34,7 +34,7 @@ export type SetupFor = (
 export type Enhance = (
   text: string,
   target: "still" | "video",
-  options?: { runner?: RunnerChoice; still?: string },
+  options?: { runner?: RunnerChoice; still?: string; seconds?: number },
 ) => Promise<{ text: string; log: unknown }>;
 
 export interface SetupAndEnhance {
