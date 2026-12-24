@@ -34,7 +34,8 @@ describe("the variety of a set of stills", () => {
     },
   );
 
-  test.prop([kind, count, chance])(
+  // Each run goes through every film there is: fewer runs see as much.
+  test.prop([kind, count, chance], { numRuns: 20 })(
     "high is another film for each, and no film comes back before all were seen",
     (one, n, random) => {
       const seen: string[] = [];

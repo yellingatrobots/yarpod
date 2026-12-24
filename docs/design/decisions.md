@@ -61,8 +61,7 @@ owner then watches the show down and changes what he disagrees with.
    - The alternates of a set are to differ, much (the owner, 2026-12-23 and
      24). The image model has no seed and no temperature, so each is told
      something else (`src/generate/variety.ts`). Variety is his to set. High,
-     as it starts: each is a scene from another film, with only who is in it
-     and the joke kept. Medium: the first is his prompt as written, and each
+     as it starts: each is a scene from another film, with another moment, camera, colours and, where the prompt does not say who, other people and robots; only who is in it and the joke are kept. Medium: the first is his prompt as written, and each
      other one has a camera and light of its own. Low: his prompt as written.
    - Video: Comfy Cloud, quality first. Every model picker shows each
      model's gate. A bake-off view runs one still through any models the
