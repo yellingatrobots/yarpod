@@ -155,6 +155,8 @@ export type VideoView = Pick<
   /** `stalled` is one that is paid for and that the next start goes on with. */
   readonly state: "running" | "stalled" | "done";
   readonly error?: string;
+  /** Its file, once there is one: also of one that is not in its slot, for the owner to pick. */
+  readonly file: string | null;
 };
 
 export type BakeoffView = Pick<

@@ -599,12 +599,12 @@ meter::-moz-meter-bar {
 #large small {
   flex: none;
 }
-#large .take {
+#large .use {
   padding: 8px 14px;
   color: var(--on);
   cursor: pointer;
 }
-#large img {
+#large :is(img, video) {
   width: 96vw;
   height: 96vh;
   object-fit: contain;
@@ -614,7 +614,7 @@ meter::-moz-meter-bar {
   color: var(--coral);
   max-height: 135px;
 }
-.tiles img {
+.tiles :is(img, video) {
   display: block;
   width: 100%;
   aspect-ratio: 16/9;
@@ -1060,4 +1060,23 @@ meter::-moz-meter-bar {
 #large .like {
   cursor: pointer;
   border: 1px solid var(--line);
+}
+.tiles .still small {
+  padding: 3px 5px 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.tiles .making {
+  display: grid;
+  gap: 3px;
+  align-content: center;
+  color: var(--muted);
+}
+#videos {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+#videos:empty {
+  display: none;
 }

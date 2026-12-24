@@ -212,8 +212,10 @@ it("says from the server's list what is being made, and how the last video ended
     await click({ candidate: "0", job: "stills-1" });
     return text("#outcome").innerHTML;
   };
-  expect(await show({ ...asked, state: "running", outcome: null })).toContain("Making a video");
-  expect([button.disabled, button.textContent]).toEqual([true, "Generating video…"]);
+  expect(await show({ ...asked, state: "running", outcome: null })).not.toContain("alert");
+  expect(text("#videos").innerHTML).toContain("making…");
+  // Another can be asked for meanwhile: it is one more to pick from.
+  expect([button.disabled, button.textContent]).toEqual([false, "Generate another · $0.47"]);
   const refused = { ...asked, state: "done", outcome: { refused: "<No>" } } as const;
   expect(await show(refused)).toContain("Refused: &lt;No&gt;");
   expect(button.disabled).toBe(false);

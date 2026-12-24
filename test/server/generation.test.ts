@@ -5,7 +5,16 @@
 // Method: real HTTP with stand-ins for assist and generate; for the ceiling,
 // the real ledger and generation code over a stand-in Comfy client that
 // counts its calls; for the master, a stand-in program.
-import { chmod, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComfyClient } from "../../src/generate/index.ts";
@@ -21,6 +30,7 @@ import {
   getJson,
   jobEnd,
   openEvents,
+  media,
   postJson,
   segment,
   slot,
@@ -623,4 +633,55 @@ describe("render and master", () => {
       "podio master passed its deadline of 0.2 s",
     );
   });
+});
+
+it("puts the video in the slot that the owner picks, from a job or from a bake-off, and Undo takes it back", async () => {
+  const harness = await server();
+  const prompted = segment("seg-1", 30, "Audit");
+  await postJson(`${harness.url}/api/decisions`, {
+    revision: 0,
+    ops: [{ op: "put", decision: prompted }],
+  });
+  const files = ["one", "two"].map((name) => join(harness.stateDir, "generated", `${name}.mp4`));
+  await mkdir(join(harness.stateDir, "generated"), { recursive: true });
+  for (const file of files) await writeFile(file, "mp4");
+  const time = "2026-12-16T12:00:00.000Z";
+  const asked = { still: "generated/a.png", prompt: "p", seconds: 8, slot: "seg-1", time };
+  const lines = [
+    { type: "video-requested", job: "video-x", model: "kling", name: "a", ...asked },
+    { type: "video-made", job: "video-x", file: "generated/one.mp4" },
+    { type: "video-ended", job: "video-x", outcome: { failed: "its slot was not set" } },
+    { type: "bakeoff-requested", job: "bake-x", models: ["kling", "veo"], ...asked },
+    ...["kling", "veo"].map((model) => ({
+      type: "bakeoff-result",
+      job: "bake-x",
+      result:
+        model === "veo"
+          ? { model, seconds: 60, media: media(files[1]!, 192) }
+          : { model, seconds: 60, refused: "No." },
+    })),
+    { type: "bakeoff-ended", job: "bake-x" },
+  ];
+  open = open.filter((one) => one !== harness);
+  await harness.close();
+  const log = join(harness.stateDir, "events.jsonl");
+  await appendFile(log, lines.map((line) => `${JSON.stringify({ time, ...line })}\n`).join(""));
+  const again = await server({ stateDir: harness.stateDir });
+  const pick = (body: object, slot = "seg-1") =>
+    postJson(`${again.url}/api/slots/${slot}/pick`, body);
+  const inSlot = (state: any) =>
+    state.decisions.find(({ id }: any) => id === "seg-1").slot.video?.path ?? null;
+
+  // Also one that ended without its slot, under an older yarpod.
+  expect(inSlot((await pick({ job: "video-x" })).body)).toBe(files[0]);
+  expect(inSlot((await pick({ job: "bake-x", model: "veo" })).body)).toBe(files[1]);
+  const { body } = await postJson(`${again.url}/api/undo`, { revision: 3 });
+  expect(inSlot(body.state)).toBe(files[0]);
+
+  expect((await pick({ job: "bake-x", model: "kling" })).status).toBe(404);
+  expect((await pick({ job: "nobody" })).status).toBe(404);
+  expect((await pick({ job: "video-x" }, "nope")).status).toBe(404);
+  expect((await pick({})).status).toBe(400);
+  await rm(files[0]!);
+  expect((await pick({ job: "video-x" })).body.error).toContain("no longer at");
 });

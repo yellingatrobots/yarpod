@@ -235,6 +235,11 @@ interface ModelView {
 
 - `GET /api/ledger`:
   `{ creditsPerUsd: number; ceilingCredits: number; reservedCredits: number }`.
+- `POST /api/slots/:decisionId/pick`, body `{ job: string; model?: string }`:
+  put a video that was made in the slot, `model` for one of a bake-off. The
+  answer is the new `State`. 404 when there is no such video, or its file is
+  gone. It is a change of the owner's: Undo takes it back. A video that ends
+  after he picked another does not take its place; it is one more to pick.
 - `POST /api/slots/:decisionId/stills`, body
   `{ prompt: string; count?: number; variety?: Variety }`:
   `{ job }`, answered when the request is in the event log. `count` is how

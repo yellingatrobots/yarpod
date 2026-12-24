@@ -200,6 +200,16 @@ export function parseLearn(value: unknown): { runner?: RunnerChoice; replay: boo
   return { ...(runner === undefined ? {} : { runner }), replay: replay === true };
 }
 
+/** The video a `POST /api/slots/:id/pick` names: by its job, and in a bake-off by its model as well. */
+export function pickOf(value: unknown): { readonly job: string; readonly model: string | null } {
+  const { job, model } = fieldsOf(value);
+  if (typeof job !== "string") throw new RequestError(400, "job is not a string");
+  if (model !== undefined && typeof model !== "string") {
+    throw new RequestError(400, "model is not a string");
+  }
+  return { job, model: model ?? null };
+}
+
 /** The Learn job a `POST /api/learn/dismiss` names. */
 export function learnJobOf(value: unknown): string {
   const { job } = fieldsOf(value);

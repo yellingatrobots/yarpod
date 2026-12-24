@@ -96,6 +96,7 @@ function slotEditor(slot: Slot) {
     <div class="row"><b>Video length</b><div id="seconds"></div></div>
     <button class="soft" data-slot="models"></button>
     <div class="generation"><button class="primary" data-slot="video"></button><button data-slot="bakeoff" class="soft">Bake-off…</button></div>
+    <div id="videos" class="tiles"></div>
     <div id="outcome"></div>
     ${numberField("musicHeadFrames", "Sting · frames into bumper", slot.musicHeadFrames, MUSIC_HEAD_FRAMES_MIN)}</section>`;
 }

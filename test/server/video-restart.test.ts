@@ -288,7 +288,7 @@ describe("a video that a stopped server left", () => {
     },
   );
 
-  it("leaves a video the owner chose after it was asked for, and says where its own is", async () => {
+  it("leaves a video the owner chose after it was asked for, and is there to pick", async () => {
     const chosen = slot(media("/library/BUMPERS/chosen.mp4", 192));
     const change = (revision: number, filled: ReturnType<typeof slot>) => ({
       type: "change",
@@ -298,9 +298,10 @@ describe("a video that a stopped server left", () => {
     // Chosen before this one was in the slot, and chosen in its place.
     const dir = await left(submitted, change(1, chosen));
     const { harness } = await started(dir);
-    expect(await jobEnd(harness, job)).toMatchObject({
-      state: "failed",
-      message: `the video is filed at ${FILED}, but its slot was not set: it got another video since this one was asked for`,
+    expect((await jobEnd(harness, job)).state).toBe("done");
+    expect((await eventsOf(dir)).at(-1)).toMatchObject({ outcome: { file: FILED } });
+    expect((await getJson(`${harness.url}/api/videos`)).body).toMatchObject({
+      videos: [{ job, state: "done", file: FILED }],
     });
     expect(await videoIn(harness)).toEqual({ path: "/library/BUMPERS/chosen.mp4", revision: 1 });
     expect((await eventsOf(dir)).at(-1).type).toBe("video-ended");

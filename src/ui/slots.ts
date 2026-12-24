@@ -16,15 +16,15 @@ import {
   agentTile,
   COUNT_HELP,
   galleryDrawer,
+  tileDrawer,
   generateLabel,
   pickedFile,
   pictureTile,
   validCount,
-  when,
   type StillSets,
 } from "./stills.ts";
 import type { State } from "./timeline.ts";
-import { bakeoffStatus, videoStatus, type VideoLists } from "./videos.ts";
+import { bakeoffStatus, videoStatus, type VideoLists, takesOf, videoTiles } from "./videos.ts";
 import { el, enhanceLabel, errorText, esc, icon } from "./view.ts";
 
 type Slotted = Extract<Decision, { slot: Slot }>;
@@ -78,6 +78,7 @@ export function slots(jobs: Jobs, actions: Actions) {
   /** What was said in each segment, by the key of the words it was made from. */
   const setups = new Map<string, Setup | "loading" | { error: string }>();
   const drawGallery = galleryDrawer();
+  const drawVideos = tileDrawer();
   let models: Model[] = [];
   let catalogueError = "";
   function workFor(d: Slotted) {
@@ -169,7 +170,6 @@ export function slots(jobs: Jobs, actions: Actions) {
     const model = modelOf(d);
     const made = actions.videos.of(d.id);
     const making = made.videos.some(({ state }) => state === "running");
-    const baking = made.bakeoffs.some(({ state }) => state === "running");
     el("#seconds").innerHTML = lengths(seconds);
     const credits = model && price(model, seconds);
     button("models").innerHTML = model
@@ -177,21 +177,22 @@ export function slots(jobs: Jobs, actions: Actions) {
       : esc(catalogueError || "Loading models…");
     const waiting = ["motionPrompt", "video", "bakeoff", "choice"] as const;
     const available = !!still && !!model && waiting.every((each) => !work.pending.has(each));
-    button("bakeoff").disabled = !available || baking;
-    button("video").disabled = !available || making || credits == null || !jobs.ledger;
+    button("bakeoff").disabled = !available;
+    // More can be asked for while one is made: each is one more to pick from.
+    button("video").disabled = !available || credits == null || !jobs.ledger;
     const cost = credits != null && jobs.ledger ? ` · ${dollars(credits, jobs.ledger)}` : "";
-    button("video").textContent =
-      making || work.pending.has("video") ? "Generating video…" : `Generate video${cost}`;
-    button("bakeoff").textContent =
-      baking || work.pending.has("bakeoff") ? "Running…" : "Bake-off…";
+    button("video").textContent = work.pending.has("video")
+      ? "Asking…"
+      : `${making ? "Generate another" : "Generate video"}${cost}`;
+    button("bakeoff").textContent = work.pending.has("bakeoff") ? "Asking…" : "Bake-off…";
     const now = Date.now();
+    const nameOf = (id: string) => models.find((each) => each.id === id)?.name ?? id;
+    const tiles = videoTiles(takesOf(made, now), d.slot.video?.path ?? null, nameOf);
+    drawVideos(el("#videos"), d.id, tiles);
     el("#outcome").innerHTML =
       staleNotice(actions.videos) +
-      videoStatus(made, now) +
-      bakeoffStatus(made, now, when) +
-      (d.slot.video
-        ? `<small title="${esc(d.slot.video.path)}">Video in slot · ${esc(d.slot.video.path.split("/").at(-1)!)}</small>`
-        : "") +
+      videoStatus(made) +
+      bakeoffStatus(made, now) +
       (credits === null ? `<small>Choose a model that supports ${seconds}s.</small>` : "") +
       (!still ? "<p>To make a video, pick a still: click Pick under its picture.</p>" : "") +
       Object.values(work.messages)
@@ -317,6 +318,11 @@ export function slots(jobs: Jobs, actions: Actions) {
     if (slot === "setup") return setup(d);
     if (slot === "stillPrompt" || slot === "motionPrompt") return enhance(d, work, slot);
     if (slot === "stills" || slot === "video") return generate(d, work, slot, { count });
+    if (slot === "pick") {
+      const { job, model } = button.dataset;
+      const url = `/api/slots/${encodeURIComponent(d.id)}/pick`;
+      return actions.apply(await post<State>(url, { job, ...(model ? { model } : {}) }));
+    }
     if (slot === "compare") {
       const { job } = button.dataset;
       const bakeoff = actions.videos.of(d.id).bakeoffs.find((each) => each.job === job);

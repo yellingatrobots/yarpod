@@ -7,7 +7,7 @@ import type { StillsSet, StillsTarget } from "./api.ts";
 import { elapsed, reader } from "./reader.ts";
 import { fileUrl } from "./models.ts";
 import { styleLine, type Style } from "./variety.ts";
-import { el, esc } from "./view.ts";
+import { el, errorText, esc } from "./view.ts";
 
 export type StillSets = ReturnType<typeof stillSets>;
 
@@ -87,36 +87,68 @@ export function arrowTo(key: string, at: number, count: number): number | null {
   return by === undefined || count === 0 ? null : (at + by + count) % count;
 }
 
+/** What the large view asks of the page. */
+interface LargeActions {
+  /** Make more like a still. */
+  like: (style: Style) => void;
+  /** Something plays large: the show stops. */
+  plays: () => void;
+}
+
 /**
- * Show a picture over the whole page when it is clicked, until the next click
- * or Escape. The arrow keys go round all the pictures of its gallery.
+ * Show a picture, or play a video, over the whole page when it is clicked,
+ * until the next click or Escape. The arrow keys go round all of its gallery.
  */
-export function largeStill(like: (style: Style) => void) {
+export function largeView({ like, plays }: LargeActions) {
   const dialog = el<HTMLDialogElement>("#large");
-  const large = el<HTMLImageElement>("#large img");
+  const picture = el<HTMLImageElement>("#large img");
+  const film = el<HTMLVideoElement>("#large video");
   const count = el("#large small");
-  const take = el<HTMLButtonElement>("#large .take");
-  const style = el("#large .style");
+  const take = el<HTMLButtonElement>("#large .use");
+  const about = el("#large .style");
   const more = el<HTMLButtonElement>("#large .like");
   const styleOf = (button: HTMLElement) => JSON.parse(button.dataset.style ?? "{}") as Style;
   let gallery: Element | null = null;
   let shown: HTMLElement | undefined;
-  // Asked each time: an agent can end, and add a picture, while one is shown.
+  let source = "";
+  // Asked each time: one can be made, and added, while another is shown.
   const all = () => [...(gallery?.querySelectorAll<HTMLElement>("[data-large]") ?? [])];
-  const pictureOf = (button: HTMLElement) => button.querySelector("img")!;
+  const mediaOf = (button: HTMLElement) =>
+    button.querySelector<HTMLImageElement | HTMLVideoElement>("img, video")!;
   const takeOf = (button: HTMLElement) =>
-    button.closest(".still")!.querySelector<HTMLButtonElement>("[data-candidate]")!;
+    button.closest(".still")!.querySelector<HTMLButtonElement>("button:not([data-large])")!;
+  function rest() {
+    film.pause();
+    film.removeAttribute("src");
+  }
   function show(button: HTMLElement) {
     const buttons = all();
+    const media = mediaOf(button);
     shown = button;
-    large.src = pictureOf(button).src;
-    large.alt = pictureOf(button).alt;
+    source = media.src;
+    rest();
+    const moves = media instanceof HTMLVideoElement;
+    film.hidden = !moves;
+    picture.hidden = moves;
+    if (moves) {
+      plays();
+      film.poster = media.poster;
+      film.src = source;
+      // Left for another before it began: that is no fault of it.
+      film.play().catch((error: unknown) => {
+        if (source === media.src && dialog.open) about.textContent = errorText(error);
+      });
+    } else {
+      picture.src = source;
+      picture.alt = media.alt;
+    }
     // The button under the thumbnail, here as well: what it does is one thing.
     const own = takeOf(button);
     take.textContent = own.textContent;
     take.disabled = own.disabled || own.getAttribute("aria-pressed") === "true";
-    style.textContent = styleLine(styleOf(button));
-    more.hidden = style.textContent === "";
+    const style = styleLine(styleOf(button));
+    more.hidden = style === "";
+    about.textContent = button.dataset.caption ?? style;
     count.textContent = `${buttons.indexOf(button) + 1} / ${buttons.length}`;
   }
   const open = (event: Event) => {
@@ -125,9 +157,9 @@ export function largeStill(like: (style: Style) => void) {
     if (!button) return;
     // It is no action of the panel the picture is in.
     event.stopPropagation();
-    gallery = button.closest("#candidates, .candidates");
-    show(button);
+    gallery = button.closest("#candidates, .candidates, #videos");
     dialog.showModal();
+    show(button);
   };
   document.addEventListener("click", open, { capture: true });
   dialog.onclick = (event) => {
@@ -137,14 +169,17 @@ export function largeStill(like: (style: Style) => void) {
   };
   dialog.onkeydown = (event) => {
     const buttons = all();
-    const at = buttons.findIndex((button) => pictureOf(button).src === large.src);
+    const at = buttons.findIndex((button) => mediaOf(button).src === source);
     const next = arrowTo(event.key, at, buttons.length);
     if (next === null) return;
     event.preventDefault();
     show(buttons[next]!);
   };
-  // The page goes on at the picture he ended on, with its Pick beside it.
-  dialog.onclose = () => shown?.focus();
+  // The page goes on at the one he ended on, with its Pick beside it.
+  dialog.onclose = () => {
+    rest();
+    shown?.focus();
+  };
 }
 
 /** The place of an alternate whose agent has not ended, or never will. */

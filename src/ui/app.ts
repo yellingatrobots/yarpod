@@ -22,7 +22,7 @@ import { review } from "./review.ts";
 import { script } from "./script.ts";
 import { moveSting } from "./sting.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
-import { largeStill, stillSets } from "./stills.ts";
+import { largeView, stillSets } from "./stills.ts";
 import { trimming } from "./trim.ts";
 import { forgetTyped } from "./typed.ts";
 import { varietyControls, varietyLike } from "./variety.ts";
@@ -285,9 +285,23 @@ async function start() {
     },
     prefer: (chosen) => at.prefer("stillsVariety", chosen),
   });
-  largeStill((style) => {
-    variety.set(varietyLike(style));
-    notify("Variety is set to this still's style: Generate makes more like it.");
+  // A video of a series plays, without its sound, for as long as the mouse is on it.
+  for (const [type, on] of [
+    ["mouseover", true],
+    ["mouseout", false],
+  ] as const)
+    document.addEventListener(type, (event) => {
+      if (!(event.target instanceof HTMLVideoElement) || !event.target.closest("#videos")) return;
+      // It can be left before it began to play: that is no fault of it.
+      if (on) event.target.play().catch(() => undefined);
+      else event.target.pause();
+    });
+  largeView({
+    like: (style) => {
+      variety.set(varietyLike(style));
+      notify("Variety is set to this still's style: Generate makes more like it.");
+    },
+    plays: () => preview.pause(),
   });
   const artwork = art(work, {
     notify,

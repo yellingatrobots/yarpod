@@ -106,6 +106,7 @@ import { isPlaced, parsePlaces, type PlaceEvent } from "./place.ts";
 import {
   learnJobOf,
   lessonOf,
+  pickOf,
   parseBakeoff,
   parseEnhance,
   parseLearn,
@@ -138,6 +139,11 @@ import {
   type Voice,
 } from "./voice.ts";
 import { createWithout } from "./without.ts";
+
+/** A video is made, and its slot has one the owner picked since: no failure of the video. */
+class NotPlacedError extends Error {
+  override readonly name = "NotPlacedError";
+}
 
 export interface AppDeps {
   readonly episode: Episode;
@@ -1338,9 +1344,8 @@ export function createApp(deps: AppDeps): App {
           const { slot } = videoWork(work.job);
           const decision = slottedOf(before.decisions, slot);
           if (decision === null) throw new VideoOverError(`${at}: decision ${slot} is gone`);
-          if (placeNow(decision) !== "free") {
-            throw new VideoOverError(`${at}: it got another video since this one was asked for`);
-          }
+          // He picked another since this one was asked for: it is one more to pick from.
+          if (placeNow(decision) !== "free") throw new NotPlacedError();
           const next = { ...decision, slot: { ...decision.slot, video: media } };
           const ops: Op[] = [{ op: "put", decision: next }];
           return { decisions: applyOps(before.decisions, ops), ops };
@@ -1349,6 +1354,7 @@ export function createApp(deps: AppDeps): App {
       );
       return media;
     } catch (error) {
+      if (error instanceof NotPlacedError) return media;
       if (error instanceof VideoOverError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`${at}: ${message}`, { cause: error });
@@ -1634,6 +1640,29 @@ export function createApp(deps: AppDeps): App {
     return { job };
   }
 
+  /** Put a video that was made in a slot: the owner picked it, from a job of its own or from a bake-off. */
+  async function pickVideo(slotId: string, body: unknown): Promise<State> {
+    const { job, model } = pickOf(body);
+    const { videos, bakeoffs } = videosView();
+    const made = videos.find((video) => video.job === job)?.file;
+    const result = bakeoffs
+      .find((bakeoff) => bakeoff.job === job)
+      ?.results.find((each) => each.model === model);
+    const file = made ?? (result !== undefined && "media" in result ? result.media.path : null);
+    if (file === null) throw new RequestError(404, `${job} has no such video`);
+    if (!(await isFile(file))) throw new RequestError(404, `the video is no longer at ${file}`);
+    const media = await deps.probe(file);
+    return mutate("server", (before) => {
+      const decision = slottedOf(before.decisions, slotId);
+      if (decision === null) {
+        throw new RequestError(404, `no segment or closing with id ${JSON.stringify(slotId)}`);
+      }
+      const next = { ...decision, slot: { ...decision.slot, video: media } };
+      const ops: Op[] = [{ op: "put", decision: next }];
+      return { decisions: applyOps(before.decisions, ops), ops };
+    });
+  }
+
   /** Every video and bake-off there ever was, the newest first, with the paths the page can ask for. */
   function videosView(): VideosView {
     const events = store.events();
@@ -1644,7 +1673,9 @@ export function createApp(deps: AppDeps): App {
       const still = path(work.still);
       const filed =
         outcome !== null && "file" in outcome ? { ...outcome, file: path(outcome.file) } : outcome;
-      const base = { job, slot, model, seconds, prompt, time, still, outcome: filed };
+      const inside = work.filed ?? work.made;
+      const file = inside === null ? null : path(inside);
+      const base = { job, slot, model, seconds, prompt, time, still, outcome: filed, file };
       if (outcome !== null) return { ...base, state: "done" };
       return stalled === null
         ? { ...base, state: "running" }
@@ -2430,6 +2461,7 @@ export function createApp(deps: AppDeps): App {
     { name: "apply", method: "POST", pattern: /^\/api\/proposals\/([1-9]\d{0,8})\/apply$/ },
     { name: "setup", method: "GET", pattern: /^\/api\/setup\/([^/]+)$/ },
     { name: "slot", method: "POST", pattern: /^\/api\/slots\/([^/]+)\/(stills|video)$/ },
+    { name: "pickVideo", method: "POST", pattern: /^\/api\/slots\/([^/]+)\/pick$/ },
     { name: "art", method: "POST", pattern: /^\/api\/art\/(cover|thumbnail)\/(stills|pick)$/ },
     {
       name: "voice",
@@ -2500,6 +2532,8 @@ export function createApp(deps: AppDeps): App {
         }
         case "setup":
           return sendJson(response, 200, await setup(named(first)));
+        case "pickVideo":
+          return sendJson(response, 200, await pickVideo(named(first), await readJson(request)));
         case "slot": {
           const body = await readJson(request);
           const started =
