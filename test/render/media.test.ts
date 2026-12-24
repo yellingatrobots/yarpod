@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { CHUNK_FRAMES } from "../../src/core/rules.ts";
@@ -11,9 +11,9 @@ import { range, SAMPLES_PER_FRAME } from "../../src/core/time.ts";
 import type { Timeline } from "../../src/core/types.ts";
 import { renderChunk, renderFinal, renderStill } from "../../src/render/index.ts";
 import { edit, insert, prepared, preparedShare, raw, share, shareStarts } from "./fixtures.ts";
+import { EP29_PREP, EP30, LIBRARY as library } from "../recordings.ts";
 
-const library = process.env.YELLING_AT_ROBOTS_LIBRARY ?? "/home/jshlyd/sbox/yellingatrobots";
-const episode = prepared({ dir: join(homedir(), ".cache/yarpod/research/ep29-prep"), library });
+const episode = prepared({ dir: EP29_PREP, library });
 const clip = insert(library);
 const timeline = edit(episode, clip);
 const { josh, ian } = episode.parts[0]!.takes;
@@ -331,7 +331,7 @@ it(
 // came out different from run to run.
 it("renders a share whose frame properties change as it starts", { timeout }, async ({ skip }) => {
   const episode = preparedShare({
-    dir: join(homedir(), ".cache/yarpod/research/rawtest/ep30/pt1/yarpod/prep"),
+    dir: join(EP30, "pt1/yarpod/prep"),
     library,
   });
   const part = episode.parts[0]!;

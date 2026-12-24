@@ -13,9 +13,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { finalizePathsOf, openVoice } from "../../src/server/voice.ts";
+import { EP29 } from "../recordings.ts";
 
-const library = process.env.YELLING_AT_ROBOTS_LIBRARY ?? "/home/jshlyd/sbox/yellingatrobots";
-const source = join(library, "ep29", "josh.wav");
+const source = join(EP29, "josh.wav");
 const SECONDS = 4;
 
 /** What `podio --version` failed with, or null when it answered. */

@@ -3,15 +3,12 @@
 // in scratch. Each suite is skipped, with a message, when its media is absent.
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FRAME_RATE } from "../../src/core/time.ts";
 import { loadEpisode, peaksOf, turnsOf } from "../../src/ingest/index.ts";
-
-const library = process.env.YELLING_AT_ROBOTS_LIBRARY ?? "/home/jshlyd/sbox/yellingatrobots";
-const ep29 = join(homedir(), ".cache/yarpod/research/ep29-prep");
-const ep30 = "/home/jshlyd/sbox/yellingatrobots/ep30";
+import { EP29_PREP as ep29, EP30 as ep30, LIBRARY as library } from "../recordings.ts";
 
 /** Null when everything is there, else what is not. */
 function absent(...paths: string[]): string | null {

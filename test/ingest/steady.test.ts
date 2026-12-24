@@ -6,7 +6,7 @@
 import { fc, test as propertyTest } from "@fast-check/vitest";
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { run } from "../../src/ingest/run.ts";
@@ -19,6 +19,7 @@ import {
   type PictureShape,
   type ScannedFrame,
 } from "../../src/ingest/steady.ts";
+import { EP29_PREP as ep29, EP30 } from "../recordings.ts";
 
 const NEEDS =
   "yarpod needs one size and pixel format throughout: re-encode the file and start again.";
@@ -255,9 +256,7 @@ describe("requireSteadyPicture on made files", () => {
 // The real recordings. Their folders are open in running servers: the files are read, the
 // folders are not loaded.
 
-const research = join(homedir(), ".cache/yarpod/research");
-const ep30 = join(research, "rawtest/ep30/pt1");
-const ep29 = join(research, "ep29-prep");
+const ep30 = join(EP30, "pt1");
 
 /** Null when everything is there, else what is not. */
 function absent(...paths: string[]): string | null {

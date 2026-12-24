@@ -5,13 +5,14 @@
 // two-part episode; then one minute of the real episode 29, skipped with a message when absent.
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Episode, HostId, Media, Part, Take } from "../../src/core/types.ts";
 import { finePeaksOf, peaksOf } from "../../src/ingest/index.ts";
 import { probe } from "../../src/ingest/probe.ts";
 import { run } from "../../src/ingest/run.ts";
+import { EP29_PREP as ep29 } from "../recordings.ts";
 
 const PER_FRAME = 8;
 /** 48 kHz samples one fine value covers. */
@@ -235,7 +236,6 @@ describe("fine peaks of tones made in scratch", () => {
   });
 });
 
-const ep29 = join(homedir(), ".cache/yarpod/research/ep29-prep");
 const ep29Takes = { josh: join(ep29, "josh_prepped.mov"), ian: join(ep29, "ian_prepped.mov") };
 const ep29Missing = Object.values(ep29Takes).filter((path) => !existsSync(path));
 const ep29Absent =
