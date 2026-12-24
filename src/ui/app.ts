@@ -2,8 +2,8 @@ import { defaultCutAudio, emptySlot } from "../core/defaults.ts";
 import { PANELS } from "../core/editor.ts";
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
 import { joinedCut, outOfCuts, segmentsAround } from "../core/around.ts";
-import { STILLS_VARIETY_DEFAULT } from "../core/rules.ts";
 import type { CutDecision, Decision } from "../core/types.ts";
+import { varietyOf, VARIETY_RANDOM } from "../core/variety.ts";
 import { getPeaks, getPlace, getState, getTurns, listen, save, stepHistory } from "./api.ts";
 import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
@@ -25,6 +25,7 @@ import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timelin
 import { largeStill, stillSets } from "./stills.ts";
 import { trimming } from "./trim.ts";
 import { forgetTyped } from "./typed.ts";
+import { varietyControls, varietyLike } from "./variety.ts";
 import { videoLists } from "./videos.ts";
 import {
   audition,
@@ -56,7 +57,6 @@ function shortcuts(act: Dispatch) {
       event.target instanceof Element ? event.target.closest<HTMLElement>("[data-act]") : null;
     if (target?.dataset.act) act(target.dataset.act, target.dataset.id);
   });
-  largeStill();
   const held = holding();
   document.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
@@ -107,6 +107,8 @@ async function start() {
   let state = initial;
   // Where he was: the page starts from the log, not from a memory of its own.
   const at = places(place, notify);
+  // An older server that still runs says none, or says it in one word.
+  const varietyNow = () => varietyOf(at.preferences.stillsVariety) ?? VARIETY_RANDOM;
   let board = place.view === "review";
   let scriptOpen = place.script;
   let current = ordered(state).find((d) => d.id === place.decision) ?? ordered(state)[0]!;
@@ -272,12 +274,21 @@ async function start() {
     },
     prefer: (count) => at.prefer("stillsCount", count),
     get variety() {
-      return at.preferences.stillsVariety ?? STILLS_VARIETY_DEFAULT;
+      return varietyNow();
     },
-    preferVariety: (variety) => at.prefer("stillsVariety", variety),
   });
   const videos = videoLists(notify);
   const cast = castLines(notify);
+  const variety = varietyControls({
+    get variety() {
+      return varietyNow();
+    },
+    prefer: (chosen) => at.prefer("stillsVariety", chosen),
+  });
+  largeStill((style) => {
+    variety.set(varietyLike(style));
+    notify("Variety is set to this still's style: Generate makes more like it.");
+  });
   const artwork = art(work, {
     notify,
     decisions: () => state.decisions,
@@ -370,6 +381,7 @@ async function start() {
     voice.draw();
     slot.draw();
     cast.draw();
+    variety.draw();
     stack.scrollTop = center && board ? 0 : scroll;
     if (input && !input.readOnly && !input.isConnected && !center) {
       const replacement = stack.querySelector<HTMLInputElement | HTMLTextAreaElement>(
@@ -436,6 +448,7 @@ async function start() {
     timeline();
     artwork.sync();
     cast.draw();
+    variety.draw();
     proposals.compare();
     if (previous.id !== current.id && (!el("#picker").hidden || !el("#results").hidden)) panel();
     if (pressed && current.id === previous.id && current.kind === previous.kind) {

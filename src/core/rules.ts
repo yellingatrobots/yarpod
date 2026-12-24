@@ -47,9 +47,3 @@ export const CHUNK_FRAMES: Frame = 48;
 
 /** The image model takes at most this many pictures of characters for one still. */
 export const STILL_REFERENCES_MAX = 5;
-
-/** How much the stills of one set are to differ. */
-export const STILLS_VARIETIES = ["low", "medium", "high"] as const;
-export type StillsVariety = (typeof STILLS_VARIETIES)[number];
-/** Stills are made to choose from: the more they differ, the more there is to choose. */
-export const STILLS_VARIETY_DEFAULT: StillsVariety = "high";

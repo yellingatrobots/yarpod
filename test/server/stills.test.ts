@@ -7,6 +7,7 @@
 // also after the folder was moved.
 import { chmod, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { VARIETY_OFF } from "../../src/core/variety.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STILLS_COUNT_MAX } from "../../src/core/rules.ts";
 import type { StillsView } from "../../src/server/api.ts";
@@ -134,6 +135,7 @@ describe("sets of stills", () => {
       time: expect.stringMatching(/^2026-12-16T/),
       candidates: [null, null, null],
       characters: [],
+      styles: expect.any(Array),
     };
     expect(await listed(harness)).toEqual([waiting]);
     await handed(1);
@@ -396,19 +398,25 @@ describe("a server that was stopped", () => {
 it("gives each alternate another direction, the next set too, and a restart the same ones", async () => {
   const { sets, handed, generate } = byHand();
   const harness = await withSlots(generate);
-  const vary = (variety: string) =>
+  const vary = (variety: object) =>
     postJson(`${harness.url}/api/slots/seg-1/stills`, { prompt: "A hand.", count: 3, variety });
   await ask(harness, "A hand.", 3);
   await handed(1);
-  await vary("high");
+  await vary({ ...VARIETY_OFF, film: "Pirate film", camera: "random" });
   await handed(2);
-  await vary("low");
+  await vary(VARIETY_OFF);
   await handed(3);
-  expect((await vary("wild")).status).toBe(400);
+  expect((await vary({ film: "random" })).status).toBe(400);
   const [first, second, other] = sets.map(({ request }) => request.directions!);
   // Very different unless he says otherwise.
-  expect(new Set([...first!, ...second!]).size).toBe(6);
+  expect(new Set(first).size).toBe(3);
   expect(other).toEqual(["", "", ""]);
+  // The page is told what each was made with.
+  const styles = (await listed(harness)).toReversed().map((set) => set.styles);
+  expect(styles[0]!.every((style) => Object.keys(style).length === 6)).toBe(true);
+  expect(styles[1]!.map(({ film }) => film)).toEqual(Array(3).fill("Pirate film"));
+  expect(new Set(styles[1]!.map(({ camera }) => camera)).size).toBe(3);
+  expect(styles[2]).toEqual([{}, {}, {}]);
 
   await close(harness);
   const again = byHand();

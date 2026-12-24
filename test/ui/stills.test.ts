@@ -6,6 +6,7 @@
 import { fc, test } from "@fast-check/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import { STILLS_COUNT_MAX } from "../../src/core/rules.ts";
+import { VARIETY_RANDOM } from "../../src/core/variety.ts";
 import type { Candidate, StillsSet } from "../../src/ui/api.ts";
 import { stillTiles } from "../../src/ui/slots.ts";
 import { StandInNode } from "./nodes.ts";
@@ -199,8 +200,7 @@ function page() {
   const drawn = { times: 0 };
   const preference = {
     count: 3,
-    variety: "high" as const,
-    preferVariety() {},
+    variety: VARIETY_RANDOM,
     prefer(count: number) {
       preference.count = count;
     },

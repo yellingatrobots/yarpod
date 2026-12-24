@@ -29,7 +29,6 @@ import {
 } from "../core/generation.ts";
 import {
   STILL_REFERENCES_MAX,
-  STILLS_VARIETY_DEFAULT,
   CHUNK_FRAMES,
   OUTPUT_WIDTH,
   STILLS_COUNT_DEFAULT,
@@ -46,6 +45,7 @@ import type {
   VoiceOver,
 } from "../core/types.ts";
 import { ART_ID } from "../core/defaults.ts";
+import { VARIETY_RANDOM } from "../core/variety.ts";
 import { projectHistory, swapOf, type Keep } from "../core/history.ts";
 import { projectPlace, projectUndo, type Place, type PromptName } from "../core/editor.ts";
 import { projectDecisionsAt } from "../core/events.ts";
@@ -1085,7 +1085,7 @@ export function createApp(deps: AppDeps): App {
     request: StillsAsked,
     target: StillsTarget,
   ): Promise<{ job: string }> {
-    const { prompt, count = STILLS_COUNT_DEFAULT, variety = STILLS_VARIETY_DEFAULT } = request;
+    const { prompt, count = STILLS_COUNT_DEFAULT, variety = VARIETY_RANDOM } = request;
     const kind = stillKindOf(target, Infinity);
     const job = jobs.name("stills");
     async function asked() {

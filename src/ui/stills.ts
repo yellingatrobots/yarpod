@@ -1,10 +1,12 @@
 // The stills of the episode: every set that was ever asked for, as the server
 // projects them from the event log. Nothing of a set is kept only in this
 // page, so a page loaded again, or one that missed an event, still shows it.
-import { STILLS_COUNT_MAX, STILLS_VARIETIES, type StillsVariety } from "../core/rules.ts";
+import { STILLS_COUNT_MAX } from "../core/rules.ts";
+import type { Variety } from "../core/variety.ts";
 import type { StillsSet, StillsTarget } from "./api.ts";
 import { elapsed, reader } from "./reader.ts";
 import { fileUrl } from "./models.ts";
+import { styleLine, type Style } from "./variety.ts";
 import { el, esc } from "./view.ts";
 
 export type StillSets = ReturnType<typeof stillSets>;
@@ -34,21 +36,6 @@ export function stillsBusy(set: StillsSet) {
 
 export function countField(count: number) {
   return `<label class="still-count">How many <input type="number" name="stillCount" min="1" max="${STILLS_COUNT_MAX}" step="1" value="${count}" required title="1 to ${STILLS_COUNT_MAX} stills, each made by its own agent"></label>`;
-}
-
-const VARIETIES: Readonly<Record<StillsVariety, readonly [label: string, help: string]>> = {
-  high: ["High", "Each still is a scene from another film: other place, moment, light and camera"],
-  medium: ["Medium", "The first is your prompt as written; the others see it from elsewhere"],
-  low: ["Low", "All of them are your prompt as written"],
-};
-
-/** How much the stills are to differ: what other tools call temperature. */
-export function varietyField(chosen: StillsVariety) {
-  const options = Object.entries(VARIETIES).map(
-    ([value, [label, help]]) =>
-      `<option value="${value}" title="${help}"${value === chosen ? " selected" : ""}>${label}</option>`,
-  );
-  return `<label class="still-count" title="High: each still is a scene from another film. Medium: another camera and light. Low: your prompt as written, every time.">Variety <select name="stillVariety">${options.join("")}</select></label>`;
 }
 
 export function generateLabel(count: number, asking: boolean) {
@@ -89,7 +76,7 @@ export function pictureTile(
   take: { label: string; pressed?: boolean; disabled?: boolean },
 ) {
   const { label, pressed = false, disabled = false } = take;
-  return `<div class="still"><button data-large aria-label="Show still ${index + 1} large" title="Show large">
+  return `<div class="still"><button data-large data-style="${esc(JSON.stringify(set.styles?.[index] ?? {}))}" aria-label="Show still ${index + 1} large" title="Show large">
       <img src="${fileUrl(picture.file)}" alt="Still ${index + 1}"></button>
       <button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="${pressed}" ${disabled ? "disabled " : ""}title="${esc(picture.reply)}"><b>${label}</b></button></div>`;
 }
@@ -104,11 +91,14 @@ export function arrowTo(key: string, at: number, count: number): number | null {
  * Show a picture over the whole page when it is clicked, until the next click
  * or Escape. The arrow keys go round all the pictures of its gallery.
  */
-export function largeStill() {
+export function largeStill(like: (style: Style) => void) {
   const dialog = el<HTMLDialogElement>("#large");
   const large = el<HTMLImageElement>("#large img");
   const count = el("#large small");
   const take = el<HTMLButtonElement>("#large .take");
+  const style = el("#large .style");
+  const more = el<HTMLButtonElement>("#large .like");
+  const styleOf = (button: HTMLElement) => JSON.parse(button.dataset.style ?? "{}") as Style;
   let gallery: Element | null = null;
   let shown: HTMLElement | undefined;
   // Asked each time: an agent can end, and add a picture, while one is shown.
@@ -125,6 +115,8 @@ export function largeStill() {
     const own = takeOf(button);
     take.textContent = own.textContent;
     take.disabled = own.disabled || own.getAttribute("aria-pressed") === "true";
+    style.textContent = styleLine(styleOf(button));
+    more.hidden = style.textContent === "";
     count.textContent = `${buttons.indexOf(button) + 1} / ${buttons.length}`;
   }
   const open = (event: Event) => {
@@ -141,6 +133,7 @@ export function largeStill() {
   dialog.onclick = (event) => {
     dialog.close();
     if (event.target === take && shown) takeOf(shown).click();
+    if (event.target === more && shown) like(styleOf(shown));
   };
   dialog.onkeydown = (event) => {
     const buttons = all();
@@ -235,8 +228,7 @@ export function galleryDrawer() {
 export interface CountPreference {
   readonly count: number;
   prefer: (count: number) => void;
-  readonly variety: StillsVariety;
-  preferVariety: (variety: StillsVariety) => void;
+  readonly variety: Variety;
 }
 
 export function stillSets(notify: (message: string) => void, preference: CountPreference) {
@@ -266,12 +258,6 @@ export function stillSets(notify: (message: string) => void, preference: CountPr
     },
     get variety() {
       return preference.variety;
-    },
-    takeVariety(value: string) {
-      const variety = STILLS_VARIETIES.find((one) => one === value);
-      if (!variety) throw Error(`Unknown variety: ${value}`);
-      preference.preferVariety(variety);
-      sets.tell();
     },
     /** Take the number from its box. False, with the browser's own message, when it is none. */
     take(input: HTMLInputElement) {

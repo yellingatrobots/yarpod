@@ -4,6 +4,7 @@
  */
 import type { DecisionOp } from "../core/events.ts";
 import type { Undo } from "../core/editor.ts";
+import type { VarietyPart } from "../core/variety.ts";
 import type {
   BakeoffResult,
   BakeoffWork,
@@ -136,6 +137,8 @@ export type StillsView = Omit<
   readonly candidates: readonly ((StillCandidate & { readonly filed?: string }) | null)[];
   /** The characters whose pictures the model was given, by name. */
   readonly characters: readonly string[];
+  /** What chance or the owner chose for each alternate, by its place: the names of the entries. */
+  readonly styles: readonly Partial<Record<VarietyPart, string>>[];
 };
 
 /** The characters a prompt can name, by the folder their pictures are in. */

@@ -236,14 +236,14 @@ interface ModelView {
 - `GET /api/ledger`:
   `{ creditsPerUsd: number; ceilingCredits: number; reservedCredits: number }`.
 - `POST /api/slots/:decisionId/stills`, body
-  `{ prompt: string; count?: number; variety?: "low" | "medium" | "high" }`:
+  `{ prompt: string; count?: number; variety?: Variety }`:
   `{ job }`, answered when the request is in the event log. `count` is how
   many alternates to make, each by its own agent: a whole number from 1 to
   6, and 3 when it is left out; 400 for any other. Any number of sets can be
   asked for, also for one slot: two are made at once and the others wait.
-  `variety` is how much they are to differ, `high` when it is left out: each
-  from another film, `medium`: another camera and light but for the first,
-  `low`: the prompt as written for all.
+  `variety` has for each of `film`, `moment`, `camera`, `colours`, `people` and
+  `robots` either `off`, `random` or the name of an entry of its list
+  (`src/core/variety.ts`); all are random when it is left out.
   The job's `result` is
   `{ candidates: ({ file: string; reply: string } | { refused: string } | { failed: string })[] }`:
   `refused` carries the model's words, `failed` what went wrong with that
@@ -258,7 +258,7 @@ interface ModelView {
   than 5 in one prompt is 422.
 - `GET /api/stills`: every set of stills ever asked for, the newest first, a
   projection of the event log:
-  `{ for: { slot: string } | { art: "cover" | "thumbnail" }; job: string; state: "waiting" | "running" | "done" | "failed" | "interrupted"; prompt: string; time: string; candidates: (candidate | null)[]; error?: string }[]`.
+  `{ for: { slot: string } | { art: "cover" | "thumbnail" }; job: string; state: "waiting" | "running" | "done" | "failed" | "interrupted"; prompt: string; time: string; candidates: (candidate | null)[]; characters: string[]; styles: { [part]: string }[]; error?: string }[]`.
   - A set is listed from the moment it is asked for, with one place for
     each alternate. A place is `null` while that alternate's agent has not
     ended. `waiting` is a set whose turn has not come. `time` is when the

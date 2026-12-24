@@ -1,10 +1,23 @@
-// Goal: the stills of a set differ as much as was asked for, and the next set
-// is not the last one again.
-// Method: properties over any chance, since chance is what picks.
+// Goal: the stills of a set differ in the parts that are set to, take what was
+// picked for a part, and the next set is not the last one again.
+// Method: properties over any setting and any chance, since chance is what picks.
 import { fc, test } from "@fast-check/vitest";
-import { describe, expect } from "vitest";
+import { describe, expect, it } from "vitest";
+import {
+  drawnFrom,
+  entryName,
+  OFF,
+  RANDOM,
+  VARIETY,
+  VARIETY_OFF,
+  VARIETY_PARTS,
+  VARIETY_RANDOM,
+  varietyIn,
+  varietyOf,
+  type Variety,
+} from "../../src/core/variety.ts";
 import { STILL_KINDS } from "../../src/generate/stills.ts";
-import { stillDirections, WORLDS } from "../../src/generate/variety.ts";
+import { stillDirections } from "../../src/generate/variety.ts";
 
 const kind = fc.constantFrom(...STILL_KINDS);
 const count = fc.integer({ min: 1, max: 6 });
@@ -15,45 +28,74 @@ const chance = fc
     let at = 0;
     return () => values[at++ % values.length]!;
   });
-const worldsOf = (directions: readonly string[]) =>
-  directions.map((text) => WORLDS.filter((world) => text.includes(world)));
+const setting = fc.record(
+  Object.fromEntries(
+    VARIETY_PARTS.map((part) => [
+      part,
+      fc.constantFrom(OFF, RANDOM, ...VARIETY[part].entries.map(entryName)),
+    ]),
+  ),
+) as fc.Arbitrary<Variety>;
 
-describe("the variety of a set of stills", () => {
-  test.prop([kind, count, chance])("low is the prompt as written, every time", (one, n, random) => {
-    const made = stillDirections({ kind: one, count: n, variety: "low", earlier: [], random });
+describe("the lists", () => {
+  it.each(VARIETY_PARTS)("have a name of its own for each %s", (part) => {
+    const { entries } = VARIETY[part];
+    const names = [...entries.map(entryName), OFF, RANDOM];
+    expect(new Set(names).size).toBe(entries.length + 2);
+  });
+
+  it("read the words that the setting was before it had parts, and refuse what is none", () => {
+    expect(varietyOf("low")).toEqual(VARIETY_OFF);
+    expect(varietyOf("high")).toEqual(VARIETY_RANDOM);
+    expect(varietyOf("medium")).toEqual({ ...VARIETY_OFF, camera: RANDOM });
+    expect(varietyOf({ ...VARIETY_OFF, film: "Pirate film" })).toBeDefined();
+    for (const wrong of ["wild", null, {}, { ...VARIETY_OFF, film: "Tax return" }]) {
+      expect(varietyOf(wrong)).toBeUndefined();
+    }
+  });
+});
+
+describe("what each still of a set is told", () => {
+  test.prop([kind, count, chance])("nothing, when every part is off", (one, n, random) => {
+    const made = stillDirections({
+      kind: one,
+      count: n,
+      variety: VARIETY_OFF,
+      earlier: [],
+      random,
+    });
     expect(made).toEqual(Array.from({ length: n }, () => ""));
   });
 
-  test.prop([kind, count, chance])(
-    "medium is the prompt as written once, and then another camera each",
-    (one, n, random) => {
-      const made = stillDirections({ kind: one, count: n, variety: "medium", earlier: [], random });
-      expect(made).toHaveLength(n);
-      expect(made[0]).toBe("");
-      expect(new Set(made).size).toBe(n);
+  test.prop([kind, count, setting, chance])(
+    "what was picked, something else each time where it is random, and nothing of what is off",
+    (one, n, variety, random) => {
+      const made = stillDirections({ kind: one, count: n, variety, earlier: [], random });
+      const styles = made.map(varietyIn);
+      expect(styles).toHaveLength(n);
+      for (const part of VARIETY_PARTS) {
+        const told = styles.map((style) => style[part]);
+        if (variety[part] === OFF) expect(told).toEqual(told.map(() => undefined));
+        else if (variety[part] === RANDOM) {
+          expect(new Set(told).size).toBe(n);
+          const names = drawnFrom(part, one === "cover").map(entryName);
+          for (const name of told) expect(names).toContain(name);
+        } else expect(told).toEqual(told.map(() => variety[part]));
+      }
     },
   );
 
   // Each run goes through every film there is: fewer runs see as much.
   test.prop([kind, count, chance], { numRuns: 20 })(
-    "high is another film for each, and no film comes back before all were seen",
+    "no film twice before all were seen, and then they come again",
     (one, n, random) => {
+      const variety = VARIETY_RANDOM;
       const seen: string[] = [];
-      for (let set = 0; seen.length + n <= WORLDS.length; set += 1) {
-        const made = stillDirections({
-          kind: one,
-          count: n,
-          variety: "high",
-          earlier: seen,
-          random,
-        });
-        expect(made).toHaveLength(n);
-        for (const worlds of worldsOf(made)) expect(worlds).toHaveLength(1);
-        seen.push(...made);
+      while (seen.length + n <= VARIETY.film.entries.length) {
+        seen.push(...stillDirections({ kind: one, count: n, variety, earlier: seen, random }));
       }
-      expect(new Set(worldsOf(seen).flat()).size).toBe(seen.length);
-      // After that they are used again: there is always a next set.
-      const more = stillDirections({ kind: one, count: n, variety: "high", earlier: seen, random });
+      expect(new Set(seen.map((text) => varietyIn(text).film)).size).toBe(seen.length);
+      const more = stillDirections({ kind: one, count: n, variety, earlier: seen, random });
       expect(more).toHaveLength(n);
     },
   );

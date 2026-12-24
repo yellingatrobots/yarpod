@@ -8,6 +8,7 @@ import type {
 } from "../core/generation.ts";
 import type { Decision, Media, Peaks, Timeline, Turn } from "../core/types.ts";
 import type { Op, State } from "./timeline.ts";
+import type { Style } from "./variety.ts";
 
 export type { StillsTarget };
 /** `filed`: where a candidate for the art was filed, when it was. */
@@ -19,6 +20,8 @@ export type StillsSet = Omit<
 > & {
   /** The characters whose pictures it was made with. Not there while an older server still runs. */
   characters?: readonly string[];
+  /** What each alternate was made with, by its place. */
+  styles?: readonly Style[];
   candidates: readonly (Candidate | null)[];
 };
 export type BakeResult = BakeoffResult;

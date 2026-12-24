@@ -1011,9 +1011,49 @@ meter::-moz-meter-bar {
 #artwork .cast {
   margin-bottom: 8px;
 }
-.still-count select {
-  max-width: none;
-  padding: 4px;
+.variety {
+  font-size: 13px;
+  color: var(--muted);
+}
+.variety summary {
+  cursor: pointer;
+}
+.variety summary b {
+  font-weight: 550;
+  color: var(--ink);
+}
+.variety .parts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.variety label {
+  display: grid;
+  gap: 3px;
+}
+.variety select {
+  max-width: 100%;
+  padding: 5px;
   font-size: 13px;
   color: var(--ink);
+}
+.variety .all {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.variety button {
+  padding: 5px 9px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+}
+#large .style {
+  max-width: 60vw;
+  color: var(--muted);
+  font-size: 13px;
+}
+#large .like {
+  cursor: pointer;
+  border: 1px solid var(--line);
 }

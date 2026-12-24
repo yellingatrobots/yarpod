@@ -1,7 +1,8 @@
 /** The bodies of the routes that start work, from untrusted JSON to typed values. */
 import type { RunnerChoice } from "../assist/index.ts";
 import { PROMPTS, type PromptName } from "../core/editor.ts";
-import { STILLS_COUNT_MAX, STILLS_VARIETIES, type StillsVariety } from "../core/rules.ts";
+import { STILLS_COUNT_MAX } from "../core/rules.ts";
+import { varietyOf, type Variety } from "../core/variety.ts";
 import { RequestError } from "./ops.ts";
 
 export const RUNNERS = ["claude", "codex"] as const satisfies readonly RunnerChoice[];
@@ -96,7 +97,7 @@ export function parseEnhance(value: unknown): {
 export interface StillsAsked {
   readonly prompt: string;
   readonly count?: number;
-  readonly variety?: StillsVariety;
+  readonly variety?: Variety;
 }
 
 export function parseStills(value: unknown): StillsAsked {
@@ -108,9 +109,12 @@ export function parseStills(value: unknown): StillsAsked {
   ) {
     throw new RequestError(400, `count is not a whole number from 1 to ${STILLS_COUNT_MAX}`);
   }
-  const variety = STILLS_VARIETIES.find((one) => one === fields.variety);
+  const variety = varietyOf(fields.variety);
   if (fields.variety !== undefined && variety === undefined) {
-    throw new RequestError(400, `variety is none of ${STILLS_VARIETIES.join(", ")}`);
+    throw new RequestError(
+      400,
+      "variety does not say off, random or an entry of its list for each part",
+    );
   }
   return {
     prompt: textOf(fields, "prompt"),

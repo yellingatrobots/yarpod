@@ -2,6 +2,7 @@
 // events say, however many there are and whoever made the changes between.
 // Method: random edits of a prompt, undone and written again, against a plain
 // stack as the model; examples for the place and for what is refused.
+import { VARIETY_OFF } from "../../src/core/variety.ts";
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect, it } from "vitest";
 import {
@@ -47,6 +48,8 @@ describe("the owner's place", () => {
         { type: "marks-set", marks: { start: 10, end: 20 } },
         { type: "view-opened", view: "review", script: true, panel: "tray" },
         { type: "preference-set", name: "stillsCount", value: 5 },
+        // As it was before it had parts.
+        { type: "preference-set", name: "stillsVariety", value: "low" },
         { type: "preference-set", name: "hiddenTracks", value: ["music"] },
         { type: "preference-set", name: "hiddenTracks", value: ["ian", "music"] },
       ),
@@ -56,7 +59,12 @@ describe("the owner's place", () => {
       view: "review",
       script: true,
       panel: "tray",
-      preferences: { ...PREFERENCES_DEFAULT, stillsCount: 5, hiddenTracks: ["ian", "music"] },
+      preferences: {
+        ...PREFERENCES_DEFAULT,
+        stillsVariety: VARIETY_OFF,
+        stillsCount: 5,
+        hiddenTracks: ["ian", "music"],
+      },
     });
     expect(
       place({ type: "marks-set", marks: { start: 1, end: 2 } }, { type: "marks-set", marks: null })

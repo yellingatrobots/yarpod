@@ -136,12 +136,6 @@ export function slots(jobs: Jobs, actions: Actions) {
     button.textContent = generateLabel(actions.stills.count, asking);
     const count = el<HTMLInputElement>('.slot [name="stillCount"]');
     if (document.activeElement !== count) count.value = String(actions.stills.count);
-    const variety = el<HTMLSelectElement>('.slot [name="stillVariety"]');
-    variety.value = actions.stills.variety;
-    variety.onchange = (event) => {
-      event.stopPropagation();
-      actions.stills.takeVariety(variety.value);
-    };
     count.onchange = (event) => {
       // The inspector's own handler takes every other field for a field of the decision.
       event.stopPropagation();
