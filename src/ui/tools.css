@@ -596,8 +596,12 @@ meter::-moz-meter-bar {
   border-radius: 9px;
   background: var(--surface);
 }
+#large small {
+  flex: none;
+}
 #large .take {
   padding: 8px 14px;
+  color: var(--on);
   cursor: pointer;
 }
 #large img {
