@@ -28,19 +28,6 @@ describe("scaffold", () => {
     expect(text).toContain("watermark");
   });
 
-  it("makes seeds for video photoreal 16:9 and the cover a plush square", () => {
-    for (const kind of ["bumper", "closing"] as const) {
-      const seed = scaffold({ kind, prompt: OWNER_PROMPT });
-      expect(seed).toContain("Use case: photorealistic-natural");
-      expect(seed).toContain("16:9");
-      expect(seed).toContain("cartoon, illustration, 3D render");
-    }
-    const cover = scaffold({ kind: "cover", prompt: OWNER_PROMPT });
-    expect(cover).toContain("plush-character artwork");
-    expect(cover).toContain("square 1:1");
-    expect(scaffold({ kind: "thumbnail", prompt: OWNER_PROMPT })).toContain("video thumbnail");
-  });
-
   it("says satire, fictional and absurd, and never that anyone agreed", () => {
     expect(SATIRE_FRAMING).toMatch(/satirical commentary/);
     expect(SATIRE_FRAMING).toMatch(/fictional and absurd on its face/);

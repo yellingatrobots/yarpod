@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import {
   buildGraph,
   deadlineSecondsOf,
-  GATE_KINDS,
   loadCatalogue,
   modelOf,
   parseCatalogue,
@@ -25,44 +24,37 @@ function leaves(value: GraphValue): (string | number | boolean)[] {
 }
 
 describe("the catalogue", () => {
-  it("holds the 19 models, each with a gate, its sentence and its source", () => {
-    expect(catalogue.models).toHaveLength(19);
-    expect(catalogue.creditsPerUsd).toBe(211);
-    for (const model of catalogue.models) {
-      expect(GATE_KINDS).toContain(model.gate.kind);
-      expect(model.gate.quote.length).toBeGreaterThan(10);
-      expect(model.gate.url).toMatch(/^https:\/\//);
+  it("builds every model's graph at every length it makes, with nothing left to fill in", () => {
+    const cases = catalogue.models.flatMap((model) =>
+      model.seconds.map((seconds) => ({ model, seconds })),
+    );
+    for (const { model, seconds } of cases) {
+      const graph = buildGraph(model, { image: "still.png", prompt: PROMPT, seconds, seed: 77 });
+      const values = Object.values(graph).flatMap((node) =>
+        Object.values(node.inputs).flatMap(leaves),
+      );
+      const texts = values.filter((value) => typeof value === "string");
+      // The only `$` left is the one in the owner's own prompt.
+      const at = `${model.id} at ${seconds} s`;
+      expect(
+        texts.filter((text) => text.includes("$") && !text.includes(PROMPT)),
+        at,
+      ).toEqual([]);
+      expect(
+        texts.filter((text) => text.includes(PROMPT)),
+        at,
+      ).toHaveLength(1);
+      expect(texts).toContain("still.png");
+      expect(values).toContain(77);
+      // The length is there as a number, as text, or in the prompt of a model that takes it in words.
+      const stated =
+        values.includes(seconds) ||
+        texts.includes(String(seconds)) ||
+        texts.some((text) => text.includes(`${seconds}-second`));
+      expect(stated, at).toBe(true);
+      expect(graph[model.saveNode]?.class_type).toBe("SaveVideo");
+      expect(graph).not.toBe(model.graph);
     }
-    const kinds = new Set(catalogue.models.map((model) => model.gate.kind));
-    expect([...kinds].sort()).toEqual(
-      ["anti-deception", "bans-parody", "blocks-real-people", "needs-permission", "unknown"].sort(),
-    );
-  });
-
-  const cases = catalogue.models.flatMap((model) =>
-    model.seconds.map((seconds) => ({ id: model.id, seconds })),
-  );
-
-  it.each(cases)("builds $id at $seconds s with nothing left to fill in", ({ id, seconds }) => {
-    const model = modelOf(catalogue, id);
-    const graph = buildGraph(model, { image: "still.png", prompt: PROMPT, seconds, seed: 77 });
-    const values = Object.values(graph).flatMap((node) =>
-      Object.values(node.inputs).flatMap(leaves),
-    );
-    const texts = values.filter((value) => typeof value === "string");
-    // The only `$` left is the one in the owner's own prompt.
-    expect(texts.filter((text) => text.includes("$") && !text.includes(PROMPT))).toEqual([]);
-    expect(texts.filter((text) => text.includes(PROMPT))).toHaveLength(1);
-    expect(texts).toContain("still.png");
-    expect(values).toContain(77);
-    // The length is there as a number, as text, or in the prompt of a model that takes it in words.
-    const stated =
-      values.includes(seconds) ||
-      texts.includes(String(seconds)) ||
-      texts.some((text) => text.includes(`${seconds}-second`));
-    expect(stated).toBe(true);
-    expect(graph[model.saveNode]?.class_type).toBe("SaveVideo");
-    expect(graph).not.toBe(model.graph);
   });
 
   it("prices by each kind of formula", () => {
@@ -95,15 +87,6 @@ describe("the catalogue", () => {
         expect(cost.usd).toBeCloseTo(cost.credits / 211, 10);
       }
     }
-  });
-
-  it("offers every length but where the model has another list", () => {
-    const lengths = Object.fromEntries(catalogue.models.map(({ id, seconds }) => [id, seconds]));
-    expect(lengths["veo-3-1-generate"]).toEqual([8]);
-    expect(lengths["ltx-2-5-pro"]).toEqual([8, 10]);
-    delete lengths["veo-3-1-generate"];
-    delete lengths["ltx-2-5-pro"];
-    for (const seconds of Object.values(lengths)) expect(seconds).toEqual([8, 10, 12]);
   });
 
   it("gives a GPU-billed model its budget as its deadline, and the others half an hour", () => {

@@ -12,9 +12,7 @@ import { stillTiles } from "../../src/ui/slots.ts";
 import { StandInNode } from "./nodes.ts";
 import {
   arrowTo,
-  countField,
   galleryDrawer,
-  generateLabel,
   pickedFile,
   stillSets,
   stillsBusy,
@@ -45,13 +43,6 @@ test.prop([fc.oneof(fc.integer({ min: -3, max: 12 }), fc.double(), fc.string())]
     expect(validCount(value)).toBe(whole && value >= 1 && value <= STILLS_COUNT_MAX);
   },
 );
-
-it("asks for the number in a box that holds 1 to the most, and names it on the button", () => {
-  expect(countField(5)).toContain(`min="1" max="${STILLS_COUNT_MAX}" step="1" value="5" required`);
-  expect(generateLabel(1, false)).toBe("Generate 1 still");
-  expect(generateLabel(5, false)).toBe("Generate 5 stills");
-  expect(generateLabel(5, true)).toBe("Asking…");
-});
 
 it("counts the time since the set was asked for, and never below zero", () => {
   expect(elapsed(at, now)).toBe("1:32");

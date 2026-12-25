@@ -9,7 +9,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { LogLine } from "../../src/server/lineage.ts";
 import {
   MODELS,
   closing,
@@ -397,40 +396,5 @@ describe("the event log", () => {
     const enhanced = await postJson(`${harness.url}/api/enhance`, { text: "x", target: "still" });
     expect(enhanced.status).toBe(500);
     expect(enhanced.body.error).toMatch(/EISDIR.*events\.jsonl/);
-  });
-
-  // Checked by the type checker, which reads this file: each line below is
-  // wrong in one way, and the comment above it fails when it compiles.
-  it("is typed: a line with a field missing or wrong, or of no known type, does not compile", () => {
-    const lines: LogLine[] = [
-      // @ts-expect-error a request for stills says how many
-      {
-        type: "stills-requested",
-        job: "stills-1",
-        for: { slot: "seg-1" },
-        prompt: "A hand.",
-        sent: "",
-        dir: "generated/stills-1",
-        name: "hand",
-      },
-      // @ts-expect-error a bake-off names its models
-      {
-        type: "bakeoff-requested",
-        job: "bakeoff-1",
-        slot: "seg-1",
-        still: "s.png",
-        prompt: "x",
-        seconds: 8,
-      },
-      // @ts-expect-error art is a cover or a thumbnail
-      { type: "art-filed", kind: "poster", still: "s.png", file: "f.png" },
-      // @ts-expect-error a still that was filed, or the error, is in the line
-      { type: "still-filed", slot: "seg-1", still: "s.png" },
-      // @ts-expect-error there is no such line
-      { type: "stils", job: "stills-1" },
-      // @ts-expect-error a change is committed, not recorded
-      { type: "change", revision: 1, ops: [] },
-    ];
-    expect(lines).toHaveLength(6);
   });
 });

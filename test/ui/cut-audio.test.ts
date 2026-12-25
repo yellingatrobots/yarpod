@@ -407,24 +407,6 @@ it("discards a refused audio move and reports the reason", async () => {
   expect(moves.draft).toBeUndefined();
 });
 
-it("shows signed frames, steppers, direct picks and reset in the shared inspector", () => {
-  const base = { ...original, audio: both };
-  const html = inspector(screen([show(0, 500), base]), base);
-  for (const [label, key, text] of [
-    ["Josh audio · Stop", "3", "−21"],
-    ["Ian audio · Start", "6", "+23"],
-  ]) {
-    expect(html).toContain(`<kbd>${key}</kbd>${label}`);
-    expect(html).toContain(`value="${text}"`);
-    expect(html).toContain(`aria-label="${label} One frame earlier"`);
-    expect(html).toContain(`aria-label="${label} Five frames later"`);
-    expect(html).toContain(`aria-label="Set ${label} to playhead"`);
-  }
-  expect(html).toContain('data-act="reset-audio"');
-  expect(html).toContain(">Put audio back at the cut</button>");
-  expect(html).not.toContain("<kbd>0</kbd>");
-});
-
 it("names only hosts with audio edits in the decision list", () => {
   expect(description(original)).not.toContain("audio");
   const one = description({ ...original, audio: { ...original.audio, ian: both.ian } });

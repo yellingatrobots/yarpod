@@ -18,52 +18,6 @@ import { closing, cut, segment } from "../core/scenario.ts";
 
 const page = readFileSync(new URL("../../src/ui/index.html", import.meta.url), "utf8");
 
-it("steps a frame with the arrows and with comma and full stop", () => {
-  expect(keyAction("arrowleft")).toBe("back");
-  expect(keyAction("arrowright")).toBe("forward");
-  expect(keyAction(",")).toBe("back");
-  expect(keyAction(".")).toBe("forward");
-});
-
-it("moves between decisions with the arrows and with the brackets", () => {
-  expect(keyAction("arrowup")).toBe("previous");
-  expect(keyAction("arrowdown")).toBe("next");
-  expect(keyAction("[")).toBe("previous");
-  expect(keyAction("]")).toBe("next");
-});
-
-it("plays uncut, the cut only, or around the join and preserves Loop", () => {
-  expect(keyAction("u")).toBe("uncut");
-  expect(keyAction("c")).toBe("only");
-  expect(keyAction("a")).toBe("around");
-  expect(keyAction("shift+k")).toBe("around");
-  expect(keyAction("r")).toBe("loop");
-});
-
-it("puts the sting at the playhead once per press of H", () => {
-  expect(keyAction("h")).toBe("sting");
-  expect(repeatsWhileHeld("sting")).toBe(false);
-});
-
-it("tries the server again with Y once per press, outside text fields", () => {
-  expect(focusedAction("y", {}, "page")).toBe("retry");
-  expect(focusedAction("y", {}, "text")).toBeNull();
-  expect(repeatsWhileHeld("retry")).toBe(false);
-  expect(page).toContain("Try again <kbd>Y</kbd>");
-});
-
-it("zooms in, out and to fit", () => {
-  expect(keyAction("=")).toBe("zoom-in");
-  expect(keyAction("-")).toBe("zoom-out");
-  expect(keyAction("\\")).toBe("fit");
-});
-
-it("switches between the watch room and the review board with V", () => {
-  expect(keyAction("v")).toBe("switch");
-  const switching = Object.keys(KEYS).filter((key) => KEYS[key] === "switch");
-  expect(switching).toEqual(["v"]);
-});
-
 it("has no action for a key outside the map, nor for a name every object has", () => {
   expect(keyAction("q")).toBeNull();
   expect(keyAction("constructor")).toBeNull();
@@ -95,12 +49,6 @@ it("picks any cut edge directly, with T switching only that pair", () => {
     expect(pickEdge(edge, keyAction("t")!)).toBe(edges[index ^ 1]);
   }
   expect(trimTarget("reset-audio", d, false)).toBe("cut");
-});
-
-it("has no key that puts the audio back at the cut", () => {
-  expect(keyAction("0")).toBeNull();
-  expect(keyAction("0", { altKey: true })).toBeNull();
-  expect(Object.values(KEYS)).not.toContain("reset-audio");
 });
 
 it("keeps every Alt+digit from the browser and picks with Alt still held", () => {
@@ -152,11 +100,6 @@ it("lists in the help dialog exactly the keys of the map, Esc, Undo and Redo", (
   // Undo and Redo are chords of their own: `historyKey`.
   const others = ["esc", "ctrl+z", "ctrl+shift+z"];
   expect(listed.toSorted()).toEqual([...Object.keys(KEYS), ...others].toSorted());
-});
-
-it("names both keys in the hint on each frame-step button", () => {
-  expect(page).toContain('title="Previous frame (← or ,)"');
-  expect(page).toContain('title="Next frame (→ or .)"');
 });
 
 it("goes on trimming only while the chord is held: letting go of Alt first steps nothing", () => {

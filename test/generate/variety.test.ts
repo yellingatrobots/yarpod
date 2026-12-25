@@ -38,10 +38,11 @@ const setting = fc.record(
 ) as fc.Arbitrary<Variety>;
 
 describe("the lists", () => {
-  it.each(VARIETY_PARTS)("have a name of its own for each %s", (part) => {
-    const { entries } = VARIETY[part];
-    const names = [...entries.map(entryName), OFF, RANDOM];
-    expect(new Set(names).size).toBe(entries.length + 2);
+  it("have a name of its own for each entry, which is what a setting holds", () => {
+    for (const part of VARIETY_PARTS) {
+      const { entries } = VARIETY[part];
+      expect(new Set([...entries.map(entryName), OFF, RANDOM]).size, part).toBe(entries.length + 2);
+    }
   });
 
   it("read the words that the setting was before it had parts, and refuse what is none", () => {

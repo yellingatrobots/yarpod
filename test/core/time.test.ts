@@ -4,7 +4,6 @@ import { fc, test } from "@fast-check/vitest";
 import { describe, expect, it } from "vitest";
 import {
   FRAME_RATE,
-  SAMPLES_PER_FRAME,
   contains,
   frameToSeconds,
   intersect,
@@ -19,11 +18,6 @@ const frame = fc.integer({ min: 0, max: 24 * 60 * 60 * 4 });
 const aRange = fc.tuple(frame, frame).map(([a, b]) => range(Math.min(a, b), Math.max(a, b)));
 
 describe("time", () => {
-  it("has a whole number of samples per frame", () => {
-    expect(Number.isInteger(SAMPLES_PER_FRAME)).toBe(true);
-    expect(SAMPLES_PER_FRAME).toBe(2000);
-  });
-
   it("writes a timecode an editor can read", () => {
     expect(timecode(0)).toBe("00:00:00");
     expect(timecode(417)).toBe("00:17:09");

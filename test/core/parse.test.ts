@@ -324,6 +324,16 @@ describe("parseDecisions", () => {
     expect(() => parseDecisions(throughJson(decisions), episode)).toThrow(message);
   });
 
+  it("reads back the still, the model and the length picked for a slot, and refuses another length", () => {
+    const picked = { still: "/state/a.png", model: "kling-4-5-preview" };
+    for (const seconds of [8, 10, 12] as const) {
+      const decisions = [show(0, 2000), segment("s", 10, { ...picked, seconds })];
+      expect(parseDecisions(throughJson(decisions), episode)).toEqual(decisions);
+    }
+    const wrong = segment("s", 10, { ...picked, seconds: 9 as never });
+    expect(() => parseDecisions(throughJson([show(0, 2000), wrong]), episode)).toThrow(/seconds/);
+  });
+
   it("refuses a cover leg that is not whole frames, zero or more", () => {
     for (const frames of [-1, 1.5]) {
       const legs = { before: { host: "josh", frames }, after: { host: "ian", frames: 0 } };
