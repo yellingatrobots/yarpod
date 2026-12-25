@@ -6,9 +6,9 @@ import {
   appliedProposal,
   correctionsOf,
   diffOf,
-  isPerfect,
   lineOps,
   notesOf,
+  type Score,
   scoreOf,
   type EpisodeState,
 } from "../../src/assist/learn.ts";
@@ -97,6 +97,20 @@ function stateOf(current: Decision[], proposed: Decision[] = proposal): EpisodeS
 
 function texts(current: Decision[]): string[] {
   return correctionsOf(stateOf(current), recording()).map(({ text }) => text);
+}
+
+/** Every accepted cut and segment proposed, nothing extra, and the three ranges on the frame. */
+function isPerfect(score: Score): boolean {
+  const exact = (t: { missing: number; extra: number }) => t.missing === 0 && t.extra === 0;
+  const cold = score.coldOpen;
+  return (
+    exact(score.cuts) &&
+    exact(score.segments) &&
+    score.showStartFrames === 0 &&
+    score.showEndFrames === 0 &&
+    (cold === "none" ||
+      (typeof cold === "object" && cold.startFrames === 0 && cold.endFrames === 0))
+  );
 }
 
 describe("correctionsOf", () => {

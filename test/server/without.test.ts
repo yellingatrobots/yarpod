@@ -4,7 +4,8 @@
 // Method: core's own parser and `derive` behind real HTTP, a stand-in renderer that records
 // what it was asked; then the cache alone, with a `derive` that counts.
 import { afterEach, describe, expect, it } from "vitest";
-import { DecisionError, derive, parseDecisions, sourceToOut } from "../../src/core/index.ts";
+import { DecisionError, derive, parseDecisions } from "../../src/core/index.ts";
+import { sourceToOut } from "../core/clock.ts";
 import type { ChunkRequest, Decision, Timeline } from "../../src/core/types.ts";
 import type { State } from "../../src/server/api.ts";
 import { RequestError } from "../../src/server/ops.ts";

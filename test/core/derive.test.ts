@@ -4,7 +4,7 @@
 // arithmetic on the decisions themselves; then examples with the show's own numbers.
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect, it } from "vitest";
-import { outToSource, sourceToOut } from "../../src/core/clock.ts";
+import { outToSource, sourceToOut } from "./clock.ts";
 import { defaultCutAudio } from "../../src/core/defaults.ts";
 import { derive } from "../../src/core/derive.ts";
 import { parseDecisions } from "../../src/core/parse.ts";

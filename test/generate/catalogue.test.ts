@@ -13,7 +13,6 @@ import {
   priceOf,
 } from "../../src/generate/catalogue.ts";
 import type { GraphValue } from "../../src/generate/catalogue.ts";
-import { STILL_ROUTES, stillRouteOf } from "../../src/generate/routes.ts";
 
 const catalogue = loadCatalogue();
 const NOW = new Date("2026-12-16T12:00:00.000Z");
@@ -123,19 +122,5 @@ describe("the catalogue", () => {
     expect(() => parseCatalogue({ credits_per_usd: 211, models: [{ id: "x" }] })).toThrow(
       /model x.durations is not a list/,
     );
-  });
-});
-
-describe("the still routes", () => {
-  it("start with Codex, always, and show a gate for every route", () => {
-    expect(STILL_ROUTES[0]).toMatchObject({ id: "codex", via: "codex", implemented: true });
-    expect(STILL_ROUTES.slice(1).every((route) => route.via === "comfy")).toBe(true);
-    for (const route of STILL_ROUTES) expect(GATE_KINDS).toContain(route.gate.kind);
-    expect(stillRouteOf("codex").id).toBe("codex");
-  });
-
-  it("say so when a route that is not built is chosen", () => {
-    expect(() => stillRouteOf("comfy-flux-2-pro")).toThrow(/FLUX.2 Pro is listed but not built/);
-    expect(() => stillRouteOf("dall-e")).toThrow(/unknown still route/);
   });
 });

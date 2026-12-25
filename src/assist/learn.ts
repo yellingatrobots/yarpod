@@ -727,20 +727,6 @@ export function scoreOf(proposed: readonly Decision[], accepted: readonly Decisi
   };
 }
 
-/** Every accepted cut and segment proposed, nothing extra, and the three ranges on the frame. */
-export function isPerfect(score: Score): boolean {
-  const exact = (t: Tally) => t.missing === 0 && t.extra === 0;
-  const cold = score.coldOpen;
-  return (
-    exact(score.cuts) &&
-    exact(score.segments) &&
-    score.showStartFrames === 0 &&
-    score.showEndFrames === 0 &&
-    (cold === "none" ||
-      (typeof cold === "object" && cold.startFrames === 0 && cold.endFrames === 0))
-  );
-}
-
 /** Compare two fresh runs. The transcript and runner are the same; neither gets a note. */
 export async function replay(
   episode: Episode,

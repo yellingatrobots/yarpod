@@ -1,13 +1,5 @@
 /** What core offers the other modules: docs/design/modules.md. */
-export { partAt, outToSource, sourceToOut } from "./clock.ts";
-export {
-  ART_ID,
-  defaultCover,
-  defaultCutAudio,
-  defaultDecisions,
-  emptyArt,
-  emptySlot,
-} from "./defaults.ts";
+export { ART_ID, defaultCutAudio, defaultDecisions, emptyArt, emptySlot } from "./defaults.ts";
 export { derive } from "./derive.ts";
 export {
   applyOps,

@@ -25,17 +25,6 @@ export function parseEpisode(value: unknown): Episode;
 /** The least a new episode needs: the show is the whole recording, nothing cut. */
 export function defaultDecisions(episode: Episode): Decision[];
 
-/** Where a moment of the recording falls in the finished show; null when it is not in it. */
-export function sourceToOut(episode: Episode, timeline: Timeline, source: Frame): Frame | null;
-/** The moment of the recording an output frame shows; null for clips and black. */
-export function outToSource(episode: Episode, timeline: Timeline, out: Frame): Frame | null;
-
-/** The part a source frame belongs to, and the frame within it. */
-export function partAt(episode: Episode, source: Frame): { part: Part; frame: Frame };
-
-/** The cover a cut gets when nobody says otherwise: the host talking before it, then the other. */
-export function defaultCover(episode: Episode, cut: Range): Cover;
-
 /** A slot with nothing chosen. */
 export function emptySlot(): Slot;
 ```
