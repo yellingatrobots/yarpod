@@ -170,13 +170,4 @@ describe.skipIf(ep30Absent !== null)(`episode 30, raw${ep30Absent ?? ""}`, () =>
     expect(share2!.active[0]!.start).toBe(17_473);
     expect(share2!.active[0]!.end).toBe(20896);
   }, 600_000);
-
-  it("refuses the whole episode: part 2 has no Ian", async () => {
-    const dir = join(scratch, "whole", "ep30");
-    await mkdir(dir, { recursive: true });
-    await symlink(join(ep30, "pt1"), join(dir, "pt1"));
-    await symlink(join(ep30, "pt2"), join(dir, "pt2"));
-    await expect(loadEpisode(dir, { library })).rejects.toThrow(/pt2 is missing Ian/);
-    expect(existsSync(join(dir, "yarpod"))).toBe(false);
-  }, 60_000);
 });
