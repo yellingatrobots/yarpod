@@ -22,7 +22,7 @@ import { firstOf, levelsOf, talkingOf } from "./order.ts";
 import { listEpisode, makePrepDir, type ListedPrepFile } from "./podio.ts";
 import { probe } from "./probe.ts";
 import { run } from "./run.ts";
-import { HOST_LABELS, ScanError, scan } from "./scan.ts";
+import { HOST_LABELS, PREP_DIR, ScanError, scan } from "./scan.ts";
 import type { ScannedPart, ScannedPiece, ScannedTake } from "./scan.ts";
 import { NO_GRAPH_REBUILD, activeRangesOfShare } from "./shares.ts";
 import { requireSteadyPicture } from "./steady.ts";
@@ -328,6 +328,8 @@ async function bytesOf(path: string): Promise<number | null> {
 
 /** Whether a take's `_prepped.mov` is what podio made of a joined take that is no longer one. */
 async function isOfOldJoin(folder: string, host: HostId, prepped: string): Promise<boolean> {
+  // One in the part folder is the owner's, whatever lies beside it.
+  if (!prepped.startsWith("../") && !prepped.includes(`${PREP_DIR}/`)) return false;
   const record = join(dirname(join(folder, prepped)), "joined", `${host}.json`);
   return (await bytesOf(record)) !== null;
 }
@@ -366,7 +368,7 @@ async function joinTake(task: JoinTask) {
   let record = known;
   if (!isCurrent) {
     // What podio made of the old one goes first: were this stopped half way, it would be used.
-    await rm(join(prepDir, `${host}_prepped.mov`), { force: true });
+    if (take.prepped !== null) await rm(join(folder, take.prepped));
     await rm(out.record, { force: true });
     record = await make(task, other, out);
     await writeWhole(out.record, `${JSON.stringify(record)}\n`);

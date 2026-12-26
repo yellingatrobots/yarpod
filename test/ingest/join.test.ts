@@ -4,7 +4,7 @@
 // second lasts 6 s, black for its first second and then blue. Ian talks when Josh does not.
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -207,6 +207,16 @@ describe("recordingOf, for a host with two files", () => {
     }
     await expect(stat(prepped)).rejects.toThrow(/ENOENT/);
   }, 60_000);
+
+  it("never removes a take the owner prepared himself", async () => {
+    await rm(join(folder, SECOND));
+    await rm(join(folder, wavOf(SECOND)));
+    await mkdir(join(folder, "joined"));
+    await writeFile(join(folder, "joined/josh.json"), "the owner's");
+    await writeFile(join(folder, "josh_prepped.mov"), "the owner's");
+    expect((await recordingOf(folder)).parts[0]!.takes.josh.prepped).toBe("josh_prepped.mov");
+    expect(await readFile(join(folder, "josh_prepped.mov"), "utf8")).toBe("the owner's");
+  });
 
   it("asks which came first when the sound does not say", async () => {
     await ffmpeg("-i", join(scratch, IAN), "-af", "volume=0", "-c:v", "copy", join(folder, IAN));
