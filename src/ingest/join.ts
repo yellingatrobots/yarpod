@@ -11,8 +11,8 @@
  * first, and when the host was away. They are made again when any of the files
  * changed, or when the owner says that the other one came first.
  */
-import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
+import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, join, relative } from "node:path";
 import { assert } from "../core/assert.ts";
 import { FRAME_RATE, SAMPLES_PER_FRAME, isFrame, lengthOf } from "../core/time.ts";
 import type { Frame, Range } from "../core/time.ts";
@@ -66,6 +66,10 @@ interface JoinRecord {
   readonly madeFrom: string;
   readonly first: string;
   readonly away: readonly Range[];
+  /** The sizes of what was made: a file that is gone or cut short is made again. */
+  readonly cameraBytes: number;
+  /** Null when the two files came without separate sounds. */
+  readonly soundBytes: number | null;
 }
 
 function isRange(value: unknown): value is Range {
@@ -85,12 +89,18 @@ async function readRecord(path: string): Promise<JoinRecord | null> {
   }
   const value = JSON.parse(text) as Partial<JoinRecord> | null;
   if (value?.version !== RECORD_VERSION) return null;
-  const { madeFrom, first, away } = value;
-  if (typeof madeFrom !== "string" || typeof first !== "string" || !Array.isArray(away)) {
+  const { madeFrom, first, away, cameraBytes, soundBytes } = value;
+  if (
+    typeof madeFrom !== "string" ||
+    typeof first !== "string" ||
+    !Array.isArray(away) ||
+    typeof cameraBytes !== "number" ||
+    (typeof soundBytes !== "number" && soundBytes !== null)
+  ) {
     throw new Error(`${path}: not a record of a joined take`);
   }
   if (!away.every(isRange)) throw new Error(`${path}: its times away are not ranges`);
-  return { version: RECORD_VERSION, madeFrom, first, away };
+  return { version: RECORD_VERSION, madeFrom, first, away, cameraBytes, soundBytes };
 }
 
 function clock(frames: Frame): string {
@@ -193,9 +203,14 @@ export function joinArgsOf(
 }
 
 /** When the host was away: between the two files, and while either is black there. */
-function awayOf(first: readonly Range[], second: readonly Range[], secondStart: Frame): Range[] {
+function awayOf(
+  first: readonly Range[],
+  second: readonly Range[],
+  secondStart: Frame,
+  frames: Frame,
+): Range[] {
   const start = first.at(-1)?.end ?? 0;
-  const end = secondStart + (second[0]?.start ?? 0);
+  const end = second.length === 0 ? frames : secondStart + second[0]!.start;
   return start < end ? [{ start, end }] : [];
 }
 
@@ -211,7 +226,12 @@ interface JoinTask {
 /** What the joined files are made from, as text: a change of any of it makes them again. */
 function madeFromOf(task: JoinTask, other: ScannedTake): string {
   const { pieces } = task.part.takes[task.host];
-  const paths = [...pieces.flatMap((piece) => [piece.camera, piece.sound]), other.camera];
+  const paths = [
+    ...pieces.flatMap((piece) => [piece.camera, piece.sound]),
+    // Its picture says how long the take is, and its sound which file came first.
+    other.camera ?? other.prepped,
+    other.sound,
+  ];
   return JSON.stringify(
     paths.flatMap((path) => {
       if (path === null) return [];
@@ -260,28 +280,56 @@ async function make(task: JoinTask, other: ScannedTake, out: JoinPaths): Promise
     sound: piece.sound === null ? null : absolute(piece.sound),
     frames: length,
   });
-  const partial = { camera: `${out.camera}.partial.mp4`, sound: `${out.sound}.partial.wav` };
-  const [firstShown, secondShown] = await Promise.all([
-    activeRangesOfShare(first.media),
-    activeRangesOfShare(second.media),
-    run("ffmpeg", joinArgsOf(source(first), source(second), first.media, frames, partial), {
-      deadlineMs: JOIN_DEADLINE_MS,
-    }),
-  ]);
-  await rename(partial.camera, out.camera);
-  if (first.piece.sound !== null) await rename(partial.sound, out.sound);
-  return {
-    version: RECORD_VERSION,
-    madeFrom: madeFromOf(task, other),
-    first: first.piece.key,
-    away: awayOf(firstShown, secondShown, frames - second.media.frames),
-  };
+  // In a folder nobody else has: another start may be joining the same take, and a name that
+  // was known beforehand could be a link to a file of the owner's.
+  const scratch = await mkdtemp(join(dirname(out.camera), "making-"));
+  try {
+    const partial = { camera: join(scratch, "camera.mp4"), sound: join(scratch, "sound.wav") };
+    const [firstShown, secondShown] = await Promise.all([
+      activeRangesOfShare(first.media),
+      activeRangesOfShare(second.media),
+      run("ffmpeg", joinArgsOf(source(first), source(second), first.media, frames, partial), {
+        deadlineMs: JOIN_DEADLINE_MS,
+      }),
+    ]);
+    if (first.piece.sound === null) await rm(out.sound, { force: true });
+    else await rename(partial.sound, out.sound);
+    await rename(partial.camera, out.camera);
+    return {
+      version: RECORD_VERSION,
+      madeFrom: madeFromOf(task, other),
+      first: first.piece.key,
+      away: awayOf(firstShown, secondShown, frames - second.media.frames, frames),
+      cameraBytes: (await stat(out.camera)).size,
+      soundBytes: first.piece.sound === null ? null : (await stat(out.sound)).size,
+    };
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
+
+const NOT_PREPARED = { prepped: null, transcript: null, manifest: null, analysis: null } as const;
 
 interface JoinPaths {
   readonly camera: string;
   readonly sound: string;
   readonly record: string;
+}
+
+/** The size of a file, or null when it is not there. */
+async function bytesOf(path: string): Promise<number | null> {
+  try {
+    return (await stat(path)).size;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/** Whether a take's `_prepped.mov` is what podio made of a joined take that is no longer one. */
+async function isOfOldJoin(folder: string, host: HostId, prepped: string): Promise<boolean> {
+  const record = join(dirname(join(folder, prepped)), "joined", `${host}.json`);
+  return (await bytesOf(record)) !== null;
 }
 
 /** One take made whole: read from an earlier start when nothing changed, otherwise made. */
@@ -302,10 +350,18 @@ async function joinTake(task: JoinTask) {
     record: join(dir, `${host}.json`),
   };
   const take = part.takes[host];
+  if (take.prepped !== null && dirname(join(folder, take.prepped)) !== prepDir) {
+    throw new Error(
+      `${part.id}: ${take.prepped} was prepared where yarpod can no longer write, so it cannot ` +
+        `tell whether it still fits ${HOST_LABELS[host]}'s two files`,
+    );
+  }
   const known = await readRecord(out.record);
   const isCurrent =
     known !== null &&
     known.madeFrom === madeFromOf(task, other) &&
+    known.cameraBytes === (await bytesOf(out.camera)) &&
+    known.soundBytes === (await bytesOf(out.sound)) &&
     (task.first === null || task.first === known.first);
   let record = known;
   if (!isCurrent) {
@@ -328,10 +384,9 @@ async function joinTake(task: JoinTask) {
       return { path: relative(folder, path).replaceAll("\\", "/"), size, mtimeMs, digest: null };
     }),
   );
-  const notPrepared = { prepped: null, transcript: null, manifest: null, analysis: null };
   const whole: RecordedTake = {
     ...take,
-    ...(isCurrent ? {} : notPrepared),
+    ...(isCurrent ? {} : NOT_PREPARED),
     camera: files[0]!.path,
     sound: files[2]?.path ?? null,
     away,
@@ -353,13 +408,18 @@ function chosenOf(parts: readonly ScannedPart[], first: string) {
   const matches = parts.flatMap((part) =>
     HOSTS.flatMap((host) =>
       part.takes[host].pieces
-        .filter(({ key, camera }) => key === wanted || basename(camera).toLowerCase() === wanted)
+        .filter(({ key, camera }) =>
+          [key, basename(camera).toLowerCase(), camera.toLowerCase()].includes(wanted),
+        )
         .map(({ key }) => ({ part: part.id, host, key })),
     ),
   );
   if (matches.length === 1) return matches[0]!;
   const count = matches.length === 0 ? "no file" : `${matches.length} files`;
-  throw new ScanError(`--first ${first}: ${count} of a recording in two files is called that`);
+  throw new ScanError(
+    `--first ${first}: ${count} of a recording in two files is called that` +
+      (matches.length === 0 ? "" : "; give its path in the episode folder, as in pt1/<name>"),
+  );
 }
 
 /**
@@ -379,7 +439,17 @@ export async function recordingOf(folder: string, first?: string): Promise<Recor
       ian: { ...part.takes.ian, away: [] },
     };
     for (const host of HOSTS) {
-      if (part.takes[host].pieces.length === 0) continue;
+      const { pieces, prepped } = part.takes[host];
+      if (pieces.length === 0) {
+        if (prepped !== null && (await isOfOldJoin(folder, host, prepped))) {
+          // The two files were since replaced by one: podio's work on them is of no use.
+          const prepDir = dirname(join(folder, prepped));
+          await rm(join(folder, prepped));
+          await rm(join(prepDir, "joined", `${host}.json`));
+          takes[host] = { ...takes[host], ...NOT_PREPARED };
+        }
+        continue;
+      }
       const isChosen = chosen?.part === part.id && chosen.host === host;
       const key = isChosen ? chosen.key : null;
       const made = await joinTake({ folder, part, host, first: key, files: byPath });

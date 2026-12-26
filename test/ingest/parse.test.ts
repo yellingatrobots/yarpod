@@ -225,5 +225,7 @@ describe("activeRangesOf", () => {
 
   it("is nothing when the share is black throughout", () => {
     expect(activeRangesOf(line(0, 100.5), 2400)).toEqual([]);
+    // Black up to the end is reported to end at the last frame, not after it.
+    expect(activeRangesOf(line(1, 47 / 24), 48)).toEqual([{ start: 0, end: 24 }]);
   });
 });

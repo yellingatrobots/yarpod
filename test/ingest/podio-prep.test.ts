@@ -30,6 +30,10 @@ if (args[0] !== "prep" || keepAt < 2) {
   console.error("stand-in podio: expected prep FILE... --keep-temp DIR");
   process.exit(2);
 }
+if (process.env.STAND_IN_FAILS !== undefined) {
+  console.error(process.env.STAND_IN_FAILS);
+  process.exit(1);
+}
 if (process.env.STAND_IN_HANGS_AT !== undefined) {
   // As the real one does for two takes: a worker, sharing its output. Here both hang.
   const { spawn } = require("node:child_process");
@@ -42,7 +46,8 @@ if (process.env.STAND_IN_HANGS_AT !== undefined) {
 for (const file of args.slice(1, keepAt)) {
   const name = path.basename(file, ".mp4");
   const camera = fs.readFileSync(file);
-  const sound = fs.readFileSync(name + ".wav", "utf8");
+  const beside = fs.existsSync(name + ".wav");
+  const sound = beside ? fs.readFileSync(name + ".wav", "utf8") : "heard from the camera";
   const kept = path.join(args[keepAt + 1], name);
   fs.mkdirSync(kept, { recursive: true });
   const words = [{ text: sound, start: 1, end: 1.5, confidence: 0.9 }];
@@ -63,6 +68,7 @@ const ENV_NAMES = [
   "STAND_IN_LOG",
   "STAND_IN_DIES_AT",
   "STAND_IN_FORGETS",
+  "STAND_IN_FAILS",
   "STAND_IN_HANGS_AT",
 ] as const;
 let saved: Record<string, string | undefined>;
@@ -148,6 +154,18 @@ async function firstWords(dir: string): Promise<Record<string, string | null>> {
 }
 
 describe("runPodioPrep", () => {
+  it("does not go on hearing a sound file that is no longer there", async () => {
+    const dir = await recording(join(scratch, "ep31"));
+    await prep(dir);
+    await rm(join(dir, "josh.wav"));
+    await rm(join(dir, "yarpod/prep/josh_prepped.mov"));
+    await prep(dir);
+    expect(await firstWords(dir)).toEqual({
+      "pt1:josh": "heard from the camera",
+      "pt1:ian": "the sound of ian",
+    });
+  });
+
   it("prepares a raw flat folder, which then loads with words", async () => {
     const dir = await recording(join(scratch, "ep40"));
     expect(await firstWords(dir)).toEqual({ "pt1:josh": null, "pt1:ian": null });
@@ -312,8 +330,8 @@ describe("runPodioPrep", () => {
 
   it("stops when podio fails, with what it wrote", async () => {
     const dir = await recording(join(scratch, "ep46"));
-    await rm(join(dir, "ian.wav"));
-    await expect(prep(dir)).rejects.toThrow(/podio exited with 1: .*ian\.wav/s);
+    process.env.STAND_IN_FAILS = "no speech in ian.wav";
+    await expect(prep(dir)).rejects.toThrow(/podio exited with 1: .*no speech in ian\.wav/s);
   });
 
   it("stops when podio ends well without the take it was asked for", async () => {

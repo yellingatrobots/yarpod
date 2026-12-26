@@ -186,6 +186,10 @@ describe("scan", () => {
     const [three] = riverside("josh", 3);
     expect(() => scan(listing("ian.mp4", one!, two!, three!))).toThrow(/is in 3 files/);
     expect(() => scan(listing("ian.mp4", one!, oneSound!, two!))).toThrow(/do not pair/);
+    expect(() => scan(listing("ian.mp4", two!, oneSound!))).toThrow(/carry different numbers/);
+    // Not when he prepared the take himself: then these are only what it was made from.
+    const own = listing("ian.mp4", "josh_prepped.mov", one!, oneSound!, two!);
+    expect(scan(own)[0]!.takes.josh).toMatchObject({ prepped: "josh_prepped.mov", pieces: [] });
     expect(() => scan(listing("ian.mp4", ...riverside("guest", 1)))).toThrow(
       /neither Josh nor Ian/,
     );

@@ -20,7 +20,9 @@ export function activeRangesOf(blackdetectLog: string, frames: Frame): Range[] {
   const black: Range[] = [];
   for (const match of blackdetectLog.matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g)) {
     const start = Math.min(secondsToFrame(Number(match[1])), frames);
-    const end = Math.min(secondsToFrame(Number(match[2])), frames);
+    // Black that lasts to the end of the file is reported to end at its last frame, not after it.
+    const reported = secondsToFrame(Number(match[2]));
+    const end = reported >= frames - 1 ? frames : reported;
     if (end > start) black.push({ start, end });
   }
   black.sort((a, b) => a.start - b.start);

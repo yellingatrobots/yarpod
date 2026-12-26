@@ -277,6 +277,18 @@ async function linkTo(target: string, link: string): Promise<void> {
   await symlink(target, link);
 }
 
+/** Remove a link of yarpod's own, if it is there. A file that is not a link is an error. */
+async function dropLink(link: string): Promise<void> {
+  try {
+    await readlink(link);
+  } catch (error) {
+    if (codeOf(error) === "ENOENT") return;
+    if (codeOf(error) === "EINVAL") throw new Error(`${link} is in the way: it is not a link`);
+    throw error;
+  }
+  await unlink(link);
+}
+
 /** The prep folder of a part, made: in the part, or outside when the part cannot be written to. */
 export async function makePrepDir(episodeDir: string, part: ScannedPart): Promise<string> {
   const dirs = prepDirsOf(episodeDir, part.dir, part.id);
@@ -301,7 +313,11 @@ async function linkRecording(folder: string, part: ScannedPart, prepDir: string)
   for (const host of HOSTS) {
     const take = part.takes[host];
     if (take.camera !== null) await linkTo(join(folder, take.camera), join(prepDir, `${host}.mp4`));
-    if (take.sound !== null) await linkTo(join(folder, take.sound), join(prepDir, `${host}.wav`));
+    const sound = join(prepDir, `${host}.wav`);
+    // podio takes a sound of this name before the camera's: a link to one that is no longer the
+    // take's would be heard.
+    if (take.sound === null) await dropLink(sound);
+    else await linkTo(join(folder, take.sound), sound);
   }
   const config = join(folder, part.dir, PODIO_CONFIG);
   try {

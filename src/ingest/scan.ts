@@ -180,17 +180,26 @@ function piecesOf(
   cameras: readonly FoundFile[],
   sounds: readonly FoundFile[],
 ): ScannedPiece[] {
-  const keys = new Set(cameras.map((camera) => camera.key));
+  const [camera, sound] = [cameras[0], sounds[0]];
+  if (cameras.length === 1 && sounds.length === 1 && camera!.key !== "" && sound!.key !== "") {
+    if (camera!.key !== sound!.key) {
+      throw new ScanError(
+        `${where}: ${camera!.file.path} and ${sound!.file.path} carry different numbers, so the ` +
+          `sound is of another recording`,
+      );
+    }
+  }
+  const keys = new Set(cameras.map(({ key }) => key));
   if (cameras.length < 2 || keys.size !== cameras.length) return [];
   if (cameras.length > 2) {
-    const names = cameras.map((camera) => camera.file.path).join(", ");
+    const names = cameras.map(({ file }) => file.path).join(", ");
     throw new ScanError(
       `${where} is in ${cameras.length} files (${names}): yarpod can place the first and the ` +
         `last, not one in the middle`,
     );
   }
   const soundOf = (key: string): string | null => {
-    const own = sounds.filter((sound) => sound.key === key);
+    const own = sounds.filter((entry) => entry.key === key);
     return own.length === 1 ? own[0]!.file.path : null;
   };
   const pieces = cameras.map(({ key, file }) => ({ key, camera: file.path, sound: soundOf(key) }));
@@ -246,17 +255,19 @@ function scanPart(id: string, dir: string, files: readonly ListedFile[]): Scanne
     // A prepared take is read from one place, all of it. The raw files are the part's own: what
     // the prep folder holds under those names are links to them.
     const place = one("part", "prepped") !== null ? "part" : "prep";
-    const pieces = piecesOf(
-      `${id}: ${HOST_LABELS[host]}'s recording`,
-      all("part", "camera"),
-      all("part", "sound"),
-    );
-    const inPieces = pieces.length > 0;
+    const cameras = all("part", "camera");
+    const sounds = all("part", "sound");
+    // A take the owner prepared in the part folder is whole, whatever it was made from.
+    const isWhole = place === "part";
+    const pieces = isWhole
+      ? []
+      : piecesOf(`${id}: ${HOST_LABELS[host]}'s recording`, cameras, sounds);
+    const isSplit = (files: readonly FoundFile[]): boolean =>
+      pieces.length > 0 || (isWhole && new Set(files.map(({ key }) => key)).size > 1);
     return {
-      camera: inPieces ? null : one("part", "camera"),
-      sound: inPieces ? null : one("part", "sound"),
-      // A take the owner prepared in the part folder is whole, whatever it was made from.
-      pieces: place === "part" ? [] : pieces,
+      camera: isSplit(cameras) ? null : one("part", "camera"),
+      sound: isSplit(sounds) ? null : one("part", "sound"),
+      pieces,
       prepped: one(place, "prepped"),
       transcript: one(place, "transcript"),
       manifest: one(place, "manifest"),
