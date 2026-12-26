@@ -37,6 +37,7 @@ function take(host: Take["host"]): Take {
     media: media(`/nowhere/${host}.mov`, 1000),
     words: [{ text: `secret-word-of-${host}`, start: 1, end: 2, confidence: 1 }],
     bleeps: [],
+    away: [],
   };
 }
 

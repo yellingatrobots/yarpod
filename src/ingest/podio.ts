@@ -24,6 +24,7 @@ import { assert } from "../core/assert.ts";
 import { HOSTS, type Bleep, type HostId, type Word } from "../core/types.ts";
 import { FRAME_RATE } from "../core/time.ts";
 import { cachePathsOf, listFolder } from "./episode.ts";
+import { recordingOf } from "./join.ts";
 import { runStreaming } from "./run.ts";
 import { FLAT_PART_ID, PREP_DIR, scan, type ListedFile, type ScannedPart } from "./scan.ts";
 
@@ -277,7 +278,7 @@ async function linkTo(target: string, link: string): Promise<void> {
 }
 
 /** The prep folder of a part, made: in the part, or outside when the part cannot be written to. */
-async function makePrepDir(episodeDir: string, part: ScannedPart): Promise<string> {
+export async function makePrepDir(episodeDir: string, part: ScannedPart): Promise<string> {
   const dirs = prepDirsOf(episodeDir, part.dir, part.id);
   try {
     await mkdir(dirs.inPart, { recursive: true });
@@ -342,7 +343,7 @@ export async function runPodioPrep(
   options: PodioPrepOptions,
 ): Promise<PreparedTake[]> {
   const folder = resolve(episodeDir);
-  const before = scan(await listEpisode(folder));
+  const { parts: before } = await recordingOf(folder);
   const unprepared = before
     .map((part) => ({ part, hosts: HOSTS.filter((host) => part.takes[host].prepped === null) }))
     .filter(({ hosts }) => hosts.length > 0);

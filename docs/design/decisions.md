@@ -112,6 +112,21 @@ owner then watches the show down and changes what he disagrees with.
     and its prompt stays. A start goes on with all work that has not ended.
     `docs/design/event-log.md` says what is in the log and what is not.
 
+### A host in two files (2026-12-26)
+
+- In episode 31 Riverside started a new file for Josh when his microphone
+  changed. The owner's rule: the first file is lined up with the start of the
+  other host's, the second with its end, and there is a gap in the middle.
+- The two are joined once, before podio, so every other part of yarpod sees
+  one take (`src/ingest/join.ts`). While a host is away the other one is
+  shown alone, except in a share, whose layout keeps his tile, black.
+- Which file came first is judged from the sound (`src/ingest/order.ts`). Too
+  close to call is an error that asks for `--first`; so are three files, two
+  files of both hosts, and files longer than the other host's.
+- The place of the second file rests on both recordings stopping at once. In
+  episode 31 the words around the join agree with it to a fraction of a
+  second; it was not measured to the frame.
+
 ## Assumed during the build, reviewed with the owner on 2026-12-17
 
 1. A nix flake devshell pins the toolchain; `pnpm check` is the one check.
@@ -244,7 +259,11 @@ bumpers inserted, closing.
 - The design of a cut: its words, its clocks, what can be edited and its
   data model. The owner finds it confusing and may drop the approach
   (`docs/design/cut-model.md`, 2026-12-22).
-- Ian's tracks for ep30 part 2 are missing from the folder.
+- Aligning by claps. The owner means to clap twice after the first cutout,
+  three times after the next, and so on (2026-12-26). Counted, that gives the
+  order of any number of files. It does not place them: Ian hears Josh in
+  earbuds, and none of the 8 claps measured in episodes 29 to 31 was found in
+  his sound. Something has to reach both microphones.
 - Raw tracks of an already published episode (e28 best) would let yarpod
   recover the real cuts by aligning the final with the raw, which gives the
   proposer something to be measured against.

@@ -27,7 +27,7 @@ function sound(path: string, hasAudio = true, frames = PART_FRAMES): Media {
 }
 
 function take(host: HostId, media: Media): Take {
-  return { host, media, words: [], bleeps: [] };
+  return { host, media, words: [], bleeps: [], away: [] };
 }
 
 function episodeOf(parts: readonly Record<HostId, Media>[], frames: number): Episode {

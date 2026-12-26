@@ -8,6 +8,7 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Episode          | One show's recording and everything decided about it.                                                                                                 |
 | Part             | One uninterrupted recording. A recording stopped and restarted has several.                                                                           |
 | Take             | One host's picture and sound for one part.                                                                                                            |
+| Away             | When a host was not recorded inside a part, because his take is joined from two files. The other host is shown alone.                                 |
 | Source clock     | The parts laid end to end: one frame number names one moment of the recording.                                                                        |
 | Output clock     | The finished show: frame 0 is its first frame.                                                                                                        |
 | Decision         | One editorial choice about the episode. The only thing a person or the proposer edits.                                                                |

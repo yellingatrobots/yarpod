@@ -48,10 +48,17 @@ export function peaksOf(episode: Episode, framesPerPeak: number): Promise<Peaks>
 
 An episode folder holds, flat or in one subfolder per part (`pt1`, `pt2`):
 `josh.mp4`, `josh.wav`, `ian.mp4`, `ian.wav` (the second host's files may be
-named `foz`), any `screenshare*.mp4`, and after `podio prep --keep-temp kept`:
+named `foz`), or the same under the names Riverside gives them
+(`riverside_josh_raw-video-cfr_…_2561.mp4` and `…raw-audio_…_2561.wav`), any
+`screenshare*.mp4`, and after `podio prep --keep-temp kept`:
 `<host>_prepped.mov` and `kept/<host>/<host>_transcript.json`,
 `<host>_manifest.json`, `audio_analysis.toml`. A take uses the prepped `.mov`
 when it exists and the raw `.mp4` otherwise, in which case it has no words.
+
+A host can have two recordings in one part: Riverside starts a new file when he
+comes back or his microphone changes. `join.ts` makes one take of them in
+`<part>/yarpod/prep/joined/`, as long as the other host's: the first from the
+start, the second to the end. `Take.away` says when he was not recorded.
 
 The library (`$YELLING_AT_ROBOTS_LIBRARY`) supplies the show's assets:
 `opening_sequence.mp4`, `closing_credits.mp4`,

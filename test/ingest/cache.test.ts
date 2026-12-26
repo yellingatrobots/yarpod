@@ -45,12 +45,14 @@ function episodeIn(dir: string): Episode {
         media: media(`${dir}/${id}/josh.mp4`, frames + 3),
         words: [{ text: "Hey,", start: 1.5, end: 1.75, confidence: 0.9 }],
         bleeps: [{ start: 2, end: 2.25, term: "shit" }],
+        away: [{ start: 20, end: 30 }],
       },
       ian: {
         host: "ian" as const,
         media: media(`${dir}/${id}/foz.mp4`, frames),
         words: [],
         bleeps: [],
+        away: [],
       },
     },
     shares: [

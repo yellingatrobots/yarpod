@@ -10,7 +10,7 @@ export function episode(frames = 2400): Episode {
     hasAudio: true,
     hasVideo: true,
   };
-  const take = (host: HostId): Take => ({ host, media, words: [], bleeps: [] });
+  const take = (host: HostId): Take => ({ host, media, words: [], bleeps: [], away: [] });
   return {
     number: 29,
     dir: "/episodes/ep29",

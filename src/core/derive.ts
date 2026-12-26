@@ -647,7 +647,52 @@ function layoutsOf(
   const pictures = sorted.pictures.map((picture) => {
     return { range: picture.range, layout: picture.layout, decision: picture.id };
   });
-  return overlay(covered, pictures);
+  return withoutAway(overlay(covered, pictures), episode);
+}
+
+/** Who is away when, on the source clock. */
+interface Absence {
+  readonly host: HostId;
+  readonly range: Range;
+}
+
+/**
+ * `spans` with the other host alone wherever a camera would show a host who was not
+ * recorded, whatever chose the layout. A share keeps its layout.
+ */
+function withoutAway(spans: readonly Span[], episode: Episode): Span[] {
+  // A take can run on past its part, and be away there: that is no frame of the next part.
+  const absences: Absence[] = episode.parts.flatMap(({ offset, frames, takes }) =>
+    HOSTS.flatMap((host) =>
+      takes[host].away
+        .filter(({ start }) => start < frames)
+        .map(({ start, end }) => ({
+          host,
+          range: { start: offset + start, end: offset + Math.min(end, frames) },
+        })),
+    ),
+  );
+  let result = [...spans];
+  for (const absence of absences) {
+    result = result.flatMap((span) => splitForAbsence(span, absence));
+  }
+  return result;
+}
+
+/** One span, with the frames whose picture is of an absent host given to the other one. */
+function splitForAbsence(span: Span, { host, range }: Absence): Span[] {
+  const { layout, shift = 0 } = span;
+  const showsHost = layout.kind === "twoUp" || (layout.kind === "single" && layout.host === host);
+  // The picture of a shifted span is taken `shift` frames from where it lies.
+  const start = Math.max(range.start - shift, span.range.start);
+  const end = Math.min(range.end - shift, span.range.end);
+  if (!showsHost || start >= end) return [span];
+  const alone: Layout = { kind: "single", host: otherHost(host) };
+  return [
+    { ...span, range: { start: span.range.start, end: start } },
+    { ...span, range: { start, end }, layout: alone },
+    { ...span, range: { start: end, end: span.range.end } },
+  ].filter((part) => part.range.start < part.range.end);
 }
 
 /** The index of the first of `ranges`, which are in order, that ends after `frame`. */

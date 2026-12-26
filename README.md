@@ -35,7 +35,12 @@ Named for its episode (`ep30`), holding the recording flat or in one folder
 per part (`pt1`, `pt2`, ...):
 
 - `josh.mp4`, `josh.wav`, `ian.mp4`, `ian.wav`: each host's camera and sound.
-  The second host's files may be named `foz`.
+  The second host's files may be named `foz`. The names Riverside gives them
+  (`riverside_josh_raw-video-cfr_…_2561.mp4`) are read as they are.
+- A second file of one host in a part, where Riverside started a new one while
+  the other host's ran on: the two are joined, one from the start and one to
+  the end. Which came first is judged from who talks when and said in the
+  terminal; `--first 2561` corrects it.
 - `screenshare*.mp4`: any screen shares.
 - `audio.toml`: podio's settings for the part, if any.
 - after a run of `podio prep --keep-temp kept` by hand, `<host>_prepped.mov`

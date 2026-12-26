@@ -16,6 +16,7 @@ function take(host: HostId, path: string, frames: number): Take {
     media: { path, frames, width: 1280, height: 720, hasAudio: true, hasVideo: true },
     words: [],
     bleeps: [],
+    away: [],
   };
 }
 

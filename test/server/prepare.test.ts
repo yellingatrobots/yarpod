@@ -129,6 +129,7 @@ describe("the command line", () => {
       port: 4930,
       open: false,
       propose: true,
+      first: null,
     });
   });
 

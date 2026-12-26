@@ -6,7 +6,8 @@ import { fc, test } from "@fast-check/vitest";
 import { describe, expect, it } from "vitest";
 import { derive } from "../../src/core/derive.ts";
 import { DecisionError, parseDecisions, parseEpisode } from "../../src/core/parse.ts";
-import type { Decision, Episode, Media, VoiceOver } from "../../src/core/types.ts";
+import type { Range } from "../../src/core/time.ts";
+import type { Decision, Episode, HostId, Media, VoiceOver } from "../../src/core/types.ts";
 import {
   aScenario,
   anEpisode,
@@ -480,6 +481,11 @@ describe("parseEpisode", () => {
       parts: [{ ...first, shares: [{ ...first.shares[0], ...change }] }, second],
     };
   };
+  const withAway = (away: Partial<Record<HostId, Range[]>>): unknown => {
+    const josh = { ...first.takes.josh, away: away.josh ?? [] };
+    const ian = { ...first.takes.ian, away: away.ian ?? [] };
+    return { ...episode, parts: [{ ...first, takes: { josh, ian } }, second] };
+  };
   const shareMedia = first.shares[0]!.media;
   const refusals: [string, unknown, RegExp][] = [
     ["what is not an object", [], /episode is not an object/],
@@ -610,6 +616,21 @@ describe("parseEpisode", () => {
         ],
       },
       /takes\.ian\.host is not ian/,
+    ],
+    [
+      "a time away that ends after its take",
+      withAway({ josh: [{ start: 10, end: 9999 }] }),
+      /takes\.josh\.away\[0\] ends past the take's/,
+    ],
+    [
+      "times away that overlap",
+      withAway({ ian: [10, 15].map((start) => ({ start, end: start + 10 })) }),
+      /takes\.ian\.away\[1\] starts before the one before it ends/,
+    ],
+    [
+      "both hosts away at once",
+      withAway({ josh: [{ start: 10, end: 20 }], ian: [{ start: 19, end: 30 }] }),
+      /takes has both hosts away at once/,
     ],
     [
       "a missing asset",

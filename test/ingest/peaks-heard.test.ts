@@ -66,6 +66,7 @@ function episodeOf(path: string): Episode {
     media: of,
     words: [],
     bleeps: [],
+    away: [],
   });
   return {
     number: 99,

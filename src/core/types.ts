@@ -47,6 +47,11 @@ export interface Take {
   readonly media: Media;
   readonly words: readonly Word[];
   readonly bleeps: readonly Bleep[];
+  /**
+   * Ranges, from the start of the part, in which the host was not recorded: a take joined
+   * from two files has one between them. In order, and never both hosts at once.
+   */
+  readonly away: readonly Range[];
 }
 
 export interface ScreenShare {

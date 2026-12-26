@@ -10,3 +10,5 @@ export const EP29 = join(homedir(), "creative/yellingatrobots/ep29");
 export const EP29_PREP = join(EP29, "yarpod/prep");
 /** Episode 30: two parts, with screen shares. Part 1 is whole. */
 export const EP30 = join(LIBRARY, "ep30");
+/** Episode 31: in part 1 Riverside gave Josh two files. */
+export const EP31 = join(homedir(), "creative/yellingatrobots/ep31");

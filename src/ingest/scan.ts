@@ -9,6 +9,10 @@
  * `../<anything>/prep/<part id>/`. A take prepared in the part folder is read
  * from there whole; the prep folder is used for a take the part folder has
  * not prepared.
+ *
+ * Riverside starts a new file for a host who comes back, or whose microphone
+ * changes, while the other host's runs on. Such a take is in two pieces, and
+ * `join.ts` makes one recording of them.
  */
 import { HOSTS, type HostId } from "../core/types.ts";
 
@@ -24,12 +28,22 @@ export interface ListedFile {
   readonly digest: string | null;
 }
 
+/** One of the two recordings of a take in pieces; paths as listed. */
+export interface ScannedPiece {
+  /** What tells it from the other: the number or id Riverside put in its name. */
+  readonly key: string;
+  readonly camera: string;
+  readonly sound: string | null;
+}
+
 /** One host's files in one part; paths as listed. */
 export interface ScannedTake {
-  /** The raw `.mp4`. */
+  /** The raw `.mp4`; null for a take in pieces. */
   readonly camera: string | null;
-  /** The raw `.wav`. */
+  /** The raw `.wav`; null for a take in pieces. */
   readonly sound: string | null;
+  /** Two when the host was recorded in two files, in no order; otherwise none. */
+  readonly pieces: readonly ScannedPiece[];
   /** podio's `_prepped.mov`. */
   readonly prepped: string | null;
   readonly transcript: string | null;
@@ -67,9 +81,9 @@ function outsidePrepOf(path: string): { partId: string; relative: string } | nul
 }
 
 const HOST_NAMES: Readonly<Record<string, HostId>> = { josh: "josh", ian: "ian", foz: "ian" };
-const HOST_LABELS: Readonly<Record<HostId, string>> = { josh: "Josh", ian: "Ian" };
+export const HOST_LABELS: Readonly<Record<HostId, string>> = { josh: "Josh", ian: "Ian" };
 
-type TakeFile = keyof ScannedTake;
+type TakeFile = Exclude<keyof ScannedTake, "pieces">;
 const TAKE_FILE_LABELS: Readonly<Record<TakeFile, string>> = {
   camera: "camera",
   sound: "raw sound",
@@ -81,20 +95,60 @@ const TAKE_FILE_LABELS: Readonly<Record<TakeFile, string>> = {
 
 const naturalOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
+interface TakeRole {
+  readonly host: HostId;
+  readonly file: TakeFile;
+  /** What Riverside's name says of which recording it is; empty in a name of the owner's. */
+  readonly key: string;
+}
+
+/** `riverside_josh_raw-video-cfr_yelling_at robots s_2561.mp4`; a browser adds ` (1)` to a second copy. */
+const RIVERSIDE_NAME =
+  /^riverside_([^_]+)_(raw-video-cfr|raw-audio)_(?:.*_)?(\d+)(?: \(\d+\))?\.(mp4|wav)$/;
+/** `josh-44dcfec4-e721-4fc3-b52a-1.mp4`, the form it had before. */
+const RIVERSIDE_OLD_NAME =
+  /^(josh|ian|foz)-([0-9a-f]{8}-[0-9a-f-]+)(?:-cfr)?(?: \(\d+\))?\.(mp4|wav)$/;
+
+/** What a file is by the name Riverside gave it; null for a name that is not Riverside's. */
+function riversideRoleOf(relative: string): TakeRole | null {
+  const name = relative.toLowerCase();
+  const old = RIVERSIDE_OLD_NAME.exec(name);
+  if (old !== null) {
+    const file = old[3] === "mp4" ? "camera" : "sound";
+    return { host: HOST_NAMES[old[1]!]!, file, key: old[2]! };
+  }
+  if (!/^riverside_[^/]*\.(mp4|wav)$/.test(name)) return null;
+  const match = RIVERSIDE_NAME.exec(name);
+  const file = match?.[2] === "raw-audio" ? "sound" : "camera";
+  if (match === null || match[4] !== (file === "sound" ? "wav" : "mp4")) {
+    throw new ScanError(
+      `${relative}: not a Riverside download yarpod knows. It reads raw-video-cfr .mp4 and ` +
+        `raw-audio .wav files; a screen share is to be named screenshare….mp4`,
+    );
+  }
+  const host = HOST_NAMES[match[1]!];
+  if (host === undefined) {
+    throw new ScanError(`${relative}: "${match[1]}" is neither Josh nor Ian (ian or foz)`);
+  }
+  return { host, file, key: match[3]! };
+}
+
 /** What a file is within its part, from its path relative to the part. */
-function roleOf(relative: string): { host: HostId; file: TakeFile } | "share" | null {
+function roleOf(relative: string): TakeRole | "share" | null {
+  const riverside = riversideRoleOf(relative);
+  if (riverside !== null) return riverside;
   const name = relative.toLowerCase();
   if (/^screenshare[^/]*\.mp4$/.test(name)) return "share";
   const flat = /^(josh|ian|foz)(\.mp4|\.wav|_prepped\.mov)$/.exec(name);
   if (flat !== null) {
     const file = flat[2] === ".mp4" ? "camera" : flat[2] === ".wav" ? "sound" : "prepped";
-    return { host: HOST_NAMES[flat[1]!]!, file };
+    return { host: HOST_NAMES[flat[1]!]!, file, key: "" };
   }
   const kept = /^kept\/(josh|ian|foz)\/(?:\1_(transcript|manifest)\.json|(audio_analysis)\.toml)$/;
   const match = kept.exec(name);
   if (match === null) return null;
   const file = match[3] !== undefined ? "analysis" : (match[2] as "transcript" | "manifest");
-  return { host: HOST_NAMES[match[1]!]!, file };
+  return { host: HOST_NAMES[match[1]!]!, file, key: "" };
 }
 
 /** Exact duplicates count once: of each set, the shortest name, then the first by name. */
@@ -112,11 +166,49 @@ function withoutDuplicates(files: readonly ListedFile[]): ListedFile[] {
   return kept;
 }
 
+interface FoundFile {
+  readonly file: ListedFile;
+  readonly key: string;
+}
+
+/**
+ * The two recordings of a host with two cameras, each with the sound that carries its
+ * number; none when there is one camera, or two that cannot be told apart by name.
+ */
+function piecesOf(
+  where: string,
+  cameras: readonly FoundFile[],
+  sounds: readonly FoundFile[],
+): ScannedPiece[] {
+  const keys = new Set(cameras.map((camera) => camera.key));
+  if (cameras.length < 2 || keys.size !== cameras.length) return [];
+  if (cameras.length > 2) {
+    const names = cameras.map((camera) => camera.file.path).join(", ");
+    throw new ScanError(
+      `${where} is in ${cameras.length} files (${names}): yarpod can place the first and the ` +
+        `last, not one in the middle`,
+    );
+  }
+  const soundOf = (key: string): string | null => {
+    const own = sounds.filter((sound) => sound.key === key);
+    return own.length === 1 ? own[0]!.file.path : null;
+  };
+  const pieces = cameras.map(({ key, file }) => ({ key, camera: file.path, sound: soundOf(key) }));
+  const paired = pieces.filter((piece) => piece.sound !== null).length;
+  if (paired !== sounds.length || (paired !== 0 && paired !== pieces.length)) {
+    const names = [...cameras, ...sounds].map((found) => found.file.path).join(", ");
+    throw new ScanError(
+      `${where} is in two files, and their sounds do not pair with them by number: ${names}`,
+    );
+  }
+  return pieces;
+}
+
 function scanPart(id: string, dir: string, files: readonly ListedFile[]): ScannedPart {
   const prefix = dir === "" ? "" : `${dir}/`;
   const prepPrefix = `${prefix}${PREP_DIR}/`;
   const shares: ListedFile[] = [];
-  const found = new Map<string, ListedFile[]>();
+  const found = new Map<string, FoundFile[]>();
   for (const file of files) {
     const outside = outsidePrepOf(file.path);
     const inPrep = outside !== null || file.path.startsWith(prepPrefix);
@@ -131,12 +223,18 @@ function scanPart(id: string, dir: string, files: readonly ListedFile[]): Scanne
       continue;
     }
     const key = `${inPrep ? "prep" : "part"}:${role.host}:${role.file}`;
-    found.set(key, [...(found.get(key) ?? []), file]);
+    found.set(key, [...(found.get(key) ?? []), { file, key: role.key }]);
   }
 
   const takeOf = (host: HostId): ScannedTake => {
+    const all = (place: "part" | "prep", file: TakeFile): FoundFile[] => {
+      const files = found.get(`${place}:${host}:${file}`) ?? [];
+      return withoutDuplicates(files.map((entry) => entry.file)).map((file) =>
+        files.find((entry) => entry.file === file)!,
+      );
+    };
     const one = (place: "part" | "prep", file: TakeFile): string | null => {
-      const candidates = withoutDuplicates(found.get(`${place}:${host}:${file}`) ?? []);
+      const candidates = all(place, file).map((entry) => entry.file);
       if (candidates.length > 1) {
         const names = candidates.map((c) => c.path).join(" and ");
         throw new ScanError(
@@ -148,9 +246,17 @@ function scanPart(id: string, dir: string, files: readonly ListedFile[]): Scanne
     // A prepared take is read from one place, all of it. The raw files are the part's own: what
     // the prep folder holds under those names are links to them.
     const place = one("part", "prepped") !== null ? "part" : "prep";
+    const pieces = piecesOf(
+      `${id}: ${HOST_LABELS[host]}'s recording`,
+      all("part", "camera"),
+      all("part", "sound"),
+    );
+    const inPieces = pieces.length > 0;
     return {
-      camera: one("part", "camera"),
-      sound: one("part", "sound"),
+      camera: inPieces ? null : one("part", "camera"),
+      sound: inPieces ? null : one("part", "sound"),
+      // A take the owner prepared in the part folder is whole, whatever it was made from.
+      pieces: place === "part" ? [] : pieces,
       prepped: one(place, "prepped"),
       transcript: one(place, "transcript"),
       manifest: one(place, "manifest"),
@@ -159,7 +265,8 @@ function scanPart(id: string, dir: string, files: readonly ListedFile[]): Scanne
   };
   const takes = { josh: takeOf("josh"), ian: takeOf("ian") };
   for (const host of HOSTS) {
-    if (takes[host].camera === null && takes[host].prepped === null) {
+    const { camera, prepped, pieces } = takes[host];
+    if (camera === null && prepped === null && pieces.length === 0) {
       throw new ScanError(
         `${id} is missing ${HOST_LABELS[host]}: no camera file ` +
           `(${host === "ian" ? "ian.mp4 or foz.mp4" : "josh.mp4"}) in ${dir === "" ? "the folder" : dir}`,
@@ -231,6 +338,10 @@ export function scan(files: readonly ListedFile[]): ScannedPart[] {
 /** Every file a scanned part names. */
 export function filesOf(part: ScannedPart): string[] {
   const paths: (string | null)[] = part.shares.map((share) => share.path);
-  for (const host of HOSTS) paths.push(...Object.values(part.takes[host]));
+  for (const host of HOSTS) {
+    const { camera, sound, pieces, prepped, transcript, manifest, analysis } = part.takes[host];
+    paths.push(camera, sound, prepped, transcript, manifest, analysis);
+    for (const piece of pieces) paths.push(piece.camera, piece.sound);
+  }
   return paths.filter((path) => path !== null);
 }

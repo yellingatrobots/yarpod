@@ -65,6 +65,7 @@ export function episodeOf(specs: readonly PartSpec[]): Episode {
       ),
       words: spec.words?.[host] ?? [],
       bleeps: [],
+      away: [],
     });
     parts.push({
       id,

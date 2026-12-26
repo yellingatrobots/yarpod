@@ -34,6 +34,7 @@ describe("scan", () => {
         josh: {
           camera: "josh.mp4",
           sound: "josh.wav",
+          pieces: [],
           prepped: "josh_prepped.mov",
           transcript: "kept/josh/josh_transcript.json",
           manifest: "kept/josh/josh_manifest.json",
@@ -42,6 +43,7 @@ describe("scan", () => {
         ian: {
           camera: "ian.mp4",
           sound: "ian.wav",
+          pieces: [],
           prepped: "ian_prepped.mov",
           transcript: "kept/ian/ian_transcript.json",
           manifest: "kept/ian/ian_manifest.json",
@@ -64,6 +66,7 @@ describe("scan", () => {
     expect(part!.takes.josh).toEqual({
       camera: "josh.mp4",
       sound: "josh.wav",
+      pieces: [],
       prepped: null,
       transcript: null,
       manifest: null,
@@ -141,6 +144,53 @@ describe("scan", () => {
     expect(() => scan(listing("ian.mp4", "ian.wav"))).toThrow(/pt1 is missing Josh/);
     // Sound alone is not a take: there is no picture to show.
     expect(() => scan(listing("josh.mp4", "ian.wav"))).toThrow(/pt1 is missing Ian/);
+  });
+
+  const riverside = (host: string, number: number) => [
+    `riverside_${host}_raw-video-cfr_yelling_at robots s_${number}.mp4`,
+    `riverside_${host}_raw-audio_yelling_at robots s_${number}.wav`,
+  ];
+
+  it("reads Riverside's names, and pairs the two files of a host by their number", () => {
+    const [foz, fozSound] = riverside("foz", 5573);
+    const [late, lateSound] = riverside("josh", 2561);
+    const [early, earlySound] = riverside("josh", 9282);
+    const [part] = scan(listing(foz!, fozSound!, late!, lateSound!, early!, earlySound!));
+    expect(part!.takes.ian).toMatchObject({ camera: foz, sound: fozSound, pieces: [] });
+    expect(part!.takes.josh).toMatchObject({
+      camera: null,
+      sound: null,
+      pieces: [
+        { key: "2561", camera: late, sound: lateSound },
+        { key: "9282", camera: early, sound: earlySound },
+      ],
+    });
+    expect(filesOf(part!)).toHaveLength(6);
+    const [old] = scan(listing("josh-44dcfec4-e721-4fc3-b52a-1.mp4", "ian.mp4"));
+    expect(old!.takes.josh.camera).toBe("josh-44dcfec4-e721-4fc3-b52a-1.mp4");
+  });
+
+  it("counts a file downloaded twice once, not as a second recording", () => {
+    const [name] = riverside("josh", 9282);
+    const [part] = scan([
+      ...listing("ian.mp4"),
+      { path: name!, size: 7, digest: "same" },
+      { path: name!.replace(".mp4", " (1).mp4"), size: 7, digest: "same" },
+    ]);
+    expect(part!.takes.josh).toMatchObject({ camera: name, pieces: [] });
+  });
+
+  it("refuses files it cannot place, and says which", () => {
+    const [one, oneSound] = riverside("josh", 1);
+    const [two] = riverside("josh", 2);
+    const [three] = riverside("josh", 3);
+    expect(() => scan(listing("ian.mp4", one!, two!, three!))).toThrow(/is in 3 files/);
+    expect(() => scan(listing("ian.mp4", one!, oneSound!, two!))).toThrow(/do not pair/);
+    expect(() => scan(listing("ian.mp4", ...riverside("guest", 1)))).toThrow(
+      /neither Josh nor Ian/,
+    );
+    const share = "riverside_josh_screen-share_yelling_at robots s_1.mp4";
+    expect(() => scan(listing(...raw, share))).toThrow(/not a Riverside download yarpod knows/);
   });
 
   it("refuses a folder that is flat and in parts at once, and one with no recording", () => {

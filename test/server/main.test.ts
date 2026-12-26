@@ -45,14 +45,17 @@ describe("main", () => {
       port: 4930,
       open: true,
       propose: true,
+      first: null,
     });
     expect(parseArguments(["--port", "5000", "/media/ep30", "--no-open"])).toEqual({
       episodeDir: "/media/ep30",
       port: 5000,
       open: false,
       propose: true,
+      first: null,
     });
     expect(parseArguments(["ep29", "--no-propose"]).propose).toBe(false);
+    expect(parseArguments(["ep31", "--first", "2561"]).first).toBe("2561");
   });
 
   it("refuses arguments it does not understand", () => {
@@ -63,6 +66,8 @@ describe("main", () => {
       expect(() => parseArguments(["a", "--port", port]), port).toThrow("--port is not a port");
     }
     expect(() => parseArguments(["a", "--port"])).toThrow("--port is not a port");
+    expect(() => parseArguments(["a", "--first"])).toThrow("--first needs");
+    expect(() => parseArguments(["a", "--first", "--no-open"])).toThrow("--first needs");
   });
 
   it("listens on the next free port when the first is taken", async () => {

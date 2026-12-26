@@ -1,5 +1,6 @@
 /**
- * `yarpod <episode folder> [--port N] [--no-open] [--no-propose] [--no-prep]`
+ * `yarpod <episode folder> [--port N] [--no-open] [--no-propose] [--no-prep]
+ *   [--first FILE]`
  *
  * Wiring only: prepare the audio, load the episode, open its state, serve it
  * on this machine. A part whose takes are not prepared is prepared with podio
@@ -14,6 +15,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apiKeyIfAny } from "../generate/comfy.ts";
+import { joinedLines, recordingOf } from "../ingest/index.ts";
 import { createApp, type App } from "./app.ts";
 import {
   learnModules,
@@ -45,9 +47,12 @@ interface Arguments {
   readonly open: boolean;
   /** Whether a first open starts the proposer. */
   readonly propose: boolean;
+  /** Of a recording in two files, the one the owner says came first. */
+  readonly first: string | null;
 }
 
-const USAGE = "usage: yarpod <episode folder> [--port N] [--no-open] [--no-propose] [--no-prep]";
+const USAGE =
+  "usage: yarpod <episode folder> [--port N] [--no-open] [--no-propose] [--no-prep] [--first FILE]";
 
 const HELP = `${USAGE}
 
@@ -60,6 +65,8 @@ Opens the editor for one episode of Yelling at Robots in the browser.
   --no-propose      do not ask a model for a starting point
   --no-prep         do not run podio on takes that are not prepared; they
                     load raw, without words, and no edit can be proposed
+  --first FILE      of a host's recording in two files, the one that came
+                    first: its name, or the number at its end. Remembered
   --help            this text
 
 Needs YELLING_AT_ROBOTS_LIBRARY (the folder with the show's assets) and, to
@@ -81,6 +88,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
   let port = PORT_DEFAULT;
   let open = true;
   let propose = true;
+  let first: string | null = null;
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]!;
     if (argument === "--no-open") {
@@ -92,6 +100,12 @@ export function parseArguments(argv: readonly string[]): Arguments {
       const text = argv[index] ?? "";
       port = /^\d{1,5}$/.test(text) ? Number(text) : Number.NaN;
       if (!(port >= 1 && port <= 65_535)) throw new Error(`--port is not a port: ${text}`);
+    } else if (argument === "--first") {
+      index += 1;
+      first = argv[index] ?? null;
+      if (first === null || first.startsWith("--")) {
+        throw new Error(`--first needs the name of a file, or the number in it\n${USAGE}`);
+      }
     } else if (argument.startsWith("--")) {
       throw new Error(`unknown option ${argument}\n${USAGE}`);
     } else if (episodeDir === null) {
@@ -101,7 +115,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
     }
   }
   if (episodeDir === null) throw new Error(USAGE);
-  return { episodeDir: resolve(episodeDir), port, open, propose };
+  return { episodeDir: resolve(episodeDir), port, open, propose, first };
 }
 
 function listenOn(server: Server, port: number): Promise<boolean> {
@@ -282,8 +296,11 @@ async function main(): Promise<void> {
   // Before an hour of podio, not after it.
   libraryOf(process.env);
   const assist = await loadSetupAndEnhance();
+  const { episodeDir, first } = command.args;
+  const { joined } = await recordingOf(episodeDir, first ?? undefined);
+  for (const line of joinedLines(joined)) console.error(line);
   const prepared = command.prep
-    ? await prepare(command.args.episodeDir, {
+    ? await prepare(episodeDir, {
         log: (message) => console.error(message),
         now: () => performance.now(),
       })

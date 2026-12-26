@@ -552,6 +552,59 @@ describe("derive, for any episode and valid decisions", () => {
   });
 });
 
+describe("a host who was away", () => {
+  interface Away {
+    readonly host: HostId;
+    readonly start: Frame;
+    readonly frames: Frame;
+  }
+  const anAway: fc.Arbitrary<Away> = fc.record({
+    host: fc.constantFrom<HostId>("josh", "ian"),
+    start: fc.integer({ min: 0, max: 5000 }),
+    frames: fc.integer({ min: 1, max: 900 }),
+  });
+  const withAway = (episode: Episode, { host, start, frames }: Away): Episode => ({
+    ...episode,
+    parts: episode.parts.map((part) => {
+      const end = Math.min(start + frames, part.takes[host].media.frames);
+      const away = start < end ? [{ start, end }] : [];
+      return { ...part, takes: { ...part.takes, [host]: { ...part.takes[host], away } } };
+    }),
+  });
+
+  test.prop([aScenario, anAway])(
+    "is on no camera shown then; nothing else about the show changes",
+    ({ episode, decisions }, drawn) => {
+      const before = derive(episode, decisions);
+      const after = derive(withAway(episode, drawn), decisions);
+      expect(after.frames).toBe(before.frames);
+      expect(after.sounds).toEqual(before.sounds);
+      const at = (timeline: Timeline, out: Frame) => {
+        const shot = timeline.shots.find((candidate) => out < candidate.out.end)!;
+        const { source } = shot;
+        if (source.kind !== "hosts") return { frame: null, layout: null, decision: shot.decision };
+        const frame = source.start + (out - shot.out.start);
+        return { frame, layout: source.layout, decision: shot.decision };
+      };
+      const edges = [...before.shots, ...after.shots].flatMap(({ out }) => [
+        out.start,
+        out.end - 1,
+      ]);
+      for (const out of new Set(edges)) {
+        const was = at(before, out);
+        const is = at(after, out);
+        const { host, start, frames } = drawn;
+        const isAway = is.frame !== null && start <= is.frame && is.frame < start + frames;
+        const showed =
+          was.layout?.kind === "twoUp" ||
+          (was.layout?.kind === "single" && was.layout.host === host);
+        const layout = isAway && showed ? single(otherHost(host)) : was.layout;
+        expect(is).toEqual({ ...was, layout });
+      }
+    },
+  );
+});
+
 describe("a picture that changes beside its cut", () => {
   const episode = episodeOf([{ frames: 3000 }, { frames: 500 }]);
   const made = (offset: number, start = 1000, end = 1100) => ({

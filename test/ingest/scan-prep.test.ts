@@ -76,6 +76,7 @@ describe("scan with a prep folder", () => {
     expect(part!.takes.josh).toEqual({
       camera: "josh.mp4",
       sound: "josh.wav",
+      pieces: [],
       prepped: "yarpod/prep/josh_prepped.mov",
       transcript: "yarpod/prep/kept/josh/josh_transcript.json",
       manifest: "yarpod/prep/kept/josh/josh_manifest.json",

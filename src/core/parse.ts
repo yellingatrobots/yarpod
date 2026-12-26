@@ -12,7 +12,7 @@ import {
   VIDEO_SECONDS,
   videoSecondsOf,
 } from "./rules.ts";
-import { contains, FRAME_RATE, isFrame, lengthOf, overlaps } from "./time.ts";
+import { contains, FRAME_RATE, intersect, isFrame, lengthOf, overlaps } from "./time.ts";
 import type { Frame, Range } from "./time.ts";
 import { HOSTS } from "./types.ts";
 import type {
@@ -197,7 +197,21 @@ function takeOf(value: unknown, host: HostId, where: string, fail: Fail): Take {
     bleeps: listOf(fields["bleeps"], `${where}.bleeps`, fail).map((bleep, index) =>
       bleepOf(bleep, `${where}.bleeps[${index}]`, fail),
     ),
+    away: awayOf(fields["away"], media.frames, `${where}.away`, fail),
   };
+}
+
+function awayOf(value: unknown, frames: Frame, where: string, fail: Fail): Range[] {
+  let end = 0;
+  return listOf(value, where, fail).map((item, index) => {
+    const at = `${where}[${index}]`;
+    const range = rangeOf(item, at, fail);
+    if (range.start === range.end) return fail(at, "is empty");
+    if (range.start < end) return fail(at, "starts before the one before it ends");
+    if (range.end > frames) return fail(at, `ends past the take's ${frames} frames`);
+    end = range.end;
+    return range;
+  });
 }
 
 function shareOf(value: unknown, where: string, fail: Fail): ScreenShare {
@@ -233,6 +247,11 @@ function partOf(value: unknown, offset: Frame, where: string, fail: Fail): Part 
     josh: takeOf(takeFields["josh"], "josh", `${where}.takes.josh`, fail),
     ian: takeOf(takeFields["ian"], "ian", `${where}.takes.ian`, fail),
   };
+  for (const range of takes.josh.away) {
+    if (takes.ian.away.some((other) => intersect(range, other) !== null)) {
+      return fail(`${where}.takes`, "has both hosts away at once");
+    }
+  }
   // A longer part would play past a take; a shorter one would drop recording unseen.
   const shortest = Math.min(takes.josh.media.frames, takes.ian.media.frames);
   if (frames !== shortest) {

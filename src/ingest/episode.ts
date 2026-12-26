@@ -17,9 +17,10 @@ import {
   type Take,
 } from "../core/types.ts";
 import { clapsOf } from "./claps.ts";
-import { PODIO_KEEP_DIR, listEpisode, readPodio } from "./podio.ts";
+import { recordingOf, type RecordedPart } from "./join.ts";
+import { PODIO_KEEP_DIR, readPodio } from "./podio.ts";
 import { probe } from "./probe.ts";
-import { filesOf, scan, type ListedFile, type ScannedPart } from "./scan.ts";
+import { filesOf, type ListedFile, type ScannedPart } from "./scan.ts";
 import { activeRangesOfShare } from "./shares.ts";
 import { requireSteadyPicture } from "./steady.ts";
 
@@ -129,7 +130,7 @@ function clipped(ranges: readonly Range[], frames: Frame): Range[] {
 }
 
 /** Measure one part. `offset` is filled in by the caller, who knows the parts before it. */
-async function partOf(dir: string, scanned: ScannedPart): Promise<Omit<Part, "offset">> {
+async function partOf(dir: string, scanned: RecordedPart): Promise<Omit<Part, "offset">> {
   const absolute = (path: string): string => join(dir, path);
   const takeOf = async (host: HostId): Promise<Take> => {
     const files = scanned.takes[host];
@@ -139,9 +140,10 @@ async function partOf(dir: string, scanned: ScannedPart): Promise<Omit<Part, "of
     if (!media.hasVideo) throw new Error(`${media.path}: a take needs a picture`);
     // The file measured is the one the renderer reads the take's picture from.
     const steady = requireSteadyPicture(media.path);
+    const away = clipped(files.away, media.frames);
     if (files.prepped === null) {
       await steady;
-      return { host, media, words: [], bleeps: [] };
+      return { host, media, words: [], bleeps: [], away };
     }
     const [podio] = await Promise.all([
       readPodio({
@@ -151,7 +153,7 @@ async function partOf(dir: string, scanned: ScannedPart): Promise<Omit<Part, "of
       }),
       steady,
     ]);
-    return { host, media, ...podio };
+    return { host, media, ...podio, away };
   };
   const shareOf = async (share: ScannedPart["shares"][number]): Promise<ScreenShare> => {
     const media = await probe(absolute(share.path), "share");
@@ -189,7 +191,8 @@ async function partOf(dir: string, scanned: ScannedPart): Promise<Omit<Part, "of
 // 3: a screen share is as long as its picture; sound is measured to the sample.
 // 4: an episode is cached only when every picture keeps one size and pixel format.
 // 5: a screen share starts at its first real picture, not at the last black frame.
-const CACHE_VERSION = 5;
+// 6: a take says when its host was away.
+const CACHE_VERSION = 6;
 const CACHE_NAME = "episode.json";
 
 interface Cached {
@@ -403,6 +406,7 @@ function takeOfCached(value: unknown, host: HostId, what: string): Take {
         term: textOf(bleep.term, `${where}.term`),
       };
     }),
+    away: listOf(take.away, `${what}.away`, rangeOf),
   };
 }
 
@@ -471,10 +475,9 @@ export async function loadEpisode(dir: string, options?: { library?: string }): 
   }
   const number = episodeNumberOf(folder);
   // The part folders, and the folders where yarpod itself prepared takes.
-  const listed = await listEpisode(folder);
-  const scanned = scan(listed);
+  const { parts: scanned, files } = await recordingOf(folder);
 
-  const statedByPath = new Map(listed.map((file) => [file.path, file]));
+  const statedByPath = new Map(files.map((file) => [file.path, file]));
   const made = scanned.flatMap(filesOf).map((path) => statedByPath.get(path)!);
   for (const asset of Object.values(ASSET_PATHS)) {
     const path = join(resolve(library), asset);

@@ -17,7 +17,7 @@ const media: Media = {
 function episodeOf(parts: { frames: number; josh: Word[]; ian: Word[] }[]): Episode {
   let offset = 0;
   const made: Part[] = parts.map((part, index) => {
-    const take = (host: HostId, words: Word[]) => ({ host, media, words, bleeps: [] });
+    const take = (host: HostId, words: Word[]) => ({ host, media, words, bleeps: [], away: [] });
     const result: Part = {
       id: `pt${index + 1}`,
       offset,
