@@ -22,7 +22,6 @@ export interface VoiceEdits {
   state: () => State;
   frame: () => number;
   save: (d: Slotted) => Promise<Decision | "busy" | undefined>;
-  replay: (d: Slotted) => void;
   notify: (message: string) => void;
 }
 
@@ -80,14 +79,6 @@ export function voiceMoves(actions: VoiceEdits & { changed: () => void }) {
       if (!accepted || accepted === "busy") return accepted;
       if (!hasRecording(accepted))
         throw Error("Expected a recording after saving voice-over timing");
-      const selected = actions.selected();
-      if (
-        "slot" in selected &&
-        selected.id === accepted.id &&
-        selected.slot.voiceOver?.recorded.path === take.recorded.path &&
-        sameTiming(selected.slot.voiceOver, take)
-      )
-        actions.replay(selected);
       return accepted;
     },
   });

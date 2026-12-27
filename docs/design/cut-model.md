@@ -141,8 +141,8 @@ No position can be typed. A click on a value moves the playhead to it.
      changes decision 14 again.
 - **The contract rename** (`in`, `out` to `stop`, `start`) changes stored
   `decisions.json`. It needs a reader for the old names and his yes.
-- **A voice-over's moves** still replay the transition. He did not name
-  them.
+- **A voice-over's moves** and the sting's replayed the transition until
+  2026-12-27. Now no edit starts to play (decision 14).
 
 ## Modelling not done
 

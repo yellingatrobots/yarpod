@@ -66,7 +66,6 @@ async function picker(
       save: async () => undefined,
       apply() {},
       pause() {},
-      replay() {},
       seek() {},
     },
   );

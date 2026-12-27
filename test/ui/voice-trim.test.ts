@@ -128,7 +128,6 @@ function desk() {
   vi.useFakeTimers();
   const writes: Slotted[] = [];
   const messages: string[] = [];
-  const accepted: string[] = [];
   const world: { selected: Slotted; frame: number; refuse: boolean; busy: boolean } = {
     selected: bumper,
     frame: 115,
@@ -141,7 +140,6 @@ function desk() {
     frame: () => world.frame,
     changed() {},
     notify: (text) => messages.push(text),
-    replay: (d) => accepted.push(d.id),
     async save(d): Promise<Decision | "busy" | undefined> {
       if (world.busy) return "busy";
       writes.push(d);
@@ -149,13 +147,13 @@ function desk() {
         messages.push("Stale revision");
         return undefined;
       }
-      // A simultaneous job can deliver a new revision between acceptance and replay.
+      // A simultaneous job can deliver a new revision after the move was accepted.
       world.selected = { ...d };
       return d;
     },
   });
   moves.select(world.selected);
-  return { world, writes, messages, accepted, moves };
+  return { world, writes, messages, moves };
 }
 afterEach(() => {
   vi.useRealTimers();
@@ -163,7 +161,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 it("gathers real trim actions through the repeat delay, keeping the latest Finalize result", async () => {
-  const { world, writes, accepted, moves } = desk();
+  const { world, writes, moves } = desk();
   const held = "arrowright";
   for (let i = 0; i < 4; i++) {
     moves.key(keyAction(held, { altKey: true, shiftKey: true })!, held);
@@ -177,7 +175,6 @@ it("gathers real trim actions through the repeat delay, keeping the latest Final
   expect(writes.map((d) => d.slot.voiceOver)).toEqual([
     { ...take, finalized, range: range(40, 100), offset: 28 },
   ]);
-  expect(accepted).toEqual([bumper.id]);
 });
 it("E sets In, Out and Position to the playhead with T, and Alt+Left steps back", async () => {
   const { world, writes, moves } = desk();
@@ -220,7 +217,7 @@ it("reports full and partial clamps at the slot, the recording and the other edg
   expect(messages.pop()).toMatch(/after In/i);
 });
 it("E at or after Out cannot shorten the take or disturb a pending In", async () => {
-  const { moves, world, messages, writes, accepted } = desk();
+  const { moves, world, messages, writes } = desk();
   world.frame = 188;
   moves.key("extend");
   expect(moves.draft).toBeUndefined();
@@ -233,10 +230,9 @@ it("E at or after Out cannot shorten the take or disturb a pending In", async ()
   expect(messages.pop()).toMatch(/before Out/i);
   await vi.advanceTimersByTimeAsync(500);
   expect(writes.map((d) => d.slot.voiceOver?.range)).toEqual([range(21, 100)]);
-  expect(accepted).toEqual([bumper.id]);
 });
 it("E at or before In cannot shorten the take or disturb a pending Out", async () => {
-  const { moves, world, messages, writes, accepted } = desk();
+  const { moves, world, messages, writes } = desk();
   moves.pick("Out");
   world.frame = 108;
   moves.key("extend");
@@ -248,33 +244,29 @@ it("E at or before In cannot shorten the take or disturb a pending Out", async (
   expect(messages.pop()).toMatch(/after In/i);
   await vi.advanceTimersByTimeAsync(500);
   expect(writes.map((d) => d.slot.voiceOver?.range)).toEqual([range(20, 99)]);
-  expect(accepted).toEqual([bumper.id]);
 });
 it("keeps a recorded draft while busy and saves the accumulated move just once", async () => {
-  const { moves, world, writes, accepted } = desk();
+  const { moves, world, writes } = desk();
   world.busy = true;
   moves.key("trim-forward");
   await vi.advanceTimersByTimeAsync(500);
   expect(writes).toEqual([]);
-  expect(accepted).toEqual([]);
   const base: VoiceOver = moves.draft!.base.slot.voiceOver;
   expect(base).toEqual(take);
   moves.key("trim-forward");
   world.busy = false;
   await vi.advanceTimersByTimeAsync(500);
   expect(writes.map((d) => d.slot.voiceOver?.range)).toEqual([range(22, 100)]);
-  expect(accepted).toEqual([bumper.id]);
   expect(moves.draft).toBeUndefined();
 });
 it("restores the accepted timing on refusal and never puts an old draft on a retake", async () => {
-  const { world, moves, messages, accepted, writes } = desk();
+  const { world, moves, messages, writes } = desk();
   world.refuse = true;
   moves.key("trim-forward");
   await vi.advanceTimersByTimeAsync(500);
   expect(moves.draft).toBeUndefined();
   expect(messages).toEqual(["Stale revision"]);
   expect(world.selected.slot.voiceOver).toEqual(take);
-  expect(accepted).toEqual([]);
   world.refuse = false;
   moves.key("trim-forward");
   world.selected = segment(bumper.id, 300, {
@@ -283,5 +275,45 @@ it("restores the accepted timing on refusal and never puts an old draft on a ret
   await vi.advanceTimersByTimeAsync(500);
   expect(writes).toHaveLength(1);
   expect(messages.at(-1)).toMatch(/recording/i);
-  expect(accepted).toEqual([]);
+});
+
+// The save does what the page does: the show changes, then the passes are revised.
+it.each([
+  ["paused, it stays paused", false],
+  ["a loop that runs goes on from the top", true],
+])("a move of a voice-over starts nothing to play: %s", async (_, running) => {
+  const { hearing, preview, world, video, settle, reach } = await stage();
+  world.state = { ...screen, revision: 2 };
+  world.selected = bumper;
+  hearing.revise(false);
+  if (running) {
+    hearing.transition(true);
+    await settle();
+    await reach(150);
+  }
+  const before = preview.frame();
+  vi.useFakeTimers();
+  const moves = voiceMoves({
+    selected: () => world.selected,
+    state: () => world.state,
+    frame: preview.frame,
+    changed() {},
+    notify: (text) => world.notes.push(text),
+    async save(d) {
+      world.state = { ...world.state, revision: world.state.revision + 1, decisions: [d] };
+      world.selected = d;
+      hearing.revise(true);
+      return d;
+    },
+  });
+  moves.select(bumper);
+  moves.pick("Position");
+  moves.key("trim-forward-five");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(world.selected).toMatchObject({ slot: { voiceOver: { offset: take.offset + 5 } } });
+  expect(world.notes).toEqual([]);
+  expect(video.paused).toBe(!running);
+  expect(preview.rate).toBe(running ? 1 : 0);
+  expect(preview.looping).toBe(running);
+  expect(preview.frame()).toBe(running ? 52 : before);
 });

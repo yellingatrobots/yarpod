@@ -3,7 +3,6 @@ import { MUSIC_HEAD_FRAMES_MIN } from "../core/rules.ts";
 import { contains, timecode, type Frame } from "../core/time.ts";
 import type { Decision, SegmentDecision } from "../core/types.ts";
 import { shotAt, type State } from "./timeline.ts";
-import { audition, type defaultRoll } from "./view.ts";
 
 /** Picture wins where a previous bumper's music runs under it. */
 function bumperAt({ timeline, decisions }: State, selected: Decision, frame: Frame) {
@@ -37,32 +36,16 @@ export function stingAt(state: State, selected: Decision, frame: Frame): Segment
   return { ...bumper, slot: { ...bumper.slot, musicHeadFrames } };
 }
 
-/** Place on the preview clock, then replay only if the save still owns the edit. */
+/** Put the sting at the playhead, on the preview clock, and say where it is. It plays nothing. */
 export async function moveSting(actions: {
   preview: { readonly state: State; frame: () => Frame };
   selected: () => Decision;
-  state: () => State;
-  busy: () => boolean;
   save: (next: SegmentDecision) => Promise<Decision | undefined>;
   notify: (message: string) => void;
-  replay: (segment: SegmentDecision) => void;
 }) {
-  const selected = actions.selected();
-  const next = stingAt(actions.preview.state, selected, actions.preview.frame());
+  const next = stingAt(actions.preview.state, actions.selected(), actions.preview.frame());
   if (typeof next === "string") return actions.notify(next);
   const accepted = await actions.save(next);
-  if (accepted?.kind !== "segment" || actions.busy() || actions.selected().id !== selected.id)
-    return;
-  if (!actions.state().decisions.includes(accepted)) return;
-  actions.notify(`Sting at ${timecode(accepted.slot.musicHeadFrames)} into the bumper.`);
-  actions.replay(accepted);
-}
-
-/** Even a sting placed past the picture and voice must play on replay. */
-export function stingReplay(state: State, segment: SegmentDecision, roll: typeof defaultRoll) {
-  const span = audition(state, segment, "around", roll);
-  const sting = state.timeline.sounds.find((s) => s.decision === segment.id && s.role === "sting");
-  assert(span, "a bumper has a preview span");
-  assert(sting, "the sting was placed inside the show");
-  return { start: span.start, end: Math.max(span.end, sting.out.end) };
+  if (accepted?.kind === "segment")
+    actions.notify(`Sting at ${timecode(accepted.slot.musicHeadFrames)} into the bumper.`);
 }

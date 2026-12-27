@@ -1,4 +1,4 @@
-import { FRAME_RATE, frameToSeconds, lengthOf, timecode } from "../core/time.ts";
+import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Frame } from "../core/time.ts";
 import { HOSTS, type CutDecision, type Decision, type Layout } from "../core/types.ts";
 import { outAtOrAfter, type State } from "./timeline.ts";
 
@@ -203,6 +203,10 @@ export function audition(state: State, d: Decision, mode: Mode = "around", roll 
   if (d.kind === "cut") return cutAudition(state, d, mode, roll);
   const out = marker(state, d);
   if (out === undefined) return null;
+  // A sting placed past the picture and the voice is still heard to its end.
+  const sting = state.timeline.sounds.find((s) => s.decision === d.id && s.role === "sting");
+  const through = (end: Frame) =>
+    Math.min(state.timeline.frames, Math.max(end, sting?.out.end ?? 0));
   if ("slot" in d && d.slot.voiceOver) {
     const { offset, range } = d.slot.voiceOver;
     const pictureEnd =
@@ -210,12 +214,9 @@ export function audition(state: State, d: Decision, mode: Mode = "around", roll 
     const voiceEnd = out + offset + lengthOf(range);
     return {
       start: Math.max(0, out - roll.before),
-      end: Math.min(state.timeline.frames, Math.max(pictureEnd, voiceEnd) + roll.after),
+      end: through(Math.max(pictureEnd, voiceEnd) + roll.after),
     };
   }
   const length = "slot" in d ? (d.slot.video?.frames ?? 0) : 0;
-  return {
-    start: Math.max(0, out - 2 * FRAME_RATE),
-    end: Math.min(out + length + 3 * FRAME_RATE, state.timeline.frames),
-  };
+  return { start: Math.max(0, out - 2 * FRAME_RATE), end: through(out + length + 3 * FRAME_RATE) };
 }

@@ -263,9 +263,6 @@ async function start() {
       if (saving) return "busy";
       return put(d);
     },
-    replay() {
-      if (!voice.busy) hearing.transition();
-    },
   });
   const lesson = learn(work, notify, () => voice.busy);
   const stills = stillSets(notify, {
@@ -750,15 +747,7 @@ async function start() {
         throw Error(`Unknown action: ${action}`);
     }
   }
-  const sting = {
-    preview,
-    selected: () => current,
-    state: () => state,
-    busy: () => voice.busy,
-    save: put,
-    notify,
-    replay: hearing.replaySting,
-  };
+  const sting = { preview, selected: () => current, save: put, notify };
   function playEdit(loop: boolean) {
     if (current.kind === "cut" && loop) {
       if (preview.looping) return preview.stopRepeating();

@@ -87,7 +87,7 @@ function slotEditor({ kind, slot }: Extract<Decision, { slot: Slot }>) {
     <button data-slot="${name}">${enhanceLabel(false)}</button><button data-undo="${name}">Undo</button></div>
     <textarea id="${name}" name="${name}" maxlength="20000" rows="2"${name === "stillPrompt" ? ` ${castMark("normal")}` : ""}>${esc(slot[name])}</textarea>${name === "stillPrompt" ? CAST_LINE : ""}`;
   return `<section id="voice" aria-label="Voice-over"></section>
-    ${slot.voiceOver ? `<section class="listen">${rollControls("Replay")}</section>` : ""}
+    ${slot.voiceOver ? `<section class="listen">${rollControls()}</section>` : ""}
     <section class="slot"><div id="setup"></div>${prompt("stillPrompt", "Still prompt")}
     <div class="stills-ask"><button class="soft" data-slot="stills"></button>${countField(STILLS_COUNT_DEFAULT)}</div>${VARIETY_FIELD}
     <p id="stills-status" class="stills-status" role="status"></p>

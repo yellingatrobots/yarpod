@@ -12,9 +12,9 @@ import {
 import { timecode } from "../../src/core/time.ts";
 import type { Decision, SegmentDecision } from "../../src/core/types.ts";
 import { inspector } from "../../src/ui/inspector.ts";
-import { moveSting, stingAt, stingReplay } from "../../src/ui/sting.ts";
+import { moveSting, stingAt } from "../../src/ui/sting.ts";
 import { tracks } from "../../src/ui/tracks.ts";
-import { defaultRoll } from "../../src/ui/view.ts";
+import { audition, defaultRoll } from "../../src/ui/view.ts";
 import { closing, cut, episodeOf, media, segment, show, voiceOver } from "../core/scenario.ts";
 import { stage } from "./stage.ts";
 
@@ -144,16 +144,16 @@ it("names the first part, the sting and its position in frames", () => {
   expect(blocks.map((b) => b.label)).toEqual(["First part", "Sting"]);
   expect(inspector(state, first)).toContain("Sting · frames into bumper");
 });
-it("replays through the sting even when it comes well after a bumper without a voice-over", () => {
+it("plays around a bumper through its sting, even one well after a bumper without a voice-over", () => {
   const late = segment("Late", 450, { video, musicHeadFrames: 500 });
   const screenWithSting = screen(main, late);
   const head = screenWithSting.timeline.sounds.find((s) => s.role === "music");
   const sting = screenWithSting.timeline.sounds.find((s) => s.role === "sting");
-  const replay = stingReplay(screenWithSting, late, defaultRoll);
-  expect(replay.start).toBe(head!.out.start - defaultRoll.before);
-  expect(replay.end).toBeGreaterThanOrEqual(sting!.out.end);
+  const span = audition(screenWithSting, late, "around", defaultRoll)!;
+  expect(span.start).toBe(head!.out.start - defaultRoll.before);
+  expect(span.end).toBe(sting!.out.end);
 });
-it("labels, moves and replays the two music roles independently of file offsets", () => {
+it("labels, moves and plays around the two music roles independently of file offsets", () => {
   const late = segment("Late", 450, { video, musicHeadFrames: 500 });
   const screenWithSting = screen(main, late);
   const sounds = screenWithSting.timeline.sounds.map((s) =>
@@ -164,7 +164,7 @@ it("labels, moves and replays the two music roles independently of file offsets"
   expect(blocks.map((b) => b.label)).toEqual(["First part", "Sting"]);
   const at = blocks[0]!.out.start + 400;
   expect(stingAt(moved, late, at)).toMatchObject({ slot: { musicHeadFrames: 400 } });
-  expect(stingReplay(moved, late, defaultRoll).end).toBe(blocks[1]!.out.end);
+  expect(audition(moved, late, "around", defaultRoll)!.end).toBe(blocks[1]!.out.end);
 });
 it("requires a bumper, not an empty slot, a closing video or the opening", () => {
   expect(stingAt(state, empty, 0)).toMatch(/bumper/i);
@@ -172,7 +172,7 @@ it("requires a bumper, not an empty slot, a closing video or the opening", () =>
   expect(stingAt(state, main, start - 1)).toMatch(/bumper/i);
 });
 
-// Drive the save callback and play the revised timeline, not a reconstruction of its span.
+// Drive the save callback as the page does: the show changes, then the passes are revised.
 async function stingDesk() {
   const { preview, hearing, world, reach, settle } = await stage();
   world.state = state;
@@ -188,17 +188,14 @@ async function stingDesk() {
   const actions = {
     preview,
     selected: () => world.selected,
-    state: () => world.state,
-    busy: () => false,
     save,
     notify: (message: string) => world.notes.push(message),
-    replay: hearing.replaySting,
   };
   return { actions, world, reach, settle };
 }
 
-it("saves the bumper in view once and stops on the last frame of its revised sting", async () => {
-  const { actions, world, reach, settle } = await stingDesk();
+it("saves the bumper in view once, says where its sting is, and plays nothing", async () => {
+  const { actions, world, settle } = await stingDesk();
   await moveSting(actions);
   await settle();
   expect(actions.save).toHaveBeenCalledExactlyOnceWith({
@@ -206,14 +203,8 @@ it("saves the bumper in view once and stops on the last frame of its revised sti
     slot: { ...second.slot, musicHeadFrames: 180 },
   });
   expect(world.notes).toEqual(["Sting at 00:07:12 into the bumper."]);
-  expect(actions.preview.frame()).toBe(start - defaultRoll.before);
-  expect(actions.preview.rate).toBe(1);
-  const end = start + 180 + MUSIC_STING_FRAMES;
-  await reach(end - 1);
-  expect(actions.preview.rate).toBe(1);
-  await reach(end);
+  expect(actions.preview.frame()).toBe(start + 180);
   expect(actions.preview.rate).toBe(0);
-  expect(actions.preview.frame()).toBe(end - 1);
 });
 
 it("explains an out-of-reach H without saving or starting playback", async () => {
@@ -225,29 +216,14 @@ it("explains an out-of-reach H without saving or starting playback", async () =>
   expect(actions.preview.rate).toBe(0);
 });
 
-it.each(["refusal", "recording", "selection", "revision"])(
-  "does not replay a sting after a change during save: %s",
-  async (change) => {
-    const { actions, world } = await stingDesk();
-    let busy = false;
-    await moveSting({
-      ...actions,
-      busy: () => busy,
-      async save(next) {
-        if (change === "refusal") return undefined;
-        await actions.save(next);
-        if (change === "recording") busy = true;
-        if (change === "selection") world.selected = main;
-        if (change === "revision") world.state = { ...state, revision: 3 };
-        return next;
-      },
-    });
-    expect(world.notes).toEqual([]);
-    expect(actions.preview.rate).toBe(0);
-  },
-);
+it("says nothing and plays nothing when the save is refused", async () => {
+  const { actions, world } = await stingDesk();
+  await moveSting({ ...actions, save: async () => undefined });
+  expect(world.notes).toEqual([]);
+  expect(actions.preview.rate).toBe(0);
+});
 
-it("replaySting replaces a looping transition with a loop through the full sting", async () => {
+it("a loop that runs goes on from the top when the sting moves, through the sting's new place", async () => {
   const { preview, hearing, world, reach, settle } = await stage({
     transitionRoll: { before: 1, after: 2 },
   });
@@ -261,10 +237,24 @@ it("replaySting replaces a looping transition with a loop through the full sting
   hearing.revise(false);
   hearing.transition(true);
   await settle();
-  hearing.replaySting(bumper);
-  await settle();
   expect(preview.frame()).toBe(start - 24);
-  const end = start + 300 + MUSIC_STING_FRAMES;
+  await reach(start + 350);
+  expect(preview.frame()).toBe(start + 350);
+  await moveSting({
+    preview,
+    selected: () => world.selected,
+    notify: (message) => world.notes.push(message),
+    async save(next) {
+      world.state = { ...screen(main, join, first, next), revision: 2 };
+      world.selected = next;
+      hearing.revise(true);
+      return next;
+    },
+  });
+  await settle();
+  expect(preview.rate).toBe(1);
+  expect(preview.frame()).toBe(start - 24);
+  const end = start + 350 + MUSIC_STING_FRAMES;
   await reach(end - 1);
   expect(preview.frame()).toBe(end - 1);
   await reach(end);

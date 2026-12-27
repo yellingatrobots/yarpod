@@ -174,8 +174,9 @@ Rules that go with it:
   them.
 - With a slot's voice-over selected: `T` picks In, Out or the position;
   `Alt+←/→` moves the picked one a frame, with `Shift` five; `E` puts it at
-  the playhead; steppers do the same. Each accepted move plays the
-  transition again. In and Out are shown on the voice-over's block.
+  the playhead; steppers do the same. A move plays nothing (the owner,
+  2026-12-27); a loop that runs goes on from the top. In and Out are shown
+  on the voice-over's block.
 - **Finalize** on a voice-over that is not finalized; its state is shown.
   **Record again** and **Remove** as before.
 - The microphone that was last picked is picked again, found by its name,

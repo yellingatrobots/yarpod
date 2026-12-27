@@ -312,8 +312,8 @@ interface Actions extends Pick<Changes, "state" | "notify"> {
   turns: Turn[];
   source: () => number | null;
   jump: (source: number) => void;
-  preview: ReturnType<typeof player>;
-  hearing: ReturnType<typeof listening>;
+  preview: Pick<ReturnType<typeof player>, "frame" | "state">;
+  hearing: Pick<ReturnType<typeof listening>, "seek">;
   saving: () => boolean;
   put: (cut: CutDecision) => Promise<Decision | undefined>;
 }

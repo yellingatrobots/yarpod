@@ -1,9 +1,8 @@
 import { contains, FRAME_RATE, timecode, type Frame, type Range } from "../core/time.ts";
-import type { CutDecision, Decision, SegmentDecision } from "../core/types.ts";
+import type { CutDecision, Decision } from "../core/types.ts";
 import { withoutCut } from "./api.ts";
 import type { player } from "./player.ts";
 import type { Places } from "./place.ts";
-import { stingReplay } from "./sting.ts";
 import type { State } from "./timeline.ts";
 import { audition, cutEdges, el, errorText, icon, modeNames, type Mode } from "./view.ts";
 
@@ -25,19 +24,19 @@ const sides = ["before", "after"] as const;
 type RollGroup = "cut" | "transition";
 const preferenceOf = { cut: "cutRoll", transition: "transitionRoll" } as const;
 
-export function rollControls(label: "Play around" | "Replay") {
+export function rollControls() {
   const roll = sides.map(
     (side) =>
       `<label><input name="${side}Roll" type="number" min="0.25" max="30" step="0.25" required> s ${side}</label>`,
   );
-  return `<div class="roll"><small>${label}</small>${roll.join("")}</div>`;
+  return `<div class="roll"><small>Play around</small>${roll.join("")}</div>`;
 }
 
 export function listenControls() {
   const button = (mode: Mode, shortcut: string) =>
     `<button data-act="${mode}">${modeNames[mode]} <kbd>${shortcut}</kbd></button>`;
   return `<section class="listen"><div>${button("uncut", "U")}${button("only", "C")}${button("around", "A")}</div>
-    ${rollControls("Play around")}</section>`;
+    ${rollControls()}</section>`;
 }
 
 export function listening(preview: ReturnType<typeof player>, actions: Actions) {
@@ -184,16 +183,10 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
     leave();
     preview.audition(span, false);
   }
-  function replaySting(segment: SegmentDecision) {
-    const repeat = preview.looping;
-    leave();
-    preview.audition(stingReplay(actions.show(), segment, rollOf("transition")), repeat, true);
-  }
   return {
     bind,
     draw,
     transition,
-    replaySting,
     play,
     seek,
     step(by: -1 | 1) {
