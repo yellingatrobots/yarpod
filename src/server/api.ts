@@ -47,6 +47,11 @@ export interface State {
   readonly undo: Undo;
   /** What the next Undo and the next Redo are about; null when there is none. */
   readonly history: { readonly undo: string | null; readonly redo: string | null };
+  /**
+   * Why a recording's In and Out are not at its speech, by the recording's
+   * path: how its latest trim to speech went, when podio gave no speech.
+   */
+  readonly untrimmed: Readonly<Record<string, string>>;
 }
 
 /** The answer to an Undo or a Redo. */

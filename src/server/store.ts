@@ -28,6 +28,7 @@ import {
   type StoredEvent,
 } from "../core/events.ts";
 import type { Decision } from "../core/types.ts";
+import type { Speech } from "../core/voice.ts";
 import { redactorOf, redactValue } from "../generate/redact.ts";
 import type { Op } from "./api.ts";
 import type { LogLine } from "./lineage.ts";
@@ -47,12 +48,19 @@ export interface Change {
   readonly by?: ChangeBy;
 }
 
-/** A job that filled a slot, a proposal that was applied, Enhance, or Undo and Redo. */
+/** A job that filled a slot, a proposal that was applied, Enhance, Trim to speech, or Undo and Redo. */
 export type ChangeBy =
-  | { readonly job: string }
+  /**
+   * A recording that a job put has one of two: `trimmed`, where podio found
+   * its speech, which its In and Out are set from; or `untrimmed`, why it
+   * lies whole.
+   */
+  | { readonly job: string; readonly trimmed?: Speech; readonly untrimmed?: string }
   /** `carried`: for each slot whose contents were kept, the decision they are in now. */
   | { readonly proposal: number; readonly carried: Readonly<Record<string, string>> }
   | { readonly enhanced: true }
+  /** A voice-over's In and Out were set from where podio found its speech, in seconds. */
+  | { readonly trimmed: Speech }
   /** The revision of the change that this one undoes, or does again; `carried` when that was a proposal. */
   | {
       readonly undoes?: number;

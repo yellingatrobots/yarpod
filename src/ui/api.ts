@@ -7,6 +7,7 @@ import type {
   StillsTarget,
 } from "../core/generation.ts";
 import type { Decision, Media, Peaks, Timeline, Turn } from "../core/types.ts";
+import { STOP_DEADLINE_MS } from "../core/voice.ts";
 import type { Op, State } from "./timeline.ts";
 import type { Style } from "./variety.ts";
 
@@ -34,7 +35,8 @@ export interface Lesson {
 }
 interface Results {
   "starting-point": { proposal: number };
-  "voice-over": { media: Pick<Media, "path"> };
+  /** `untrimmed`: why the recording's In and Out are not at its speech, when they are not. */
+  "voice-over": { media: Pick<Media, "path">; untrimmed?: string };
   finalize: { media: Pick<Media, "path">; bleeps: number };
   learn: Lesson;
   stills: { candidates: readonly (Candidate | null)[] };
@@ -95,12 +97,17 @@ export interface Proposal {
   timeline: Timeline;
 }
 
+/** What the browser waits past the server's deadline for Stop, for the answer to be written and to arrive. */
+const STOP_ANSWER_MS = 15_000;
+
 export async function request(url: string, options: RequestInit = {}) {
   // The short-form runners have a two-minute deadline. Allow time to return their error.
   const assist = url.startsWith("/api/setup/") || url === "/api/enhance";
-  // Stop also prepares and probes the WAV (15 s + 10 min + 30 s on the server).
+  // Stop also prepares the WAV, measures it and finds its speech. Allow time to return the last one's error.
   const stop = url.endsWith("/voice-over/stop");
-  const deadline = AbortSignal.timeout(stop ? 660000 : assist ? 130000 : 90000);
+  const deadline = AbortSignal.timeout(
+    stop ? STOP_DEADLINE_MS + STOP_ANSWER_MS : assist ? 130000 : 90000,
+  );
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const response = await fetch(url, { cache: "no-store", ...options, signal });
   if (!response.ok) {

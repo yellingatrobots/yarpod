@@ -73,6 +73,7 @@ describe("state", () => {
       decisions: [show(0, 100)],
       undo: {},
       history: { undo: null, redo: null },
+      untrimmed: {},
       timeline: {
         frames: 100,
         shots: [{ out: { start: 0, end: 100 }, source: { kind: "black" }, decision: null }],

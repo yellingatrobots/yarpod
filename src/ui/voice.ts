@@ -96,6 +96,59 @@ export function finalizer(jobs: Pick<Jobs, "start" | "subscribe">, changed: (id:
   return { start, view, observe, adopt };
 }
 
+/**
+ * Trim to speech: In and Out go to where podio finds the speech of the take.
+ * The position stays, and nothing plays. When podio cannot find the speech,
+ * the take says why until a trim of it finds it. The state has why a take
+ * landed whole, from the log, so a page that was loaded again says it too.
+ * While a trim runs no slot's button can be pressed, so `changed` is for
+ * whichever slot is selected by then, not for the one the trim is of.
+ */
+export function speechTrimmer(
+  actions: Pick<Actions, "apply"> & { state: () => Pick<State, "untrimmed"> },
+  changed: () => void,
+  change = changeVoice,
+) {
+  /** Why the last press of the button left a recording as it was. The log has nothing of it: nothing changed. */
+  const failed = new Map<string, string>();
+  let running: string | undefined;
+  async function start(d: Slotted) {
+    const take = d.slot.voiceOver;
+    if (!take || running !== undefined) return;
+    const recording = take.recorded.path;
+    running = recording;
+    failed.delete(recording);
+    changed();
+    try {
+      actions.apply(await change(`${route(d.id)}/trim`, "POST"));
+    } catch (error) {
+      failed.set(recording, errorText(error));
+    } finally {
+      running = undefined;
+      changed();
+    }
+  }
+  function view(d: Slotted) {
+    const take = d.slot.voiceOver;
+    if (!take) return "";
+    const recording = take.recorded.path;
+    const why = failed.get(recording) ?? actions.state().untrimmed?.[recording];
+    const label = running === recording ? "Trimming…" : "Trim to speech";
+    const title = "Set In and Out to where the speech starts and ends";
+    return `<button id="trim-speech" title="${title}" ${running === undefined ? "" : "disabled"}>${icon("cut")}${label}</button>${
+      why === undefined ? "" : `<p role="alert">Not trimmed: ${esc(why)}</p>`
+    }`;
+  }
+  return {
+    start,
+    view,
+    /** Whether a trim has been asked of the server and has not been answered. */
+    get running() {
+      return running !== undefined;
+    },
+  };
+}
+
 export function elapsed(ms: number) {
   return `${clock(Math.floor((ms * FRAME_RATE) / 1000))}.${Math.floor(ms / 100) % 10}`;
 }
@@ -137,7 +190,7 @@ function recordLabel(phase: Operation["phase"] | undefined, take: VoiceOver | nu
 }
 
 function takeRow(take: VoiceOver) {
-  return `<div id="voice-trim" class="trim-controls"></div><div class="take">
+  return `<div id="voice-trim" class="trim-controls"></div><div id="speech-trim" role="status"></div><div class="take">
     <button id="play-take">${icon("play")}Play take</button>
     <span>${frameToSeconds(lengthOf(take.range)).toFixed(2)} s</span>
     <button id="remove-take">${icon("trash")}Remove take</button>
@@ -314,8 +367,15 @@ export function voiceOver(
     devices: listDevices,
     now: () => performance.now(),
   });
-  const trim = voiceTrimming(actions);
+  const speech = speechTrimmer(actions, drawSpeech);
+  const trim = voiceTrimming({
+    ...actions,
+    // A move made while a trim runs is saved after it, as after any change that is being saved.
+    save: async (d) => (speech.running ? "busy" : actions.save(d)),
+  });
   const finalize = finalizer(jobs, drawStatus);
+  /** A press of Trim to speech that has not ended: an edit that waits, as a move that is not saved yet. */
+  let trimming: Promise<void> | undefined;
   let devices: Devices | undefined;
   let selected: string | null = null;
   const settingsReady = loadMicrophone();
@@ -379,6 +439,28 @@ export function voiceOver(
     const button = status.querySelector<HTMLButtonElement>("#finalize");
     if (button) button.onclick = () => finalize.start(d);
   }
+  /** The button of the selected slot, and what its take says about its trim. */
+  function drawSpeech() {
+    const d = actions.selected();
+    const status = document.querySelector("#speech-trim");
+    if (!status || !("slot" in d)) return;
+    status.innerHTML = speech.view(d);
+    const button = status.querySelector<HTMLButtonElement>("#trim-speech");
+    if (button)
+      button.onclick = () => {
+        trimming ??= trimToSpeech(d.id)
+          .catch((error: unknown) => actions.notify(errorText(error)))
+          .finally(() => {
+            trimming = undefined;
+          });
+      };
+  }
+  async function trimToSpeech(id: string) {
+    // A move that waits to be saved is saved first, so that the trim comes after it.
+    await trim.drain();
+    const now = actions.selected();
+    if ("slot" in now && now.id === id) await speech.start(now);
+  }
   function bindDevice(devices: Devices) {
     if (devices === "loading") return;
     if ("error" in devices) el("#retry-mics").onclick = loadDevices;
@@ -434,6 +516,7 @@ export function voiceOver(
     if (recording && !hidden) timer = el("#voice time");
     if (hasRecording(d) && !operation) {
       trim.bind(el("#voice-trim"), d);
+      drawSpeech();
       drawStatus(d.id);
       release = bindTake(d.slot.voiceOver, actions);
       el("#remove-take").onclick = () => mic.remove(d);
@@ -443,8 +526,12 @@ export function voiceOver(
     draw,
     tick,
     key: trim.key,
-    drain: trim.drain,
-    pending: trim.pending,
+    /** Resolves when no move waits to be saved and no trim to speech runs. */
+    async drain() {
+      await trim.drain();
+      await trimming;
+    },
+    pending: () => trim.pending() || trimming !== undefined,
     observe(job: Job) {
       if (finalize.observe(job)) drawStatus(actions.selected().id);
     },

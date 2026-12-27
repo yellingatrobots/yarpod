@@ -79,6 +79,13 @@ Settled with him on 2026-12-21, in place of what the interface first built:
     since "slide" as a thing means nothing to him. `GLOSSARY.md` has Track,
     Voice-over, Sting and Finalize.
 
+20. A recording is trimmed to its speech by itself (2026-12-27: "ideally
+    you do this automatically to cut all breath/space before and after
+    speaking"). podio finds where the speech starts and ends, with
+    `podio speech`, and yarpod sets In and Out from that. The file is not
+    changed, and In and Out stay his to move. The position stays, so the
+    speech starts where the take would have started. Nothing plays.
+
 ## Measured
 
 - `podio prep X.wav --rig josh --no-bleep` (clean, level): 0.9 s for 14 s.
@@ -88,6 +95,10 @@ Settled with him on 2026-12-21, in place of what the interface first built:
   (672000). So an In, an Out and an offset hold for all three.
 - `podio prep` writes `NAME_prepped.wav` beside `NAME.wav` in both cases.
   Two preps of one file need two names.
+- `podio speech` on the three takes of ep29, prepared (2026-12-27): 0.3 s
+  for each. The bounds: 0.69 to 7.57 s of 10.47 s, 2.81 to 6.85 s of 8.98 s,
+  0.88 to 7.63 s of 10.99 s. The file as the microphone gave it has the same
+  bounds to within 0.08 s, and the finalized file has the same.
 
 ## The contract (`src/core/types.ts`)
 
@@ -151,6 +162,14 @@ Rules that go with it:
 - **Stop** prepares the recording as before (clean and level, no bleep) and
   puts `{ recorded, finalized: null, range: whole, offset }` in the slot,
   with `offset` at `VOICE_OVER_OFFSET_FRAMES` every time.
+- **Trim to speech.** Stop asks `podio speech` for the speech of the
+  prepared file, and the recording lands with its In and Out around it:
+  whole frames, the In rounded down and the Out up. The change in the log
+  has `trimmed`, podio's two times. `POST .../voice-over/trim` does the same
+  for a voice-over that is there, and is a change the owner can undo. When
+  podio finds no speech, fails, or has no `speech` command, a recording
+  still lands, whole, and its job says why; the button's request fails and
+  changes nothing. yarpod has no detector of its own.
 - **Finalize** is a job. It runs the full `podio prep` (rig `josh`, with
   bleep) on the recording as the microphone gave it, under a second name in
   the recording's folder, keeps podio's manifest there, measures the result
@@ -177,6 +196,12 @@ Rules that go with it:
   the playhead; steppers do the same. A move plays nothing (the owner,
   2026-12-27); a loop that runs goes on from the top. In and Out are shown
   on the voice-over's block.
+- **Trim to speech**, a button under In, Out and the position. A take that
+  podio could not trim says why under the button, in the words of the
+  server: for a podio that is too old, how to update it. A take that landed
+  whole because podio gave no speech for it says so until a trim of it finds
+  its speech. The page has that from the log, in the `State`, so it says the
+  same after it is loaded again.
 - **Finalize** on a voice-over that is not finalized; its state is shown.
   **Record again** and **Remove** as before.
 - The microphone that was last picked is picked again, found by its name,

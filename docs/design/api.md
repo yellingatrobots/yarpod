@@ -343,8 +343,25 @@ The voice-over for a slot is recorded on this machine through podio.
 - `POST /api/slots/:decisionId/voice-over/stop`: stop it. The recording is
   prepared with Josh's settings and no bleeping, filed with the episode's
   generated files, and becomes the slot's voice-over in a new revision:
-  `{ recorded, finalized: null, range, offset }`, with `range` the whole
-  recording and `offset` 8 frames, whatever the slot held before. The answer is the new `State`.
+  `{ recorded, finalized: null, range, offset }`, with `offset` 8 frames,
+  whatever the slot held before. `range` holds the speech that
+  `podio speech` finds in the prepared file: whole frames, the start rounded
+  down and the end up. When podio finds no speech, fails, or is too old to
+  have the command, `range` is the whole recording, and the job's `result`,
+  `{ media: Media; untrimmed?: string }`, says why in `untrimmed`. The
+  answer is the new `State`.
+- `POST /api/slots/:decisionId/voice-over/trim`: Trim to speech, for a
+  voice-over that is there. Its `range` is set as Stop sets it, in a new
+  revision. `offset`, `recorded` and `finalized` stay, and no file changes.
+  The answer is the new `State`. 404 when the slot has no voice-over; 409
+  when podio finds no speech, and when the slot got another recording
+  meanwhile; 500 with podio's words when it fails, and with how to update it
+  when it is too old. Nothing changes then.
+- `untrimmed` in the `State`, `Record<string, string>`: for each recording
+  that lies whole because podio gave no speech for it, by its path, the
+  reason. It is how the latest trim of the recording went, as the log has
+  it: a recording is in it when it lands whole, and out of it when a change
+  sets its In and Out from its speech.
 - `POST /api/slots/:decisionId/voice-over/finalize`: `{ job }`, of kind
   `finalize`. The job sends the recording as the microphone gave it through
   podio with Josh's settings and with bleeping, and puts the result in the
@@ -430,8 +447,13 @@ into a prompt, or quoted in an error, is `<redacted>` in both.
   2026-12-23 gets it when it is first opened, with what `decisions.json`
   held: the `change` events before it are history and are not replayed.
 - `change`: `{ revision, job?, ops }`, an accepted `POST /api/decisions` or a
-  change the server made itself. `job` is there when a job put a video in its
-  slot. Prompts are in here, as decisions are put.
+  change the server made itself. `job` is there when a job put a video or a
+  recording in its slot. Prompts are in here, as decisions are put.
+  A change that set a voice-over's In and Out from its speech has `trimmed`,
+  `{ start, end }`: where podio found the speech, in seconds. A recording
+  that landed has it with its `job`; Trim to speech has it alone. A
+  recording that landed whole, because podio gave no speech for it, has
+  `untrimmed` with its `job` instead: the reason.
   A proposal that was applied has `proposal`, its number, and `carried`: for
   each slot whose contents were kept, the decision they are in now. The
   stills and videos of the slot go along. A prompt that Enhance wrote has
@@ -448,6 +470,8 @@ into a prompt, or quoted in an error, is `<redacted>` in both.
     `{ job, mov }`, before it is mastered.
   - `voice-over-requested`: `{ job, slot, raw }`, before the microphone
     opens; `voice-over-stopped`: `{ job }`, when the recording is whole.
+    The `result` of `voice-over-ended` has `untrimmed`, the reason, when the
+    recording landed whole because podio gave no speech for it.
   - `finalize-requested`: `{ job, slot, recorded }`; `finalize-made`:
     `{ job, file, bleeps }`, before it is placed.
   - `learn-requested`: `{ job, runner?, replay }`; `lesson-drafted`:

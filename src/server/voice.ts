@@ -10,20 +10,32 @@ import { basename, dirname, extname, join } from "node:path";
 import { assert } from "../core/assert.ts";
 import { FRAME_RATE } from "../core/time.ts";
 import type { Decision, Media, Timeline } from "../core/types.ts";
+import { STOP_STEP_DEADLINES_MS, type Speech } from "../core/voice.ts";
 import { bleepsOfManifest } from "../ingest/index.ts";
 
 /** A transition's line is a few seconds; at five minutes the microphone was left on. */
 export const RECORDING_LIMIT_MS = 5 * 60 * 1000;
-/** After `q`, ffmpeg closes the file at once; this long means it is stuck. */
-const STOP_DEADLINE_MS = 15_000;
 const DEVICES_DEADLINE_MS = 30_000;
-/** Cleaning and levelling five minutes of sound takes seconds; no words are transcribed. */
-const PREP_DEADLINE_MS = 10 * 60 * 1000;
+/** What Stop does has its deadlines in core: the browser waits for their sum. */
+const {
+  close: STOP_DEADLINE_MS,
+  prepare: PREP_DEADLINE_MS,
+  measure: PROBE_DEADLINE_MS,
+  speech: SPEECH_DEADLINE_MS,
+} = STOP_STEP_DEADLINES_MS;
 /**
  * Finalize transcribes: measured at 8 s for 14 s of speech, so three minutes
  * for the longest recording there is. This is for a podio that hangs.
  */
 const FINALIZE_DEADLINE_MS = 20 * 60 * 1000;
+/**
+ * What is said when the podio on PATH is older than its `speech` command. The
+ * owner's podio comes from the flake in `~/etc`; the running server finds the
+ * new one on PATH by itself.
+ */
+export const NO_SPEECH_COMMAND =
+  "this podio cannot find speech, because it has no `speech` command. Update podio " +
+  "(in ~/etc: `nix flake update podio`, then rebuild), then press Trim to speech";
 /** What the recording is named for a second prep: `NAME_final_1.wav` beside `NAME.wav`, then `_2`. */
 const FINALIZE_SUFFIX = "_final";
 /** A recording is finalized once, or a few times when podio fails; this many is a fault. */
@@ -35,7 +47,6 @@ export const FINALIZE_KEEP_DIR = "kept";
 export function finalizeKeepDirOf(raw: string): string {
   return join(dirname(raw), FINALIZE_KEEP_DIR);
 }
-const PROBE_DEADLINE_MS = 30_000;
 const STDERR_TAIL_CHARS = 2000;
 
 export interface Device {
@@ -66,6 +77,12 @@ export interface Voice {
    * number of stretches it bleeped.
    */
   finalize(raw: string): Promise<Finalized>;
+  /**
+   * Where the speech of a sound file starts and ends, or null when podio
+   * finds none. The file is read and not changed. A podio that has no
+   * `speech` command is an error that says so and how to update it.
+   */
+  speech(wav: string): Promise<Speech | null>;
   /** The longest a recording runs before the server stops it. */
   readonly limitMs: number;
 }
@@ -194,6 +211,34 @@ export function soundOfProbe(path: string, probed: unknown): Media {
   return { path, frames, width: 0, height: 0, hasVideo: false, hasAudio: true };
 }
 
+/** What `podio speech` prints (`podio speech --help`): the speech in seconds, or null for none. */
+export function speechOf(stdout: string, where: string): Speech | null {
+  let printed: unknown;
+  try {
+    printed = JSON.parse(stdout);
+  } catch {
+    throw new Error(`${where}: podio speech did not print JSON`);
+  }
+  if (!isRecord(printed) || printed.version !== 1) {
+    throw new Error(`${where}: podio speech did not print a version 1 answer`);
+  }
+  const { speech } = printed;
+  if (speech === null) return null;
+  if (!isRecord(speech)) throw new Error(`${where}: podio speech printed no speech`);
+  const { start, end } = speech;
+  if (
+    typeof start !== "number" ||
+    typeof end !== "number" ||
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    start < 0 ||
+    end <= start
+  ) {
+    throw new Error(`${where}: podio speech printed a start and an end that are not a stretch`);
+  }
+  return { start, end };
+}
+
 function codeOf(error: unknown): unknown {
   return error instanceof Error && "code" in error ? error.code : undefined;
 }
@@ -243,7 +288,18 @@ async function finalizeNamesTaken(raw: string): Promise<ReturnType<typeof finali
   );
 }
 
-/** Run a program to its end and return what it printed, or an Error that says how it failed. */
+/** A program that did not end well: its exit code, when it had one, and what it wrote to stderr. */
+class ProgramError extends Error {
+  readonly code: unknown;
+  readonly stderr: string;
+  constructor(message: string, code: unknown, stderr: string) {
+    super(message);
+    this.code = code;
+    this.stderr = stderr;
+  }
+}
+
+/** Run a program to its end and return what it printed, or a ProgramError that says how it failed. */
 function run(what: string, program: string, args: readonly string[], deadlineMs: number) {
   return new Promise<string>((resolve, reject) => {
     execFile(
@@ -259,7 +315,8 @@ function run(what: string, program: string, args: readonly string[], deadlineMs:
           ? `passed its deadline of ${deadlineMs / 1000} s`
           : `failed (${error.code ?? error.signal ?? error.message})`;
         const tail = stderr.trim().slice(-STDERR_TAIL_CHARS);
-        reject(new Error(`${what} ${how}${tail === "" ? "" : `: ${tail}`}`));
+        const message = `${what} ${how}${tail === "" ? "" : `: ${tail}`}`;
+        reject(new ProgramError(message, error.code, stderr));
       },
     );
   });
@@ -384,6 +441,22 @@ export function openVoice(options: VoiceOptions = {}): Voice {
       }
       // No delay: the manifest's clock is the recording's own.
       return { file: paths.file, bleeps: bleepsOfManifest(manifest, 0, paths.manifest).length };
+    },
+
+    async speech(wav) {
+      let stdout: string;
+      try {
+        stdout = await run("podio speech", program, [...before, "speech", wav], SPEECH_DEADLINE_MS);
+      } catch (error) {
+        // argparse's words, and its exit code, for a command it does not have.
+        const unknown =
+          error instanceof ProgramError &&
+          error.code === 2 &&
+          error.stderr.includes("invalid choice: 'speech'");
+        if (unknown) throw new Error(NO_SPEECH_COMMAND, { cause: error });
+        throw error;
+      }
+      return speechOf(stdout, wav);
     },
 
     async measure(path) {

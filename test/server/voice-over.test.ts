@@ -4,7 +4,8 @@
 // not placed; a voice-over is removed.
 // Method: real HTTP over the real `openVoice`, with a stand-in for podio that
 // records its arguments, writes a short WAV when it reads `q`, and "prepares"
-// by copying. The prepared file is measured by the real ffprobe.
+// by copying. The prepared file is measured by the real ffprobe. Asked for
+// the speech of a file, it finds none, as podio does in a WAV of silence.
 //
 // Finalize, on the same stand-in: a `prep` with bleeping writes the second
 // file and a manifest, as podio does. A file named `hold` beside the stand-in
@@ -85,6 +86,8 @@ if (command === "devices") {
     writeFileSync(args[0], wav(${SAMPLES}));
     process.exit(0);
   });
+} else if (command === "speech") {
+  console.log(JSON.stringify({ version: 1, file: args[0], speech: null }));
 } else if (command === "prep" && args.includes("--no-bleep")) {
   copyFileSync(args[0], args[0].replace(/\\.wav$/, "_prepped.wav"));
 } else if (command === "prep") {
@@ -287,6 +290,7 @@ describe("voice-over", () => {
     expect(await calls()).toEqual([
       ["bumper", raw, "--device", "1"],
       ["prep", raw, "--rig", "josh", "--no-bleep"],
+      ["speech", recorded.path],
     ]);
     const job = await jobEnd(harness, "voice-over-1");
     expect(job).toMatchObject({ kind: "voice-over", state: "done", result: { media: recorded } });
@@ -298,12 +302,12 @@ describe("voice-over", () => {
       revision: 2,
       ops: [{ op: "put", decision: { id: "seg-1", slot: { voiceOver } } }],
     });
-    // And after it, the line that says which file was placed where.
+    // And after it, the line that says which file was placed where, and why it is whole.
     expect(JSON.parse(log.at(-1)!)).toEqual({
       time: expect.any(String),
       type: "voice-over-ended",
       job: "voice-over-1",
-      result: { media: recorded },
+      result: { media: recorded, untrimmed: "podio found no speech in the recording" },
     });
     expect((await getJson(`${harness.url}/api/state`)).body).toEqual(stopped.body);
 

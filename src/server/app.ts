@@ -16,6 +16,7 @@ import {
   projectBakeoffs,
   projectStills,
   type StillsSet,
+  projectUntrimmed,
   projectVideos,
   recordingChanged,
   slotCarried,
@@ -50,7 +51,7 @@ import { VARIETY_RANDOM } from "../core/variety.ts";
 import { projectHistory, swapOf, type Keep } from "../core/history.ts";
 import { projectPlace, projectUndo, type Place, type PromptName } from "../core/editor.ts";
 import { projectDecisionsAt } from "../core/events.ts";
-import { wholeVoiceOver } from "../core/index.ts";
+import { sameTiming, speechRange, wholeVoiceOver, type Speech } from "../core/index.ts";
 import { projectSetups, setupContext, type Setup } from "../core/setups.ts";
 import { projectWork, STALLED_NEXT, type Work } from "../core/work.ts";
 import {
@@ -470,6 +471,7 @@ export function createApp(deps: AppDeps): App {
         undo: history.undo.at(-1)?.label ?? null,
         redo: history.redo.at(-1)?.label ?? null,
       },
+      untrimmed: projectUntrimmed(store.events()),
     };
   }
 
@@ -1733,6 +1735,12 @@ export function createApp(deps: AppDeps): App {
   // when idle. `stop`, the limit, podio ending by itself and the server
   // closing are taken only while recording; each ends the job.
 
+  /** A recording in its slot, and why its In and Out are not from its speech, when they are not. */
+  interface Placed {
+    readonly media: Media;
+    readonly untrimmed?: string;
+  }
+
   interface Take {
     readonly decisionId: string;
     readonly job: string;
@@ -1741,7 +1749,7 @@ export function createApp(deps: AppDeps): App {
     readonly recording: Recording;
     readonly limit: NodeJS.Timeout;
     /** The two ways the job ends. */
-    readonly done: (result: { media: Media }) => void;
+    readonly done: (result: Placed) => void;
     readonly failed: (error: Error) => void;
   }
 
@@ -1795,7 +1803,7 @@ export function createApp(deps: AppDeps): App {
     }
     let done!: Take["done"];
     let failed!: Take["failed"];
-    const over = new Promise<{ media: Media }>((resolve, reject) => {
+    const over = new Promise<Placed>((resolve, reject) => {
       done = resolve;
       failed = reject;
     });
@@ -1818,7 +1826,7 @@ export function createApp(deps: AppDeps): App {
     return { job };
   }
 
-  const placedWords = ({ media }: { media: Media }): string =>
+  const placedWords = ({ media }: Placed): string =>
     `the voice-over at ${media.path} is in its slot`;
 
   /**
@@ -1844,16 +1852,54 @@ export function createApp(deps: AppDeps): App {
     return mutate("server", make, by);
   }
 
-  /** Prepare a recording that was stopped, and put it in its slot. */
-  async function placeRecording(job: string, slot: string, raw: string) {
+  /**
+   * Where podio finds the speech of a recording, as the In and Out that hold
+   * it. When podio cannot say, or finds none, the recording is not lost for
+   * that: `untrimmed` says why, for the log and the page.
+   */
+  async function speechTrim(
+    media: Media,
+  ): Promise<{ range: Range; speech: Speech } | { untrimmed: string }> {
+    let speech: Speech | null;
+    try {
+      speech = await deps.voice.speech(media.path);
+    } catch (error) {
+      const untrimmed = error instanceof Error ? error.message : String(error);
+      deps.log(`yarpod: ${media.path} is not trimmed to its speech: ${untrimmed}`);
+      return { untrimmed };
+    }
+    if (speech === null) return { untrimmed: "podio found no speech in the recording" };
+    return { range: speechRange(media, speech), speech };
+  }
+
+  /**
+   * Prepare a recording that was stopped, and put it in its slot, its In and
+   * Out at its speech. `still` throws when the slot is no longer to have it.
+   */
+  async function placeRecording(job: string, slot: string, raw: string, still?: () => void) {
     const media = await deps.voice.measure(await deps.voice.prepare(raw));
-    // Every recording lands whole at the measured offset: a retake is timed anew.
-    const state = await putVoiceOver(
-      () => slotOfJob(job) ?? slot,
-      () => wholeVoiceOver(media),
-      { job },
-    );
-    return { state, media };
+    const trim = await speechTrim(media);
+    // Every recording lands at the measured offset: a retake is timed anew.
+    const put = (): VoiceOver => {
+      still?.();
+      const whole = wholeVoiceOver(media);
+      return "range" in trim ? { ...whole, range: trim.range } : whole;
+    };
+    // The change says how the trim went, so that a server that stops after it knows.
+    const by = "range" in trim ? { job, trimmed: trim.speech } : { job, untrimmed: trim.untrimmed };
+    const state = await putVoiceOver(() => slotOfJob(job) ?? slot, put, by);
+    const placed: Placed = "range" in trim ? { media } : { media, untrimmed: trim.untrimmed };
+    return { state, placed };
+  }
+
+  /** A recording that a job put in its slot in an earlier run, as the change that put it says. */
+  function placedBefore(job: string, media: Media): Placed {
+    const change = store
+      .events()
+      .find(({ type, fields }) => type === "change" && fields.job === job);
+    assert(change !== undefined, `${job} changed the decisions`);
+    const { untrimmed } = change.fields;
+    return typeof untrimmed === "string" ? { media, untrimmed } : { media };
   }
 
   async function voiceStop(decisionId: string): Promise<State> {
@@ -1881,8 +1927,8 @@ export function createApp(deps: AppDeps): App {
       await take.recording.stop();
       // The recording is whole from here: a server that stops now places it when it starts.
       await record({ type: "voice-over-stopped", job: take.job });
-      const { state, media } = await placeRecording(take.job, take.decisionId, take.raw);
-      take.done({ media });
+      const { state, placed } = await placeRecording(take.job, take.decisionId, take.raw);
+      take.done(placed);
       return state;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1904,6 +1950,48 @@ export function createApp(deps: AppDeps): App {
         }
         return null;
       },
+    );
+  }
+
+  /**
+   * Trim to speech: a voice-over's In and Out are set to hold the speech
+   * podio finds in its recording. Its offset stays, and nothing plays. The
+   * trim is of the voice-over as it was when it was asked for: one that was
+   * moved while podio ran keeps that move, and the trim is refused.
+   */
+  async function voiceTrim(decisionId: string): Promise<State> {
+    const name = JSON.stringify(decisionId);
+    const asked = requireSlotted(decisionId).slot.voiceOver;
+    if (asked === null) throw new RequestError(404, `${name} has no voice-over`);
+    const recorded = asked.recorded.path;
+    // Either file has the speech at the same place: podio changes a recording's sound, never its length.
+    const speech = await deps.voice.speech(recorded);
+    if (speech === null) {
+      throw new RequestError(
+        409,
+        `podio found no speech in the voice-over of ${name}; its In and Out are as they were`,
+      );
+    }
+    return putVoiceOver(
+      () => decisionId,
+      (before) => {
+        const held = before.slot.voiceOver;
+        if (held === null || held.recorded.path !== recorded) {
+          throw new RequestError(
+            409,
+            `the voice-over of ${name} is no longer the recording at ${recorded}; nothing was changed`,
+          );
+        }
+        if (!sameTiming(held, asked)) {
+          throw new RequestError(
+            409,
+            `the In, Out or position of the voice-over of ${name} was changed while podio ` +
+              "looked for its speech; it is as that change left it. Press Trim to speech again to trim it",
+          );
+        }
+        return { ...held, range: speechRange(held.recorded, speech) };
+      },
+      { trimmed: speech },
     );
   }
 
@@ -2008,7 +2096,7 @@ export function createApp(deps: AppDeps): App {
     });
   }
 
-  /** The three things a slot's voice-over is asked by POST. */
+  /** The four things a slot's voice-over is asked by POST. */
   async function voicePost(
     action: string | undefined,
     decisionId: string,
@@ -2021,6 +2109,8 @@ export function createApp(deps: AppDeps): App {
         return voiceStop(decisionId);
       case "finalize":
         return voiceFinalize(decisionId);
+      case "trim":
+        return voiceTrim(decisionId);
       default:
         throw new Error(`assertion failed: not asked of a voice-over: ${action}`);
     }
@@ -2356,21 +2446,20 @@ export function createApp(deps: AppDeps): App {
         const raw = pathFromLog(store.dir, text("raw"));
         if (steps.some(({ type }) => type === "voice-over-stopped")) {
           const slot = text("slot");
-          const work = async () => {
+          const work = async (): Promise<Placed> => {
             // Placed already: only the end was not written.
-            if (changedBy(job)) return { media: await deps.voice.measure(preppedPathOf(raw)) };
-            const media = await deps.voice.measure(await deps.voice.prepare(raw));
-            const put = () => {
+            if (changedBy(job)) {
+              return placedBefore(job, await deps.voice.measure(preppedPathOf(raw)));
+            }
+            const still = (): void => {
               if (recordingChanged(store.events(), slot, line)) {
                 throw new Error(
                   "the slot got another recording meanwhile, or its recording was removed; " +
-                    `this one is at ${media.path}`,
+                    `this one is at ${preppedPathOf(raw)}`,
                 );
               }
-              return wholeVoiceOver(media);
             };
-            await putVoiceOver(() => slotOfJob(job) ?? slot, put, { job });
-            return { media };
+            return (await placeRecording(job, slot, raw, still)).placed;
           };
           return runWork({ kind, job, slot, work, made: placedWords });
         }
@@ -2484,7 +2573,7 @@ export function createApp(deps: AppDeps): App {
     {
       name: "voice",
       method: "POST",
-      pattern: /^\/api\/slots\/([^/]+)\/voice-over\/(start|stop|finalize)$/,
+      pattern: /^\/api\/slots\/([^/]+)\/voice-over\/(start|stop|finalize|trim)$/,
     },
     { name: "voiceRemove", method: "DELETE", pattern: /^\/api\/slots\/([^/]+)\/voice-over$/ },
   ] as const;

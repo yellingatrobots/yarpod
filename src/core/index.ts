@@ -21,4 +21,4 @@ export type {
   StoredEvent,
 } from "./events.ts";
 export { DecisionError, cutAudioInside, parseDecisions, parseEpisode } from "./parse.ts";
-export { voiceOverFile, wholeVoiceOver } from "./voice.ts";
+export { sameTiming, speechRange, voiceOverFile, wholeVoiceOver, type Speech } from "./voice.ts";

@@ -345,6 +345,7 @@ describe("a voice-over that a stopped server left", () => {
         asked.push(`finalize ${raw.split("/").at(-1)}`);
         return { file: raw.replace(/\.wav$/, "_final_1_prepped.wav"), bleeps: 2 };
       },
+      speech: async () => null,
     };
     return { asked, voice };
   }

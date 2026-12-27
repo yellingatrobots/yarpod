@@ -436,6 +436,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
       prepare: notStoodIn("voice.prepare"),
       measure: notStoodIn("voice.measure"),
       finalize: notStoodIn("voice.finalize"),
+      speech: notStoodIn("voice.speech"),
     },
     learn: {
       readState: notStoodIn("learn.readState"),

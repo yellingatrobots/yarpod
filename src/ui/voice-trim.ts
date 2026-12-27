@@ -1,5 +1,6 @@
 import { lengthOf } from "../core/time.ts";
 import type { Decision, Slot, VoiceOver } from "../core/types.ts";
+import { sameTiming } from "../core/voice.ts";
 import { isPart, trimSteps, voicePicks, type Part, type TrimFocus } from "./keys.ts";
 import type { State } from "./timeline.ts";
 import { bursts } from "./trim.ts";
@@ -45,9 +46,6 @@ export function moveVoice(take: VoiceOver, { part, by }: { part: Part; by: numbe
   }
 }
 
-function sameTiming(a: VoiceOver, b: VoiceOver) {
-  return a.offset === b.offset && a.range.start === b.range.start && a.range.end === b.range.end;
-}
 function at(take: VoiceOver, part: Part) {
   return take.offset + (part === "Out" ? lengthOf(take.range) : 0);
 }
