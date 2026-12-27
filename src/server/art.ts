@@ -1,13 +1,13 @@
 /**
  * The episode's podcast cover and video thumbnail, filed as the show always
- * has: `podcast_cover.png` at the size the candidate was made and
- * `video_thumbnail.jpg` at 1280x720 and under 2 MB, straight in the episode's folder. The
+ * has: `podcast_cover.png` at 1000x1000 and `video_thumbnail.jpg` at
+ * 1280x720, both under 2 MB, straight in the episode's folder. The
  * bare name is always the one that was picked last; the one before it goes to
  * `archive/`, as `podcast_cover_1.png` and so on. Nothing is lost.
  */
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { copyFile, mkdir, mkdtemp, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { assert } from "../core/assert.ts";
 import { archive } from "./save.ts";
@@ -23,57 +23,66 @@ export interface ArtSize {
 interface ArtFile {
   readonly stem: string;
   readonly extension: ".png" | ".jpg";
-  /** Null: the size the candidate was made at. */
-  readonly size: ArtSize | null;
+  readonly size: ArtSize;
 }
 
 export const ART: Readonly<Record<ArtKind, ArtFile>> = {
-  cover: { stem: "podcast_cover", extension: ".png", size: null },
+  cover: { stem: "podcast_cover", extension: ".png", size: { width: 1000, height: 1000 } },
   thumbnail: { stem: "video_thumbnail", extension: ".jpg", size: { width: 1280, height: 720 } },
 };
 
 /**
- * Write a picture in `target`'s format: scaled to `size` exactly, or at its
- * own size when `size` is null. `target` is written whatever is there: it is
- * only ever given a path in a folder made for it. A stand-in in tests.
+ * Write a picture in `target`'s format and at `size`, small enough to be
+ * published. `target` is written whatever is there: it is only ever given a
+ * path in a folder made for it. A stand-in in tests.
  */
-export type ScaleStill = (source: string, target: string, size: ArtSize | null) => Promise<void>;
+export type ScaleStill = (source: string, target: string, size: ArtSize) => Promise<void>;
 
-/** Riverside takes a thumbnail that is smaller than this, and no other. */
-export const THUMBNAIL_BYTES_MAX = 2_000_000;
+/** Riverside takes a cover or a thumbnail that is smaller than this, and no other. */
+export const ART_BYTES_MAX = 2_000_000;
 /** ffmpeg's JPEG qualities, the best first: the first one that fits is taken. */
 const JPEG_QUALITIES = [2, 4, 7, 11, 16, 23, 31] as const;
+/** The same for a PNG: every colour, or 256 of them, which is a byte for each pixel at most. */
+const PNG_COLOURS = ["all", "256"] as const;
+type Quality = (typeof JPEG_QUALITIES)[number] | (typeof PNG_COLOURS)[number];
 
 /** One picture through ffmpeg ends well inside this. */
 const SCALE_DEADLINE_MS = 60_000;
 
+const isPngName = (path: string): boolean => extname(path).toLowerCase() === ".png";
+
+/** What a picture can be written with in `target`'s format, the best first. */
+const qualitiesOf = (target: string): readonly Quality[] =>
+  isPngName(target) ? PNG_COLOURS : JPEG_QUALITIES;
+
 /**
- * The filter that fills `size` with the picture: scaled until both sides
- * reach it, then cropped about the centre, so no side is stretched.
+ * The filter that fills `size` with the picture, so that no side is
+ * stretched: scaled until both sides reach it, then cropped about the centre.
+ * A cover, which is square, is only ever made smaller: one that is smaller
+ * already keeps its size.
  */
-function fillFilter(size: ArtSize): string {
-  const { width, height } = size;
+function fillFilter({ width, height }: ArtSize): string {
   assert(Number.isInteger(width) && width > 0, "a width is a positive whole number");
   assert(Number.isInteger(height) && height > 0, "a height is a positive whole number");
+  if (width === height) {
+    const side = `min(${width}\\,iw)`;
+    return `crop=min(iw\\,ih):min(iw\\,ih),scale=${side}:${side}:flags=lanczos,setsar=1`;
+  }
   return (
     `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,` +
     `crop=${width}:${height},setsar=1`
   );
 }
 
-/**
- * The ffmpeg arguments that write the picture in `target`'s format: filling
- * `size`, or with no filter at all when `size` is null, for a candidate of
- * another format than the one wanted.
- */
+/** The ffmpeg arguments that write the picture in `target`'s format, filling `size`. */
 export function scaleArguments(
   source: string,
   target: string,
-  size: ArtSize | null,
-  jpegQuality: number = JPEG_QUALITIES[0],
+  size: ArtSize,
+  quality: Quality = qualitiesOf(target)[0]!,
 ): string[] {
-  const filter = size === null ? [] : ["-vf", fillFilter(size)];
-  const quality = extname(target).toLowerCase() === ".png" ? [] : ["-q:v", String(jpegQuality)];
+  const palette =
+    quality === "256" ? ",split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse" : "";
   return [
     "-hide_banner",
     "-loglevel",
@@ -81,39 +90,27 @@ export function scaleArguments(
     "-y",
     "-i",
     source,
-    ...filter,
+    "-vf",
+    fillFilter(size) + palette,
     "-frames:v",
     "1",
-    ...quality,
+    ...(isPngName(target) ? ["-pred", "mixed"] : ["-q:v", String(quality)]),
     "-update",
     "1",
     target,
   ];
 }
 
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-async function isPng(path: string): Promise<boolean> {
-  const file = await open(path, "r");
-  try {
-    const head = Buffer.alloc(PNG_SIGNATURE.length);
-    const { bytesRead } = await file.read(head, 0, head.length, 0);
-    return bytesRead === head.length && head.equals(PNG_SIGNATURE);
-  } finally {
-    await file.close();
-  }
-}
-
 function throughFfmpeg(
   source: string,
   target: string,
-  size: ArtSize | null,
-  jpegQuality?: number,
+  size: ArtSize,
+  quality: Quality,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile(
       "ffmpeg",
-      scaleArguments(source, target, size, jpegQuality),
+      scaleArguments(source, target, size, quality),
       { timeout: SCALE_DEADLINE_MS, killSignal: "SIGKILL" },
       (error, _stdout, stderr) => {
         if (error === null) resolve();
@@ -124,21 +121,21 @@ function throughFfmpeg(
   });
 }
 
-/** Write the picture as a JPEG smaller than `bytesMax`, as good as that allows. */
-export async function jpegUnder(
+/** Write the picture smaller than `bytesMax`, as good as that allows. */
+export async function scaleUnder(
   source: string,
   target: string,
-  size: ArtSize | null,
+  size: ArtSize,
   bytesMax: number,
 ): Promise<void> {
   let bytes = 0;
-  for (const quality of JPEG_QUALITIES) {
+  for (const quality of qualitiesOf(target)) {
     await throughFfmpeg(source, target, size, quality);
     ({ size: bytes } = await stat(target));
     if (bytes < bytesMax) return;
   }
   await rm(target);
-  throw new Error(`${source} is ${bytes} bytes as the smallest JPEG, not under ${bytesMax}`);
+  throw new Error(`${source} is ${bytes} bytes at the least, not under ${bytesMax}`);
 }
 
 /** Decode the picture and keep nothing: a file that is cut off or is no picture is an error. */
@@ -172,15 +169,9 @@ function decodes(source: string): Promise<void> {
 }
 
 export const scaleStill: ScaleStill = async (source, target, size) => {
-  // A PNG kept at its own size is the candidate itself: copied whole, with
-  // whatever its maker wrote into it, such as a record of where it came from.
-  const whole = size === null && extname(target).toLowerCase() === ".png" && (await isPng(source));
-  if (extname(target).toLowerCase() === ".jpg") {
-    return jpegUnder(source, target, size, THUMBNAIL_BYTES_MAX);
-  }
-  if (!whole) return throughFfmpeg(source, target, size);
+  // ffmpeg writes a picture from the part there is of one that is cut off.
   await decodes(source);
-  await copyFile(source, target);
+  await scaleUnder(source, target, size, ART_BYTES_MAX);
 };
 
 /** Which filing of its kind a file name is: 1 for the bare name, n for `_n`; null for any other file. */

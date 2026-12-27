@@ -211,9 +211,10 @@ owner then watches the show down and changes what he disagrees with.
    asked for the overlay. The overlay's default corner is bottom right.
 9. Bleeps come from podio's manifest and are shown in the watch-down so the
    new stem bleeping can be checked by ear.
-10. The cover is kept at the size the image model made it (about 1254
-    square), not scaled up. The published covers are 1000 square; Apple asks
-    for 1400 to 3000.
+10. The cover is 1000x1000, as the published ones are, and under 2 MB, as the
+    thumbnail is: Riverside takes no larger file (the owner, 2026-12-27; until
+    then it was kept at the size the image model made it, about 1254 square).
+    One that was made smaller is not scaled up.
 11. A project `AGENTS.md` and `GLOSSARY.md` were written without a yes.
 12. A take is as long as it has both picture and sound for; a part is as
     long as its shortest take.
@@ -227,8 +228,8 @@ owner then watches the show down and changes what he disagrees with.
 16. yarpod prepares takes in `<part>/yarpod/prep/` under the names podio
     expects, and never renames or writes beside the downloaded files.
 17. The podcast cover and the video thumbnail are asked for from an "Art"
-    panel at any time and filed as `podcast_cover.png` (the candidate itself,
-    byte for byte) and `video_thumbnail.jpg` (1280x720). The one before it goes
+    panel at any time and filed as `podcast_cover.png` (1000x1000) and
+    `video_thumbnail.jpg` (1280x720). The one before it goes
     to `archive/` (2026-12-27; until then the new one got a number). Their prompts are kept in an art decision, which places nothing in
     the show.
 18. A time a model gives up to 5 s past an edge of the recording is clamped

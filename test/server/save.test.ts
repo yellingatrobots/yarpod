@@ -202,7 +202,7 @@ describe("Save", () => {
     expect(saved).toEqual({
       [`${LIBRARY}/BUMPERS/the_tax_audit.mp4`]: "mp4",
       [`${LIBRARY}/GFX/the_tax_audit.png`]: "png bytes",
-      [`${LIBRARY}/podcast_cover.png`]: "own size of first",
+      [`${LIBRARY}/podcast_cover.png`]: "1000x1000 of first",
       [FINAL]: "the master of episode-99-revision-2.mov",
     });
     // The master is in the episode's folder too, by the same name.
@@ -232,8 +232,8 @@ describe("Save", () => {
       [`${LIBRARY}/BUMPERS/archive/the_tax_audit_1.mp4`]: "mp4",
       [`${LIBRARY}/BUMPERS/by_hand.mp4`]: "by hand",
       [`${LIBRARY}/GFX/archive/the_tax_audit_1.png`]: "png bytes",
-      [`${LIBRARY}/archive/podcast_cover_1.png`]: "own size of first",
-      [`${LIBRARY}/podcast_cover.png`]: "own size of second",
+      [`${LIBRARY}/archive/podcast_cover_1.png`]: "1000x1000 of first",
+      [`${LIBRARY}/podcast_cover.png`]: "1000x1000 of second",
     });
   });
 

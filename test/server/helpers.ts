@@ -186,8 +186,7 @@ export interface Calls {
   /** What was given back because it was never sent. */
   released: string[];
   filed: string[];
-  /** `size` is null where the picture was to keep its own size. */
-  scales: { source: string; target: string; size: ArtSize | null }[];
+  scales: { source: string; target: string; size: ArtSize }[];
   masters: string[];
 }
 
@@ -354,8 +353,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
     // Writes what it was asked for instead of a picture, so a test can read the size back.
     scaleStill: async (source, target, size) => {
       calls.scales.push({ source, target, size });
-      const made = size === null ? "own size" : `${size.width}x${size.height}`;
-      await writeFile(target, `${made} of ${await readFile(source, "utf8")}`);
+      await writeFile(target, `${size.width}x${size.height} of ${await readFile(source, "utf8")}`);
     },
   };
   let clock = Date.UTC(2026, 11, 16);

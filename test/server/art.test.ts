@@ -1,7 +1,6 @@
 // Goal: the cover and the thumbnail are asked for as their own kinds of
 // still, a pick is filed under the show's name for its kind, with the one
-// before it in the archive, the cover at the size the candidate was made and the
-// thumbnail at 1280x720, only this episode's generated stills are taken, and
+// before it in the archive, the cover at 1000x1000 and the thumbnail at 1280x720, only this episode's generated stills are taken, and
 // the real scaler makes exactly the size it is asked for.
 // Method: real HTTP with stand-ins for generate (the stand-in scaler writes
 // the size it was asked for); the real scaler on a
@@ -10,16 +9,15 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { crc32 } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ART,
+  ART_BYTES_MAX,
   artNumberOf,
-  jpegUnder,
   newestArt,
   scaleArguments,
   scaleStill,
-  THUMBNAIL_BYTES_MAX,
+  scaleUnder,
 } from "../../src/server/art.ts";
 import { getJson, jobEnd, postJson, startServer, tempDir, type Harness } from "./helpers.ts";
 
@@ -86,7 +84,7 @@ describe("the cover and the thumbnail", () => {
     expect(harness.calls.stillSets).toHaveLength(2);
   });
 
-  it("files a cover at its own size and a thumbnail at 1280x720, and archives the one before", async () => {
+  it("files a cover at 1000x1000 and a thumbnail at 1280x720, and archives the one before", async () => {
     const harness = await server();
     const assets = assetsOf(harness);
     expect((await getJson(`${harness.url}/api/art`)).body).toEqual({
@@ -111,10 +109,10 @@ describe("the cover and the thumbnail", () => {
       status: 200,
       body: { file: join(assets, "video_thumbnail.jpg") },
     });
-    // The bare name is the last one's; a cover is not scaled, a thumbnail is.
+    // The bare name is the last one's.
     const archive = join(assets, "archive");
-    expect(await readFile(join(assets, "podcast_cover.png"), "utf8")).toBe("own size of second");
-    expect(await readFile(join(archive, "podcast_cover_1.png"), "utf8")).toBe("own size of first");
+    expect(await readFile(join(assets, "podcast_cover.png"), "utf8")).toBe("1000x1000 of second");
+    expect(await readFile(join(archive, "podcast_cover_1.png"), "utf8")).toBe("1000x1000 of first");
     expect(await readFile(join(assets, "video_thumbnail.jpg"), "utf8")).toBe("1280x720 of first");
     expect((await readdir(assets)).sort()).toEqual([
       "archive",
@@ -122,8 +120,8 @@ describe("the cover and the thumbnail", () => {
       "video_thumbnail.jpg",
     ]);
     expect(harness.calls.scales.map(({ size }) => size)).toEqual([
-      null,
-      null,
+      { width: 1000, height: 1000 },
+      { width: 1000, height: 1000 },
       { width: 1280, height: 720 },
     ]);
     // Nothing of the scaling is left among the generated files.
@@ -221,81 +219,55 @@ describe("the real scaler", () => {
       "1",
       "/out/b.jpg",
     ]);
-    // At its own size: no filter at all, so nothing is scaled or cropped.
-    expect(scaleArguments("/in/a.jpg", "/out/b.png", null)).toEqual([
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-y",
-      "-i",
-      "/in/a.jpg",
+    // A cover is square and only made smaller. 256 colours are for one that does not fit.
+    const cover = scaleArguments("/in/a.jpg", "/out/b.png", { width: 1000, height: 1000 });
+    const filter =
+      "crop=min(iw\\,ih):min(iw\\,ih),scale=min(1000\\,iw):min(1000\\,iw):flags=lanczos,setsar=1";
+    expect(cover.slice(6)).toEqual([
+      "-vf",
+      filter,
       "-frames:v",
       "1",
+      "-pred",
+      "mixed",
       "-update",
       "1",
       "/out/b.png",
     ]);
   });
 
-  it("keeps a thumbnail under the limit, at the best quality that fits, or makes none", async () => {
-    const dir = await tempDir("art-limit");
-    // Noise is the hardest picture there is for a JPEG.
-    const source = join(dir, "noise.png");
-    const noise = "color=gray:s=1672x941,noise=alls=100:allf=t";
-    await run(
-      "ffmpeg",
-      ["-loglevel", "error", "-f", "lavfi", "-i", noise, "-frames:v", "1", source],
-      { timeout: 30_000 },
-    );
-    const target = join(dir, "video_thumbnail.jpg");
-    const { size } = ART.thumbnail;
-    const bytes = async () => (await stat(target)).size;
-    await scaleStill(source, target, size);
-    expect(await bytes()).toBeLessThan(THUMBNAIL_BYTES_MAX);
-    await jpegUnder(source, target, size, Infinity);
-    const best = await bytes();
-    await jpegUnder(source, target, size, best);
-    const next = await bytes();
-    expect(next).toBeLessThan(best);
-    // One quality down, and no further than it has to go.
-    await jpegUnder(source, target, size, next + 1);
-    expect(await bytes()).toBe(next);
-    await expect(jpegUnder(source, target, size, 1000)).rejects.toThrow(/not under 1000/);
-    expect(await readdir(dir)).toEqual(["noise.png"]);
-  }, 60_000);
-
-  it("files a PNG candidate as the cover byte for byte, with what its maker wrote into it", async () => {
-    const dir = await tempDir("art-whole");
-    const plain = join(dir, "plain.png");
-    await run(
-      "ffmpeg",
-      ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=64x64", "-frames:v", "1", plain],
-      { timeout: 30_000 },
-    );
-    // The image model's PNGs carry a `caBX` chunk, its record of where the
-    // picture came from. One is added here before the closing chunk.
-    const bytes = await readFile(plain);
-    const end = bytes.length - 12;
-    expect(bytes.subarray(end + 4, end + 8).toString("latin1")).toBe("IEND");
-    const body = Buffer.from("caBX made by a model", "latin1");
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(body.length - 4);
-    const sum = Buffer.alloc(4);
-    sum.writeUInt32BE(crc32(body));
-    const source = join(dir, "candidate.png");
-    const candidate = Buffer.concat([
-      bytes.subarray(0, end),
-      length,
-      body,
-      sum,
-      bytes.subarray(end),
-    ]);
-    await writeFile(source, candidate);
-
-    const cover = join(dir, "podcast_cover.png");
-    await scaleStill(source, cover, ART.cover.size);
-    expect((await readFile(cover)).equals(candidate)).toBe(true);
-  }, 60_000);
+  it.each(["thumbnail", "cover"] as const)(
+    "keeps a %s under the limit, at the best quality that fits, or makes none",
+    async (kind) => {
+      const dir = await tempDir("art-limit");
+      // Noise is the hardest picture there is to make small.
+      const source = join(dir, "noise.png");
+      const noise = "color=gray:s=1672x1254,format=rgb24,noise=alls=100:allf=t";
+      await run(
+        "ffmpeg",
+        ["-loglevel", "error", "-f", "lavfi", "-i", noise, "-frames:v", "1", source],
+        { timeout: 30_000 },
+      );
+      const { stem, extension, size } = ART[kind];
+      const target = join(dir, `${stem}${extension}`);
+      const bytes = async () => (await stat(target)).size;
+      await scaleStill(source, target, size);
+      expect(await bytes()).toBeLessThan(ART_BYTES_MAX);
+      await scaleUnder(source, target, size, Infinity);
+      const best = await bytes();
+      // Every colour of this one is too much: the limit is what decides.
+      if (kind === "cover") expect(best).toBeGreaterThan(ART_BYTES_MAX);
+      await scaleUnder(source, target, size, best);
+      const next = await bytes();
+      expect(next).toBeLessThan(best);
+      // One quality down, and no further than it has to go.
+      await scaleUnder(source, target, size, next + 1);
+      expect(await bytes()).toBe(next);
+      await expect(scaleUnder(source, target, size, 1000)).rejects.toThrow(/not under 1000/);
+      expect(await readdir(dir)).toEqual(["noise.png"]);
+    },
+    60_000,
+  );
 
   it("refuses a PNG candidate that cannot be decoded, and writes no cover", async () => {
     const dir = await tempDir("art-broken");
@@ -321,7 +293,7 @@ describe("the real scaler", () => {
     }
   }, 60_000);
 
-  it("makes a PNG of the candidate's own size and a 1280x720 JPEG, whatever the candidate is", async () => {
+  it("makes a square PNG, never larger than it was, and a 1280x720 JPEG, whatever the candidate is", async () => {
     const dir = await tempDir("art-scale");
     const sizeOf = async (path: string) => {
       const { stdout } = await run(
@@ -332,9 +304,9 @@ describe("the real scaler", () => {
       return stdout.trim();
     };
     // 1254x1254 is what the image model makes; the JPEG is a candidate of another format and shape.
-    for (const [name, size] of [
-      ["square.png", "1254x1254"],
-      ["wide.jpg", "300x200"],
+    for (const [name, size, square] of [
+      ["square.png", "1254x1254", "1000,1000"],
+      ["wide.jpg", "300x200", "200,200"],
     ] as const) {
       const source = join(dir, name);
       await run(
@@ -352,16 +324,15 @@ describe("the real scaler", () => {
         ],
         { timeout: 30_000 },
       );
-      expect(ART.cover.size).toBeNull();
       const cover = join(dir, `${name}.cover.png`);
       await scaleStill(source, cover, ART.cover.size);
-      expect(await sizeOf(cover)).toBe(`png,${size.replace("x", ",")}`);
+      expect(await sizeOf(cover)).toBe(`png,${square}`);
       const thumbnail = join(dir, `${name}.thumbnail.jpg`);
       await scaleStill(source, thumbnail, ART.thumbnail.size);
       expect(await sizeOf(thumbnail)).toBe("mjpeg,1280,720");
     }
     await expect(
       scaleStill(join(dir, "missing.png"), join(dir, "x.png"), { width: 10, height: 10 }),
-    ).rejects.toThrow(/could not scale/);
+    ).rejects.toThrow(/could not read/);
   }, 60_000);
 });
