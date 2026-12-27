@@ -1,10 +1,6 @@
 import { outOfCuts } from "../core/around.ts";
 import { segmentAt } from "../core/segment-cut.ts";
-import {
-  COVER_LEG_FRAMES_DEFAULT,
-  MUSIC_HEAD_FRAMES_MIN,
-  STILLS_COUNT_DEFAULT,
-} from "../core/rules.ts";
+import { COVER_LEG_FRAMES_DEFAULT, STILLS_COUNT_DEFAULT } from "../core/rules.ts";
 import { FRAME_RATE, lengthOf } from "../core/time.ts";
 import { HOSTS, type CutDecision, type Decision, type Layout, type Slot } from "../core/types.ts";
 import { CAST_LINE, castMark } from "./cast.ts";
@@ -13,6 +9,7 @@ import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
 import { VARIETY_FIELD } from "./variety.ts";
 import { countField } from "./stills.ts";
+import { stingRow } from "./sting.ts";
 import type { State } from "./timeline.ts";
 import { positionBox, takeTyped } from "./typed.ts";
 import { enhanceLabel, esc, hostName, icon } from "./view.ts";
@@ -25,6 +22,8 @@ interface Actions {
   trim: (edge: Edge, control: HTMLElement) => void;
   /** An edge of a cut was typed in its box. */
   typed: (edge: Edge, input: HTMLInputElement) => void;
+  /** The sting's row: a control of it was clicked, or a position typed in its box. */
+  sting: { button: (control: HTMLElement) => void; typed: (input: HTMLInputElement) => void };
   notify: (text: string) => void;
   /** `count` is the number of stills in its box when the button was clicked. */
   slot: (
@@ -71,8 +70,8 @@ function cutTimings(cut: ReturnType<typeof heardTiming>, segment: boolean) {
     <small><kbd>T</kbd> Switch edge <kbd>Alt + ← →</kbd> Trim <kbd>E</kbd> Set here</small>
   </div>`;
 }
-function numberField(name: string, label: string, value: number, min = 0) {
-  return `<label>${label}<input type="number" name="${name}" value="${value}" min="${min}" step="1" required></label>`;
+function numberField(name: string, label: string, value: number) {
+  return `<label>${label}<input type="number" name="${name}" value="${value}" min="0" step="1" required></label>`;
 }
 function pictureChange(offset: number, most: number) {
   return `<label class="row" title="The picture changes this many frames after the sound of the cut. A minus changes it before."><b>Picture change</b>
@@ -82,7 +81,7 @@ function choice(name: string, label: string, options: readonly string[], selecte
   return `<label class="row"><b>${label}</b><select name="${name}">${options.map((value) => `<option ${selected === value ? "selected" : ""}>${esc(value)}</option>`).join("")}</select></label>`;
 }
 function slotEditor(d: Extract<Decision, { slot: Slot }>) {
-  const { kind, slot } = d;
+  const { slot } = d;
   const prompt = (
     name: Prompt,
     label: string,
@@ -100,18 +99,7 @@ function slotEditor(d: Extract<Decision, { slot: Slot }>) {
     <button class="soft" data-slot="models"></button>
     <div class="generation"><button class="primary" data-slot="video"></button><button data-slot="bakeoff" class="soft">Bake-off…</button></div>
     <div id="videos" class="tiles"></div>
-    <div id="outcome"></div>
-    ${
-      // The closing has the show's own sound under it, and no sting to place.
-      kind === "closing"
-        ? ""
-        : numberField(
-            "musicHeadFrames",
-            "Sting · frames into bumper",
-            slot.musicHeadFrames,
-            MUSIC_HEAD_FRAMES_MIN,
-          )
-    }</section>`;
+    <div id="outcome"></div></section>`;
 }
 const presets = ["overlay", "rail", "shelf", "loupe"] as const;
 const corners = ["topLeft", "topRight", "bottomLeft", "bottomRight"] as const;
@@ -193,9 +181,11 @@ export function inspector(state: State, d: Decision, extras = "") {
       : "range" in d
         ? timing("In", "start", d.range.start) + timing("Out", "end", d.range.end)
         : "";
+  // The closing has the show's own sound under it, and no sting to place.
+  const sting = d.kind === "segment" ? stingRow(d.slot.musicHeadFrames) : "";
   const preview =
     d.kind === "cut" ? "" : `<button data-act="preview">${icon("play")}Preview</button>`;
-  return `<div class="editor">${d.reason ? `<p>${esc(d.reason)}</p>` : ""}${title}${join ? listenControls(join) : ""}${positions}${extras}${controls(state, d)}
+  return `<div class="editor">${d.reason ? `<p>${esc(d.reason)}</p>` : ""}${title}${join ? listenControls(join) : ""}${positions}${sting}${extras}${controls(state, d)}
     <div class="actions">${preview}<button data-act="loop" title="Loop (R)"></button>
     ${d.kind === "show" ? "" : `<button data-act="remove" title="Remove decision">${icon("trash")}${d.kind === "cut" ? "Restore" : "Remove"}</button>`}</div></div>`;
 }
@@ -241,8 +231,6 @@ function change(
     if (changed) return changed;
   }
   if ("slot" in d) {
-    if (name === "musicHeadFrames")
-      return { ...d, slot: { ...d.slot, musicHeadFrames: Number(value) } };
     if (name === "stillPrompt" || name === "motionPrompt") {
       return { ...d, slot: { ...d.slot, [name]: value } };
     }
@@ -303,6 +291,7 @@ export function bindInspector(
       return;
     }
     const field = button.closest<HTMLElement>(".timing")?.dataset.field;
+    if (field === "sting") return actions.sting.button(button);
     if (field !== undefined) return move(d, field, button);
   };
   const endpoint = (field: string) => {
@@ -314,6 +303,7 @@ export function bindInspector(
   function typed(input: HTMLInputElement) {
     const field = input.closest<HTMLElement>(".timing")?.dataset.field;
     if (field === undefined) return;
+    if (field === "sting") return actions.sting.typed(input);
     if (trimOf(selected) && isEdge(field)) return actions.typed(field, input);
     const now = endpoint(field);
     if (now === null) throw Error(`Unexpected decision endpoint: ${field}`);

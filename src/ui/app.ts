@@ -29,7 +29,7 @@ import { slots } from "./slots.ts";
 import { player } from "./player.ts";
 import { review } from "./review.ts";
 import { script } from "./script.ts";
-import { moveSting } from "./sting.ts";
+import { moveSting, stingTiming } from "./sting.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
 import { largeView, stillSets } from "./stills.ts";
 import { trimming } from "./trim.ts";
@@ -356,15 +356,30 @@ async function start() {
     },
     notify,
   });
+  const stingRow = stingTiming({
+    preview,
+    selected: () => current,
+    state: () => state,
+    busy: () => voice.busy,
+    seek: hearing.seek,
+    async save(segment) {
+      if (saving) return "busy";
+      const accepted = await put(segment);
+      return accepted?.kind === "segment" ? accepted : undefined;
+    },
+    notify,
+  });
   function bindEditor() {
     hearing.bind();
     trim.draw();
+    stingRow.draw();
     bindInspector(el(".editor"), state, current, {
       jump,
       notify,
       source: atPlayhead,
       trim: trim.button,
       typed: trim.typed,
+      sting: stingRow,
       put,
       slot: slot.action,
     });
@@ -548,10 +563,10 @@ async function start() {
     // A click on Undo leaves a box, which saves it: that is the edit he means. A move
     // waits a moment before it is saved; one that is refused has said why, and that is all.
     await saved;
-    const waits = trim.pending() || voice.pending();
+    const waits = trim.pending() || voice.pending() || stingRow.pending();
     const before = state.revision;
     try {
-      await Promise.all([trim.drain(), voice.drain()]);
+      await Promise.all([trim.drain(), voice.drain(), stingRow.drain()]);
     } catch (error) {
       return notify(errorText(error));
     }
@@ -818,7 +833,11 @@ async function start() {
     if (target === "cut") return trim.key(action, key);
     if (action === "sting") {
       if (voice.busy) return notify("Finish the recording before moving the sting.");
-      return void moveSting(sting);
+      // A move from the sting's row that waits to be saved comes first.
+      return void stingRow
+        .drain()
+        .then(() => moveSting(sting))
+        .catch((error: unknown) => notify(errorText(error)));
     }
     if (["zoom-in", "zoom-out", "fit"].includes(action)) return track.zoom(action);
     if (action === "uncut" || action === "only" || action === "around")

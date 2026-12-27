@@ -12,7 +12,7 @@ import {
 import { timecode } from "../../src/core/time.ts";
 import type { Decision, SegmentDecision } from "../../src/core/types.ts";
 import { inspector } from "../../src/ui/inspector.ts";
-import { moveSting, stingAt } from "../../src/ui/sting.ts";
+import { moveSting, stingAt, stingMoves } from "../../src/ui/sting.ts";
 import { tracks } from "../../src/ui/tracks.ts";
 import { audition, defaultRoll } from "../../src/ui/view.ts";
 import { closing, cut, episodeOf, media, segment, show, voiceOver } from "../core/scenario.ts";
@@ -139,10 +139,16 @@ it("can use the last frame in the file but not one more", () => {
 it("does not submit a second change for a sting already here", () => {
   expect(stingAt(state, first, start + second.slot.musicHeadFrames)).toMatch(/already/i);
 });
-it("names the first part, the sting and its position in frames", () => {
+it("names the first part and the sting, whose row is after the audio and before the voice-over", () => {
   const blocks = tracks(state).music.filter((b) => b.decision === first.id);
   expect(blocks.map((b) => b.label)).toEqual(["First part", "Sting"]);
-  expect(inspector(state, first)).toContain("Sting · frames into bumper");
+  const html = inspector(state, first);
+  const order = ['data-field="ian-out"', 'data-field="sting"', "Place at timeline", 'id="voice"'];
+  const places = order.map((text) => html.indexOf(text));
+  expect(places).not.toContain(-1);
+  expect(places).toEqual(places.toSorted((a, b) => a - b));
+  // Where it is reads as a time into the bumper, as the other positions do.
+  expect(html).toContain(`value="${timecode(first.slot.musicHeadFrames)}"`);
 });
 it("plays around a bumper through its sting, even one well after a bumper without a voice-over", () => {
   const late = segment("Late", 450, { video, musicHeadFrames: 500 });
@@ -285,4 +291,97 @@ it("a loop that runs goes on from the top when the sting moves, through the stin
   await reach(end);
   expect(preview.looping).toBe(true);
   expect(preview.frame()).toBe(start - 24);
+});
+
+/** The sting's row over a show that is derived again at each save. */
+function row(selected: SegmentDecision, at = start) {
+  vi.useFakeTimers();
+  const world = { state, selected, frame: at, busy: false, saving: false };
+  const saves: SegmentDecision[] = [];
+  const notes: string[] = [];
+  const moves = stingMoves({
+    preview: {
+      get state() {
+        return world.state;
+      },
+      frame: () => world.frame,
+    },
+    selected: () => world.selected,
+    state: () => world.state,
+    busy: () => world.busy,
+    changed() {},
+    notify: (text) => notes.push(text),
+    async save(next) {
+      if (world.saving) return "busy";
+      saves.push(next);
+      const decisions = world.state.decisions.map((d) => (d.id === next.id ? next : d));
+      world.state = { ...screen(...decisions), revision: world.state.revision + 1 };
+      world.selected = next;
+      return next;
+    },
+  });
+  const saved = () => vi.advanceTimersByTimeAsync(500);
+  return { world, saves, notes, moves, saved };
+}
+afterEach(() => vi.useRealTimers());
+
+it("places the selected bumper's sting at the playhead, and nothing else of it", async () => {
+  const { moves, saves, notes, saved } = row(second, start + 150);
+  moves.place(second);
+  await saved();
+  expect(saves).toEqual([{ ...second, slot: { ...second.slot, musicHeadFrames: 150 } }]);
+  expect(notes).toEqual([]);
+});
+it("does not move a sting to a playhead that is in another bumper, or in none", async () => {
+  const { moves, saves, notes, world, saved } = row(first, start + 150);
+  moves.place(first);
+  world.frame = 0;
+  moves.place(first);
+  await saved();
+  expect(saves).toEqual([]);
+  expect(notes).toEqual([
+    "Move the playhead into this bumper.",
+    "Move the playhead into this bumper.",
+  ]);
+});
+it("says why a segment without a bumper has no place for its sting", () => {
+  const { moves, notes } = row(empty);
+  moves.place(empty);
+  expect(notes).toEqual([expect.stringMatching(/no bumper/)]);
+});
+it("saves a row of clicks once, also when another change is being saved", async () => {
+  const { moves, saves, world, saved } = row(second);
+  const from = second.slot.musicHeadFrames;
+  world.saving = true;
+  for (const by of [5, 5, -1]) moves.to(second, moves.frames(second) + by);
+  expect(moves.frames(second)).toBe(from + 9);
+  await saved();
+  expect(saves).toEqual([]);
+  world.saving = false;
+  await saved();
+  expect(saves.map((d) => d.slot.musicHeadFrames)).toEqual([from + 9]);
+  expect(moves.pending()).toBe(false);
+});
+it("keeps the sting within the music, and still while a voice-over records", async () => {
+  const { moves, saves, notes, world, saved } = row(second);
+  moves.to(second, MUSIC_HEAD_FRAMES_MIN - 1);
+  moves.to(second, max + 1);
+  world.busy = true;
+  moves.to(second, MUSIC_HEAD_FRAMES_MIN);
+  await saved();
+  expect(saves).toEqual([]);
+  expect(notes).toEqual([
+    expect.stringMatching(/at least/),
+    expect.stringMatching(/first part/),
+    expect.stringMatching(/recording/),
+  ]);
+});
+it("gives up a move of a sting that was moved elsewhere meanwhile", async () => {
+  const { moves, saves, notes, world, saved } = row(second);
+  moves.to(second, 200);
+  const other = { ...second, slot: { ...second.slot, musicHeadFrames: 180 } };
+  world.state = screen(main, join, first, other, empty, last);
+  await saved();
+  expect(saves).toEqual([]);
+  expect(notes).toEqual([expect.stringMatching(/moved meanwhile/)]);
 });

@@ -1100,6 +1100,15 @@ aside {
 .here {
   color: var(--muted);
 }
+.sting-timing .timing {
+  flex-wrap: wrap;
+}
+.sting-timing .here {
+  flex: 1 0 100%;
+  justify-content: center;
+  gap: 5px;
+  color: var(--ink);
+}
 .row {
   justify-content: space-between;
 }

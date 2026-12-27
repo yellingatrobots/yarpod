@@ -433,7 +433,7 @@ it("has no sting for the closing, which has the show's own sound", () => {
   const end = closing();
   const bumper = segment("s", 100);
   const state = screen([show(0, 500), bumper, end]);
-  expect(inspector(state, bumper)).toContain('name="musicHeadFrames"');
-  expect(inspector(state, end)).not.toContain("musicHeadFrames");
+  expect(inspector(state, bumper)).toContain('data-field="sting"');
+  expect(inspector(state, end)).not.toContain("sting");
   expect(inspector(state, end)).toContain('id="motionPrompt"');
 });

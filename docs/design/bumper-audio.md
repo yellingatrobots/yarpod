@@ -70,7 +70,11 @@ Settled with him on 2026-12-21, in place of what the interface first built:
     ending). He moves the playhead and presses one key, `H`, and the sting
     lands there; the first part runs on to it. The sting does not follow the
     voice-over by itself. It is the slot's `musicHeadFrames`, which is how
-    many frames into the bumper the sting lands.
+    many frames into the bumper the sting lands. Its position is a row with
+    the other timings (the owner, 2026-12-27), between the hosts' audio and
+    the voice-over: steps, a typed time into the bumper, and a button, "Place
+    at timeline", which puts the selected bumper's sting at the playhead. `H`
+    does that for the bumper the playhead is in.
 
 18. A step of one frame with the arrows plays that frame's sound, as
     Premiere does, so that a sting or an edge can be placed by ear.
