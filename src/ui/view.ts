@@ -146,10 +146,20 @@ export function listed(decisions: readonly Decision[]): Decision[] {
 export function marker(state: State, d: Decision) {
   return state.timeline.markers.find((m) => m.decision === d.id)?.out;
 }
-/** The listed decisions in the order of the show; the art decision places nothing in it. */
+/** Where a decision is in the recording; the closing is after all of it. */
+function sourceOf(d: Decision) {
+  if ("range" in d) return d.range.start;
+  return "at" in d ? d.at : Infinity;
+}
+/**
+ * The listed decisions in the order of the show; the art decision places nothing in it.
+ * Those on one frame of the show are in the order of the recording: a cut is before the
+ * segment that starts at its Start.
+ */
 export function ordered(state: State) {
+  const out = (d: Decision) => marker(state, d) ?? Infinity;
   return listed(state.decisions).toSorted(
-    (a, b) => (marker(state, a) ?? Infinity) - (marker(state, b) ?? Infinity),
+    (a, b) => (out(a) === out(b) ? sourceOf(a) - sourceOf(b) : out(a) - out(b)) || 0,
   );
 }
 export const modeNames = { uncut: "Uncut", only: "Cut only", around: "Around join" };
