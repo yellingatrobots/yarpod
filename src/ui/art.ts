@@ -1,5 +1,6 @@
 import { ART_ID, emptyArt } from "../core/defaults.ts";
 import type { Undo } from "../core/editor.ts";
+import { SHOW_TITLE } from "../core/rules.ts";
 import type { ArtDecision, Decision } from "../core/types.ts";
 import { get, post, type StillsSet } from "./api.ts";
 import { CAST_LINE, castMark } from "./cast.ts";
@@ -60,6 +61,9 @@ export interface ArtActions {
   readonly apply: (next: State) => void;
   /** The sets of stills as the server holds them. */
   readonly stills: StillSets;
+  /** Whether new pictures of a kind are to have the show's title: what its box says. */
+  readonly title: (kind: ArtKind) => boolean;
+  readonly preferTitle: (kind: ArtKind, titled: boolean) => void;
 }
 
 /**
@@ -91,6 +95,7 @@ function partMarkup(kind: ArtKind, count: number) {
     <div class="row"><label for="${id}">Prompt</label><span class="grow"></span>
     <button data-art-act="enhance">${enhanceLabel(false)}</button><button data-art-act="undo">Undo</button></div>
     <textarea id="${id}" maxlength="20000" rows="2" ${castMark(kind === "cover" ? "plushies" : "normal")}></textarea>${CAST_LINE}
+    <label class="art-title" title="Pictures that are there already do not change: Alter adds it to one"><input type="checkbox" name="showTitle"> Title “${SHOW_TITLE}” in the picture</label>
     <div class="stills-ask"><button class="soft" data-art-act="stills"></button>${countField(count)}</div>${VARIETY_FIELD}
     <p class="stills-status stale-stills" role="status"></p>
     <div class="candidates"></div><p class="message" role="status"></p></section>`;
@@ -156,6 +161,7 @@ export function art(jobs: Jobs, actions: ArtActions) {
     button("stills").textContent = generateLabel(actions.stills.count, asking);
     const count = within<HTMLInputElement>(kind, '[name="stillCount"]');
     if (document.activeElement !== count) count.value = String(actions.stills.count);
+    within<HTMLInputElement>(kind, '[name="showTitle"]').checked = actions.title(kind);
     // The pictures are replaced only when they change, so they do not load again on every draw.
     const filed = artFiled(kind, part.filed);
     if (shown.get(kind) !== filed) {
@@ -239,6 +245,7 @@ export function art(jobs: Jobs, actions: ArtActions) {
     if (!actions.stills.take(within(kind, '[name="stillCount"]'))) return;
     // The number asked for is the one in the box at the click, whatever it is changed to after.
     const { count, variety } = actions.stills;
+    const title = actions.title(kind);
     try {
       await startStillsOnce(part.pending, {
         changed: () => draw(kind),
@@ -247,7 +254,12 @@ export function art(jobs: Jobs, actions: ArtActions) {
         start: async () => {
           part.message = "";
           draw(kind);
-          await jobs.start("stills", `/api/art/${kind}/stills`, { prompt, count, variety });
+          await jobs.start("stills", `/api/art/${kind}/stills`, {
+            prompt,
+            count,
+            variety,
+            title,
+          });
           // The set is in the log from here: its line says how it goes and ends.
           void actions.stills.refresh();
         },
@@ -288,8 +300,11 @@ export function art(jobs: Jobs, actions: ArtActions) {
     const box = event.target;
     if (box instanceof HTMLInputElement && box.name === "stillCount")
       return void actions.stills.take(box);
-    if (!(box instanceof HTMLTextAreaElement)) return;
+    if (!(box instanceof HTMLElement)) return;
     const kind = ART_KINDS.find((name) => box.closest(`[data-art="${name}"]`));
+    if (kind && box instanceof HTMLInputElement && box.name === "showTitle")
+      return actions.preferTitle(kind, box.checked);
+    if (!(box instanceof HTMLTextAreaElement)) return;
     if (kind) void write(kind, box.value);
   };
   body.onclick = (event) => {

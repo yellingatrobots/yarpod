@@ -85,6 +85,7 @@ describe("the owner's place", () => {
     [preferenceOf("stillsCount", 2.5)],
     [preferenceOf("cutRoll", { before: 0.1, after: 2 })],
     [preferenceOf("cutRoll", { before: 2 })],
+    [preferenceOf("coverTitle", "yes")],
     [preferenceOf("hiddenTracks", ["drums"])],
     [preferenceOf("hiddenTracks", ["ian", "ian"])],
     [preferenceOf("zoom", 2)],

@@ -38,6 +38,8 @@ export interface StillsSet {
   readonly references: readonly string[];
   /** The still that was altered, when the set is of one: the prompt is then what to change in it. */
   readonly from?: string;
+  /** The title that the pictures were to have, when they were to have one. */
+  readonly title?: string;
   /** When the set was asked for. Of a set from before 2026-12-23: when it ended. */
   readonly time: string;
   /** One for each alternate, in order. Null while that alternate has not ended. */
@@ -213,6 +215,7 @@ export function projectStills(events: readonly StoredEvent[]): StillsSet[] {
           directions: textsOf(fields, "directions"),
           references: textsOf(fields, "references"),
           ...(fields.from === undefined ? {} : { from: textOf(fields, "from") }),
+          ...(fields.title === undefined ? {} : { title: textOf(fields, "title") }),
           time: textOf(fields, "time"),
           candidates: Array.from({ length: countOf(fields, "count", 1) }, () => null),
           files: { dir: textOf(fields, "dir"), name: textOf(fields, "name") },

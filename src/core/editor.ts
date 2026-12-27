@@ -47,6 +47,9 @@ export interface Preferences {
   readonly cutRoll: Roll;
   readonly transitionRoll: Roll;
   readonly hiddenTracks: readonly TrackName[];
+  /** Whether new covers, and new thumbnails, have the show's title in them. */
+  readonly coverTitle: boolean;
+  readonly thumbnailTitle: boolean;
 }
 
 export const ROLL_SECONDS_DEFAULT = 2;
@@ -60,6 +63,8 @@ export const PREFERENCES_DEFAULT: Preferences = {
   cutRoll: ROLL_DEFAULT,
   transitionRoll: ROLL_DEFAULT,
   hiddenTracks: [],
+  coverTitle: true,
+  thumbnailTitle: true,
 };
 
 export interface Place {
@@ -119,6 +124,9 @@ export function preferenceOf(name: unknown, value: unknown): Partial<Preferences
       const roll = rollOf(value);
       return roll === undefined ? undefined : { [name]: roll };
     }
+    case "coverTitle":
+    case "thumbnailTitle":
+      return typeof value === "boolean" ? { [name]: value } : undefined;
     case "hiddenTracks": {
       if (!Array.isArray(value)) return undefined;
       const tracks = TRACKS.filter((track) => value.includes(track));

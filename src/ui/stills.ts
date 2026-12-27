@@ -256,8 +256,9 @@ export function tileDrawer() {
   };
 }
 
-function madeWith({ characters = [] }: StillsSet) {
-  return characters.length ? ` · with the pictures of ${esc(characters.join(", "))}` : "";
+function madeWith({ characters = [], title }: StillsSet) {
+  const titled = title === undefined ? "" : " · with the title";
+  return `${titled}${characters.length ? ` · with the pictures of ${esc(characters.join(", "))}` : ""}`;
 }
 
 /**

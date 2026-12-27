@@ -155,6 +155,9 @@ owner then watches the show down and changes what he disagrees with.
   from stays, and any of them can be altered again.
 - A cover or a thumbnail has the text that its prompt asks for. Until then the
   scaffold said "none" whatever the prompt said.
+- Each has the show's title besides, unless its box in the Art panel is off
+  (the owner: "a checkbox in the art panel that is checked by default"). The
+  prompt stays as he wrote it. Alter adds no title by itself.
 
 ### Save (2026-12-27)
 

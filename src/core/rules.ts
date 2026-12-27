@@ -47,6 +47,8 @@ export const CHUNK_FRAMES: Frame = 48;
 
 /** The image model takes at most this many pictures of characters for one still. */
 export const STILL_REFERENCES_MAX = 5;
+/** What a cover and a thumbnail say, unless the owner wants a picture without it. */
+export const SHOW_TITLE = "Yelling at Robots";
 
 /** The lengths a video is made in. */
 export const VIDEO_SECONDS = [8, 10, 12] as const;

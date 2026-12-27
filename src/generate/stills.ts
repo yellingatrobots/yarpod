@@ -158,13 +158,19 @@ function alteration(request: StillPrompt & { readonly alters: string }): string 
 }
 
 /**
- * What the picture says. A cover and a thumbnail can have a title, and the
- * owner asks for it in his prompt; a seed for a video has no text of its own.
+ * What the picture says. A cover and a thumbnail have the title they are
+ * given and what the owner asks for in his prompt; a seed for a video has no
+ * text but a title it is given.
  */
 function textLine(kind: StillKind, title: string): string {
-  if (title !== "") return title;
-  if (kind !== "cover" && kind !== "thumbnail") return "none";
-  return "only what the primary request asks for, spelled exactly as it is written there; else none";
+  if (kind !== "cover" && kind !== "thumbnail") return title === "" ? "none" : title;
+  const asked = "what the primary request asks for, spelled exactly as it is written there";
+  if (title === "") return `only ${asked}; else none`;
+  return (
+    `the title "${title}", once, spelled exactly so: prominent, dramatic, legible at a small ` +
+    "size, part of the scene, away from the edges and the lower-right corner, and over no face. " +
+    `Besides the title only ${asked}`
+  );
 }
 
 /** The image request: the owner's prompt inside the show's scaffold for this kind. */

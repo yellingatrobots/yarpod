@@ -33,6 +33,7 @@ import {
   CHUNK_FRAMES,
   OUTPUT_WIDTH,
   STILLS_COUNT_DEFAULT,
+  SHOW_TITLE,
 } from "../core/rules.ts";
 import { range, type Frame, type Range } from "../core/time.ts";
 import type {
@@ -1142,6 +1143,9 @@ export function createApp(deps: AppDeps): App {
     const kind = stillKindOf(target, Infinity);
     if (request.from !== undefined) await stillOf(request.from);
     const altered = request.from === undefined ? {} : { alters: request.from };
+    // A seed for a video has no title, and of a still that is altered only what he says changes.
+    const isTitled = request.title === true && "art" in target && request.from === undefined;
+    const title = isTitled ? { title: SHOW_TITLE } : {};
     const job = jobs.name("stills");
     async function asked() {
       const references = await referencesFor(deps.dirs.library, kind, prompt);
@@ -1154,14 +1158,25 @@ export function createApp(deps: AppDeps): App {
         );
       }
       // The owner's prompt goes out inside a scaffold; the log keeps both, and what makes each differ.
-      const sent = deps.generate.sent({ kind, prompt, references, ...altered });
+      const sent = deps.generate.sent({ kind, prompt, references, ...title, ...altered });
       const earlier = directionsBefore(target);
       // Variety is for other pictures of a scene: here all but the change is to stay.
       const directions =
         request.from === undefined ? stillDirections({ kind, count, variety, earlier }) : [];
       const dir = inLog(await scratch("stills"));
       const from = request.from === undefined ? {} : { from: inLog(request.from) };
-      const what = { job, prompt, sent, directions, references, ...from, count, dir, name };
+      const what = {
+        job,
+        prompt,
+        sent,
+        directions,
+        references,
+        ...from,
+        ...title,
+        count,
+        dir,
+        name,
+      };
       return { type: "stills-requested" as const, ...what };
     }
     if ("art" in target) await record({ ...(await asked()), for: target });
@@ -1210,6 +1225,7 @@ export function createApp(deps: AppDeps): App {
             only,
             directions,
             references,
+            ...(set!.title === undefined ? {} : { title: set!.title }),
             ...(set!.from === undefined ? {} : { alters: pathFromLog(store.dir, set!.from) }),
             outDir,
             name: files!.name,

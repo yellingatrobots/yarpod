@@ -147,7 +147,8 @@ under the same job:
   `{ decision: string | null; marks: { start: Frame; end: Frame | null } | null; view: "watch" | "review"; script: boolean; panel: string | null; preferences }`,
   a projection of the event log. `decision` is the one that the owner
   selected, made or changed last. `preferences` are
-  `{ stillsCount; cutRoll; transitionRoll; hiddenTracks }`, of this episode.
+  `{ stillsCount; stillsVariety; cutRoll; transitionRoll; hiddenTracks; coverTitle; thumbnailTitle }`,
+  of this episode.
 - `POST /api/place`, body one of `{ decision }`, `{ marks }`,
   `{ view, script, panel }` and `{ preference, value }`, or `{ steps }`, a list
   of them in their order, taken all or none: the same answer. An
@@ -301,9 +302,10 @@ interface ModelView {
   `{ job; slot; still; prompt; seconds; time; state: "running" | "stalled" | "done" | "failed"; models; results; error? }`.
   `stalled` is paid for and waits for the next start.
 - `POST /api/art/:kind/stills`, `kind` is `cover` (square) or `thumbnail`
-  (16:9), body `{ prompt: string; count?: number }`: `{ job }`, a `stills`
+  (16:9), body `{ prompt: string; count?: number; title?: boolean }`: `{ job }`, a `stills`
   job with the `count` (and its 400) and the result that a slot's stills job
-  has. The prompt is the owner's,
+  has. With `title` the pictures have the show's title, and the set and its
+  event say so. The prompt is the owner's,
   used as written, and can be asked for at any time. The interface keeps the
   two prompts in the art decision (kind `art`, id `art`, at most one), which
   it writes through `POST /api/decisions` like any other; that decision

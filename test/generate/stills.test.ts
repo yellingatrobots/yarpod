@@ -37,7 +37,7 @@ describe("scaffold", () => {
     for (const kind of STILL_KINDS) {
       const text = scaffold({ kind, prompt: OWNER_PROMPT, title: "Yelling at Robots" });
       expect(text).not.toMatch(/consent|verified|authori[sz]ed|permission|agreed/i);
-      expect(text).toContain("Text (verbatim): Yelling at Robots");
+      expect(text).toMatch(/Text \(verbatim\): (the title ")?Yelling at Robots/);
     }
   });
 
@@ -47,6 +47,17 @@ describe("scaffold", () => {
     const directed = scaffold({ kind: "bumper", prompt: OWNER_PROMPT, direction: "From above." });
     const added = directed.split("\n").filter((line) => !plain.split("\n").includes(line));
     expect(added).toEqual([expect.stringMatching(/^Direction for this version, .* From above\.$/)]);
+  });
+
+  it("gives the art its title beside the text that the owner asks for", () => {
+    for (const kind of ["cover", "thumbnail"] as const) {
+      const text = scaffold({ kind, prompt: OWNER_PROMPT, title: "Yelling at Robots" });
+      expect(text).toContain(
+        'the title "Yelling at Robots", once, spelled exactly so: prominent, dramatic',
+      );
+      expect(text).toContain("Besides the title only what the primary request asks for");
+      expect(text).toContain(`Primary request: ${OWNER_PROMPT}\n`);
+    }
   });
 
   it.each(STILL_KINDS)("asks for one change to a %s and for all the rest to stay", (kind) => {

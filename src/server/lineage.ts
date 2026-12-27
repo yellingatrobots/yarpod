@@ -81,6 +81,8 @@ export type LogLine =
       readonly references?: readonly string[];
       /** The still to alter; the prompt is what to change in it. */
       readonly from?: string;
+      /** The show's title, when the pictures are to have it. */
+      readonly title?: string;
       readonly count: number;
       readonly dir: string;
       readonly name: string;

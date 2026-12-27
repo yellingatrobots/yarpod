@@ -127,6 +127,43 @@ const image = (file: string): Alternate => ({
 const refused: Alternate = { kind: "refused", words: "No." };
 
 describe("sets of stills", () => {
+  it("of the art have the show's title when that is asked for, and no other has", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots({
+      ...generate,
+      sent: ({ prompt, title }) => `${prompt} titled ${title ?? "nothing"}`,
+    });
+    const body = { prompt: "Two hosts.", count: 1 };
+    const titled = async (target: string, more: object) => {
+      const before = sets.length;
+      const { status } = await postJson(`${harness.url}/api/${target}/stills`, {
+        ...body,
+        ...more,
+      });
+      expect(status).toBe(200);
+      await handed(before + 1);
+      return sets[before]!.request.title;
+    };
+    expect(await titled("art/thumbnail", { title: false })).toBeUndefined();
+    expect(await titled("art/thumbnail", {})).toBeUndefined();
+    // A seed for a video has none, and a still that is altered gets none it was not asked for.
+    expect(await titled("slots/seg-1", { title: true })).toBeUndefined();
+    const still = join(harness.stateDir, "generated", "a_1.png");
+    await writeFile(still, "png");
+    expect(await titled("art/cover", { title: true, from: still })).toBeUndefined();
+    expect(await titled("art/cover", { title: true })).toBe("Yelling at Robots");
+    const [set] = await listed(harness);
+    expect(set).toMatchObject({ title: "Yelling at Robots", prompt: "Two hosts." });
+    const asked = (await logged(harness)).findLast(({ type }) => type === "stills-requested");
+    expect(asked).toMatchObject({
+      title: "Yelling at Robots",
+      sent: "Two hosts. titled Yelling at Robots",
+    });
+    const refused = await postJson(`${harness.url}/api/art/cover/stills`, { ...body, title: "x" });
+    expect(refused).toEqual({ status: 400, body: { error: "title is not true or false" } });
+    for (const each of sets) each.finish();
+  });
+
   it("alter a still: a set like any other, from that still, which stays as it is", async () => {
     const { sets, handed, generate } = byHand();
     const harness = await withSlots({

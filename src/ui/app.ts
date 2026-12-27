@@ -357,6 +357,7 @@ async function start() {
       return true;
     },
   });
+  const titlePreference = { cover: "coverTitle", thumbnail: "thumbnailTitle" } as const;
   const artwork = art(work, {
     notify,
     decisions: () => state.decisions,
@@ -364,6 +365,8 @@ async function start() {
     apply,
     put,
     stills,
+    title: (kind) => at.preferences[titlePreference[kind]],
+    preferTitle: (kind, titled) => at.prefer(titlePreference[kind], titled),
   });
   const slot = slots(work, {
     state: () => state,

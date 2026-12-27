@@ -110,6 +110,8 @@ export interface StillsAsked {
   readonly variety?: Variety;
   /** A still to alter: the prompt is what to change in it. */
   readonly from?: string;
+  /** Whether the show's title is to be in the picture. */
+  readonly title?: boolean;
 }
 
 export function parseStills(value: unknown): StillsAsked {
@@ -129,8 +131,13 @@ export function parseStills(value: unknown): StillsAsked {
     );
   }
   const from = optionalTextOf(fields, "from");
+  const { title } = fields;
+  if (title !== undefined && typeof title !== "boolean") {
+    throw new RequestError(400, "title is not true or false");
+  }
   return {
     prompt: textOf(fields, "prompt"),
+    ...(title === undefined ? {} : { title }),
     ...(from === undefined ? {} : { from }),
     ...(count === undefined ? {} : { count }),
     ...(variety === undefined ? {} : { variety }),
