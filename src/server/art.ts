@@ -1,7 +1,7 @@
 /**
  * The episode's podcast cover and video thumbnail, filed as the show always
  * has: `podcast_cover.png` at the size the candidate was made and
- * `video_thumbnail.jpg` at 1280x720, straight in the episode's folder. The
+ * `video_thumbnail.jpg` at 1280x720 and under 2 MB, straight in the episode's folder. The
  * bare name is always the one that was picked last; the one before it goes to
  * `archive/`, as `podcast_cover_1.png` and so on. Nothing is lost.
  */
@@ -39,6 +39,11 @@ export const ART: Readonly<Record<ArtKind, ArtFile>> = {
  */
 export type ScaleStill = (source: string, target: string, size: ArtSize | null) => Promise<void>;
 
+/** Riverside takes a thumbnail that is smaller than this, and no other. */
+export const THUMBNAIL_BYTES_MAX = 2_000_000;
+/** ffmpeg's JPEG qualities, the best first: the first one that fits is taken. */
+const JPEG_QUALITIES = [2, 4, 7, 11, 16, 23, 31] as const;
+
 /** One picture through ffmpeg ends well inside this. */
 const SCALE_DEADLINE_MS = 60_000;
 
@@ -61,9 +66,14 @@ function fillFilter(size: ArtSize): string {
  * `size`, or with no filter at all when `size` is null, for a candidate of
  * another format than the one wanted.
  */
-export function scaleArguments(source: string, target: string, size: ArtSize | null): string[] {
+export function scaleArguments(
+  source: string,
+  target: string,
+  size: ArtSize | null,
+  jpegQuality: number = JPEG_QUALITIES[0],
+): string[] {
   const filter = size === null ? [] : ["-vf", fillFilter(size)];
-  const quality = extname(target).toLowerCase() === ".png" ? [] : ["-q:v", "2"];
+  const quality = extname(target).toLowerCase() === ".png" ? [] : ["-q:v", String(jpegQuality)];
   return [
     "-hide_banner",
     "-loglevel",
@@ -94,11 +104,16 @@ async function isPng(path: string): Promise<boolean> {
   }
 }
 
-function throughFfmpeg(source: string, target: string, size: ArtSize | null): Promise<void> {
+function throughFfmpeg(
+  source: string,
+  target: string,
+  size: ArtSize | null,
+  jpegQuality?: number,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile(
       "ffmpeg",
-      scaleArguments(source, target, size),
+      scaleArguments(source, target, size, jpegQuality),
       { timeout: SCALE_DEADLINE_MS, killSignal: "SIGKILL" },
       (error, _stdout, stderr) => {
         if (error === null) resolve();
@@ -107,6 +122,23 @@ function throughFfmpeg(source: string, target: string, size: ArtSize | null): Pr
       },
     );
   });
+}
+
+/** Write the picture as a JPEG smaller than `bytesMax`, as good as that allows. */
+export async function jpegUnder(
+  source: string,
+  target: string,
+  size: ArtSize | null,
+  bytesMax: number,
+): Promise<void> {
+  let bytes = 0;
+  for (const quality of JPEG_QUALITIES) {
+    await throughFfmpeg(source, target, size, quality);
+    ({ size: bytes } = await stat(target));
+    if (bytes < bytesMax) return;
+  }
+  await rm(target);
+  throw new Error(`${source} is ${bytes} bytes as the smallest JPEG, not under ${bytesMax}`);
 }
 
 /** Decode the picture and keep nothing: a file that is cut off or is no picture is an error. */
@@ -143,6 +175,9 @@ export const scaleStill: ScaleStill = async (source, target, size) => {
   // A PNG kept at its own size is the candidate itself: copied whole, with
   // whatever its maker wrote into it, such as a record of where it came from.
   const whole = size === null && extname(target).toLowerCase() === ".png" && (await isPng(source));
+  if (extname(target).toLowerCase() === ".jpg") {
+    return jpegUnder(source, target, size, THUMBNAIL_BYTES_MAX);
+  }
   if (!whole) return throughFfmpeg(source, target, size);
   await decodes(source);
   await copyFile(source, target);

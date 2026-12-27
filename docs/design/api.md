@@ -315,7 +315,8 @@ interface ModelView {
   A cover is filed as `podcast_cover.png` at the size it was made: it is
   never scaled or cropped. A thumbnail is scaled to fill 1280x720 (cropped
   about the centre when its shape differs) and filed as
-  `video_thumbnail.jpg`. The one that has the name goes to `archive/` there, as
+  `video_thumbnail.jpg`, always smaller than 2,000,000 bytes, which is what
+  Riverside takes. The one that has the name goes to `archive/` there, as
   `podcast_cover_1.png` and so on. `still` must be a picture inside the
   episode's `yarpod/generated` folder: 403 for a file elsewhere, 404 for none.
   A set's body can have `from`, a still of the episode: each alternate is then

@@ -7,12 +7,20 @@
 // the size it was asked for); the real scaler on a
 // picture ffmpeg makes.
 import { execFile } from "node:child_process";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { ART, artNumberOf, newestArt, scaleArguments, scaleStill } from "../../src/server/art.ts";
+import {
+  ART,
+  artNumberOf,
+  jpegUnder,
+  newestArt,
+  scaleArguments,
+  scaleStill,
+  THUMBNAIL_BYTES_MAX,
+} from "../../src/server/art.ts";
 import { getJson, jobEnd, postJson, startServer, tempDir, type Harness } from "./helpers.ts";
 
 const run = promisify(execFile);
@@ -228,6 +236,33 @@ describe("the real scaler", () => {
       "/out/b.png",
     ]);
   });
+
+  it("keeps a thumbnail under the limit, at the best quality that fits, or makes none", async () => {
+    const dir = await tempDir("art-limit");
+    // Noise is the hardest picture there is for a JPEG.
+    const source = join(dir, "noise.png");
+    const noise = "color=gray:s=1672x941,noise=alls=100:allf=t";
+    await run(
+      "ffmpeg",
+      ["-loglevel", "error", "-f", "lavfi", "-i", noise, "-frames:v", "1", source],
+      { timeout: 30_000 },
+    );
+    const target = join(dir, "video_thumbnail.jpg");
+    const { size } = ART.thumbnail;
+    const bytes = async () => (await stat(target)).size;
+    await scaleStill(source, target, size);
+    expect(await bytes()).toBeLessThan(THUMBNAIL_BYTES_MAX);
+    await jpegUnder(source, target, size, Infinity);
+    const best = await bytes();
+    await jpegUnder(source, target, size, best);
+    const next = await bytes();
+    expect(next).toBeLessThan(best);
+    // One quality down, and no further than it has to go.
+    await jpegUnder(source, target, size, next + 1);
+    expect(await bytes()).toBe(next);
+    await expect(jpegUnder(source, target, size, 1000)).rejects.toThrow(/not under 1000/);
+    expect(await readdir(dir)).toEqual(["noise.png"]);
+  }, 60_000);
 
   it("files a PNG candidate as the cover byte for byte, with what its maker wrote into it", async () => {
     const dir = await tempDir("art-whole");
