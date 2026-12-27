@@ -51,8 +51,10 @@ const segment = (at: number, title: string, id = `segment-${at}`): SegmentDecisi
   ...base,
   id,
   kind: "segment",
+  stop: at * 24,
   at: at * 24,
   title,
+  audio: defaultCutAudio(),
   slot: {
     video: null,
     voiceOver: null,

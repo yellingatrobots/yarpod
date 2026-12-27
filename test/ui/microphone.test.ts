@@ -1,5 +1,6 @@
 // Exercise the picker through its DOM handlers with a stand-in server and recorder.
 import { afterEach, expect, it, vi } from "vitest";
+import { trimFocus } from "../../src/ui/keys.ts";
 import { voiceOver } from "../../src/ui/voice.ts";
 import { closing } from "../core/scenario.ts";
 import { show } from "./stage.ts";
@@ -59,6 +60,7 @@ async function picker(
       subscribe() {},
     },
     {
+      focus: trimFocus(),
       selected: () => closing(),
       notify: (message) => notices.push(message),
       state: () => show,

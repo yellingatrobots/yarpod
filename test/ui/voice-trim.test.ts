@@ -3,7 +3,7 @@ import { fc, test } from "@fast-check/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import { range } from "../../src/core/time.ts";
 import type { Decision, VoiceOver } from "../../src/core/types.ts";
-import { keyAction } from "../../src/ui/keys.ts";
+import { keyAction, trimFocus } from "../../src/ui/keys.ts";
 import { audition } from "../../src/ui/view.ts";
 import { moveVoice, voiceMoves, type Slotted } from "../../src/ui/voice-trim.ts";
 import { closing, media, segment, voiceOver } from "../core/scenario.ts";
@@ -135,6 +135,7 @@ function desk() {
     busy: false,
   };
   const moves = voiceMoves({
+    focus: trimFocus(),
     selected: () => world.selected,
     state: () => ({ ...screen, decisions: [world.selected] }),
     frame: () => world.frame,
@@ -294,6 +295,7 @@ it.each([
   const before = preview.frame();
   vi.useFakeTimers();
   const moves = voiceMoves({
+    focus: trimFocus(),
     selected: () => world.selected,
     state: () => world.state,
     frame: preview.frame,

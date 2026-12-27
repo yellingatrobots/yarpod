@@ -29,6 +29,7 @@ import type {
   Media,
   Part,
   ScreenShare,
+  SegmentDecision,
   SharePreset,
   ShowAssets,
   Slot,
@@ -385,28 +386,40 @@ function framesFromOf(value: unknown, where: string, fail: Fail): number {
   return value === 0 ? 0 : value;
 }
 
-/** One host's audio at a cut of `frames` frames: what he runs on or comes in early with is the cut's own. */
-function cutAudioOf(value: unknown, frames: Frame, where: string, fail: Fail): CutAudio {
+/**
+ * One host's audio where `frames` frames are removed, by a cut or by a segment (`by`): what
+ * he runs on or comes in early with is what was removed. At a cut he is one track: his
+ * audio does not start before it stops.
+ */
+function removedAudioOf(
+  value: unknown,
+  frames: Frame,
+  by: "cut" | "segment",
+  where: string,
+  fail: Fail,
+): CutAudio {
   const fields = fieldsOf(value, where, fail);
   const audio = {
     in: framesFromOf(fields["in"], `${where}.in`, fail),
     out: framesFromOf(fields["out"], `${where}.out`, fail),
   };
-  if (audio.in > audio.out) {
+  if (by === "cut" && audio.in > audio.out) {
     return fail(`${where}.in`, `is ${audio.in}, later than its out of ${audio.out}`);
   }
+  const removed = by === "cut" ? "of the cut" : "the segment removes";
   if (audio.in > frames) {
-    return fail(`${where}.in`, `is ${audio.in}, past the ${frames} frames of the cut`);
+    return fail(`${where}.in`, `is ${audio.in}, past the ${frames} frames ${removed}`);
   }
   if (audio.out < -frames) {
-    return fail(`${where}.out`, `is ${audio.out}, before the ${frames} frames of the cut`);
+    return fail(`${where}.out`, `is ${audio.out}, before the ${frames} frames ${removed}`);
   }
   return audio;
 }
 
 /**
- * One host's audio at a cut that is now `frames` frames long: what cutAudioOf would refuse
- * for the cut's length is pulled to the nearest value it accepts. An `in` that was not
+ * One host's audio at a cut that is now `frames` frames long: what the parser would refuse
+ * for the cut's length is pulled to the nearest value it accepts. It does the same for a
+ * segment and the frames that removes. An `in` that was not
  * later than its `out` stays so.
  */
 export function cutAudioInside(audio: CutAudio, frames: Frame): CutAudio {
@@ -424,8 +437,45 @@ function cutAudiosOf(
   const fields = fieldsOf(value, where, fail);
   const frames = lengthOf(range);
   return {
-    josh: cutAudioOf(fields["josh"], frames, `${where}.josh`, fail),
-    ian: cutAudioOf(fields["ian"], frames, `${where}.ian`, fail),
+    josh: removedAudioOf(fields["josh"], frames, "cut", `${where}.josh`, fail),
+    ian: removedAudioOf(fields["ian"], frames, "cut", `${where}.ian`, fail),
+  };
+}
+
+/**
+ * Each host's audio at a segment that removes `frames` frames. A segment stored before it
+ * had any has no `audio`: it is read as 0. An `in` may be later than its `out` here: over a
+ * video the two are heard at different frames. derive shortens them where no video plays.
+ */
+function segmentAudiosOf(
+  value: unknown,
+  frames: Frame,
+  where: string,
+  fail: Fail,
+): SegmentDecision["audio"] {
+  if (value === undefined) return defaultCutAudio();
+  const fields = fieldsOf(value, where, fail);
+  return {
+    josh: removedAudioOf(fields["josh"], frames, "segment", `${where}.josh`, fail),
+    ian: removedAudioOf(fields["ian"], frames, "segment", `${where}.ian`, fail),
+  };
+}
+
+/** A segment. One stored before it could remove anything has no `stop`: it stops where it is. */
+function segmentOf(
+  fields: Fields,
+  where: string,
+  fail: Fail,
+): Pick<SegmentDecision, "stop" | "at" | "title" | "slot" | "audio"> {
+  const at = frameOf(fields["at"], `${where}.at`, fail);
+  const stop = fields["stop"] === undefined ? at : frameOf(fields["stop"], `${where}.stop`, fail);
+  if (stop > at) return fail(`${where}.stop`, `is ${stop}, after its at of ${at}`);
+  return {
+    stop,
+    at,
+    title: textOf(fields["title"], `${where}.title`, fail),
+    slot: slotOf(fields["slot"], `${where}.slot`, fail),
+    audio: segmentAudiosOf(fields["audio"], at - stop, `${where}.audio`, fail),
   };
 }
 
@@ -493,13 +543,7 @@ function decisionOf(value: unknown, where: string, fail: Fail): Decision {
     case "coldOpen":
       return { ...base, kind, range: rangeOf(fields["range"], `${where}.range`, fail) };
     case "segment":
-      return {
-        ...base,
-        kind,
-        at: frameOf(fields["at"], `${where}.at`, fail),
-        title: textOf(fields["title"], `${where}.title`, fail),
-        slot: slotOf(fields["slot"], `${where}.slot`, fail),
-      };
+      return { ...base, kind, ...segmentOf(fields, where, fail) };
     case "cut": {
       const range = rangeOf(fields["range"], `${where}.range`, fail);
       return {
@@ -650,6 +694,46 @@ function decisionProblem(decision: Decision, episode: Episode): string | null {
   }
 }
 
+/**
+ * What is wrong with what a segment removes before it, or null: it is the show's, no cut
+ * removes any of it, and no other segment is in it or where it starts.
+ */
+function removedProblem(
+  segment: SegmentDecision,
+  show: Range,
+  cuts: readonly CutDecision[],
+  segments: readonly SegmentDecision[],
+): string | null {
+  const { id, stop, at } = segment;
+  const removed = { start: stop, end: at };
+  if (stop < show.start) return `segment "${id}" stops at frame ${stop}, before the show starts`;
+  const cut = cuts.find(({ range }) => overlaps(range, removed));
+  if (cut !== undefined) return `segment "${id}" removes frames that cut "${cut.id}" removes`;
+  const other = segments.find((each) => each.id !== id && contains(removed, each.at));
+  if (other === undefined) return null;
+  return `segment "${id}" removes the frame that segment "${other.id}" starts at`;
+}
+
+/** What is wrong with where the segments are and with what they remove, or null. */
+function segmentsProblem(
+  show: Range,
+  cuts: readonly CutDecision[],
+  segments: readonly SegmentDecision[],
+): string | null {
+  const ats = new Set<Frame>();
+  for (const segment of segments) {
+    if (!contains(show, segment.at)) return `segment "${segment.id}" is outside the show`;
+    if (cuts.some((cut) => contains(cut.range, segment.at))) {
+      return `segment "${segment.id}" is inside a cut`;
+    }
+    if (ats.has(segment.at)) return `two segments start at frame ${segment.at}`;
+    ats.add(segment.at);
+    const problem = removedProblem(segment, show, cuts, segments);
+    if (problem !== null) return problem;
+  }
+  return null;
+}
+
 function countProblem(count: number): string | null {
   if (count <= DECISIONS_MAX) return null;
   return `there are ${count} decisions, more than ${DECISIONS_MAX}`;
@@ -700,16 +784,7 @@ function rulesProblem(episode: Episode, decisions: readonly Decision[]): string 
     return `pictures "${picturePair[0]}" and "${picturePair[1]}" overlap`;
   }
 
-  const ats = new Set<Frame>();
-  for (const segment of segments) {
-    if (!contains(show.range, segment.at)) return `segment "${segment.id}" is outside the show`;
-    if (cuts.some((cut) => contains(cut.range, segment.at))) {
-      return `segment "${segment.id}" is inside a cut`;
-    }
-    if (ats.has(segment.at)) return `two segments start at frame ${segment.at}`;
-    ats.add(segment.at);
-  }
-  return null;
+  return segmentsProblem(show.range, cuts, segments);
 }
 
 /**

@@ -188,6 +188,8 @@ async function stingDesk() {
   const actions = {
     preview,
     selected: () => world.selected,
+    state: () => world.state,
+    busy: () => false,
     save,
     notify: (message: string) => world.notes.push(message),
   };
@@ -223,6 +225,27 @@ it("says nothing and plays nothing when the save is refused", async () => {
   expect(actions.preview.rate).toBe(0);
 });
 
+it.each(["recording", "selection", "revision"])(
+  "says nothing and plays nothing after a change during save: %s",
+  async (change) => {
+    const { actions, world } = await stingDesk();
+    let busy = false;
+    await moveSting({
+      ...actions,
+      busy: () => busy,
+      async save(next) {
+        await actions.save(next);
+        if (change === "recording") busy = true;
+        if (change === "selection") world.selected = main;
+        if (change === "revision") world.state = { ...state, revision: 3 };
+        return next;
+      },
+    });
+    expect(world.notes).toEqual([]);
+    expect(actions.preview.rate).toBe(0);
+  },
+);
+
 it("a loop that runs goes on from the top when the sting moves, through the sting's new place", async () => {
   const { preview, hearing, world, reach, settle } = await stage({
     transitionRoll: { before: 1, after: 2 },
@@ -243,6 +266,8 @@ it("a loop that runs goes on from the top when the sting moves, through the stin
   await moveSting({
     preview,
     selected: () => world.selected,
+    state: () => world.state,
+    busy: () => false,
     notify: (message) => world.notes.push(message),
     async save(next) {
       world.state = { ...screen(main, join, first, next), revision: 2 };

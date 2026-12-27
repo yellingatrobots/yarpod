@@ -67,12 +67,41 @@ Rules that go with it:
   host runs on or comes in early with is the cut's own). A stored cut with
   no `audio` is read as 0 for both hosts.
 - `derive` shortens what does not fit, as it does a cover's legs: a host's
-  audio never runs on or comes in early across another cut, a bumper or an
-  edge of the show, and never stops earlier or comes in later than the
-  stretch it is in is long. Cuts that touch are one join: the first one's
-  `in` and the last one's `out`.
+  audio never runs on or comes in early across another cut or an edge of the
+  show, and never stops earlier or comes in later than the stretch it is in
+  is long. Cuts that touch are one join: the first one's `in` and the last
+  one's `out`.
+- At a join where a bumper plays, what a host runs on with is heard over the
+  head of the video, and what he comes in early with under its tail (the
+  owner, 2026-12-27). Until then neither was heard there. The two together
+  are never longer than the video: they share it as cover legs share a
+  stretch. This holds for a cut that ends at a segment and for a segment's
+  own audio.
 - With every value 0 the timeline is, sound for sound, what it was before
   this work.
+
+## A segment's audio (2026-12-27)
+
+A segment has the same `audio`, and a `stop` (`SegmentDecision` in
+`src/core/types.ts`): `in` is from its `stop`, `out` from `at`, where the
+show starts again.
+
+- `parseDecisions` refuses a `stop` after `at` or before the show starts, an
+  `in` greater than the frames the segment removes, and an `out` less than
+  minus those frames. An `in` may be greater than its `out`: over a video
+  the two are heard at different frames. A stored segment with no `stop` and
+  no `audio` is read as `stop` equal to `at` and 0 for both hosts.
+- Without a video the segment is a plain cut, and `derive` shortens its audio
+  as it does a cut's: nothing runs on for longer than the host comes in late.
+- A segment that removes nothing and has no video is no join: its audio is
+  not heard. Where a cut ends at a segment that removes nothing, the cut is
+  the join and the segment's audio is not heard either.
+- `segmentLimits` in `src/core/segment-cut.ts` gives how far the Stop, the
+  Start and each value of the audio can go.
+- A cut that ends at a segment keeps a cut's rule that `in` is never after
+  `out`. There a host can run on over the bumper only as long as he also
+  comes in late after it, and come in early under it only as long as he
+  also stops early before it. A segment's own audio has no such tie.
 
 ## The interface
 
@@ -80,18 +109,30 @@ Rules that go with it:
   own host's sounds on the timeline, not the picture's cuts. A host who is
   silent near a join shows a gap; one who runs on or comes in early shows
   that audio there.
-- At a cut whose audio differs from the cut, each host's track marks where
-  his audio stops and where it starts.
-- The cut's inspector has, for each host, where his audio stops and starts,
+- At a cut or bumper where a host's audio differs from the picture, his
+  track marks where his audio stops and starts.
+- A cut or bumper has the same six controls in its own inspector. Stop and
+  Start are positions in the recording. Move both moves the whole segment.
+  A segment without a video has these controls only if it removes frames.
+  Otherwise it has just At. Watch and Review show how much it removes on
+  the segment itself, not as another cut.
+- The inspector shows where each host's audio stops and starts,
   with steppers: "Josh audio · Stop", "Josh audio · Start", and Ian's. The
   keys `1` to `6` pick one of six things: the cut's Stop and Start, Josh's
-  audio Stop and Start, Ian's audio Stop and Start. `T` switches within the
-  pair. The keys that move a cut's edge move the picked one (`Alt+←/→` a
-  frame, with `Shift` five; `E` puts it at the playhead). A move of a host's
-  audio changes the value and plays nothing; a loop that is running goes on
-  from the top. A move is held where more of it would not be heard.
-- A button, "Put audio back at the cut", sets a cut's audio to 0 for both
-  hosts and says what the four values were. No key does it.
+  audio Stop and Start, Ian's audio Stop and Start. `7`, `8` and `9` pick
+  the voice-over's In, Out and Position. `T` switches within the picked
+  pair or cycles through the three voice-over values. Only one row lights
+  up. `Alt+←/→` moves it a frame, with `Shift` five. `E` sets it at the
+  playhead. A move stops where more would not be heard. It starts no
+  playback. A running loop goes on from the top.
+- Where a cut ends at a bumper's Stop, adjust the audio Stop on that cut.
+  If the bumper removes nothing, adjust the audio Start there too.
+- On a bumper, Uncut (`U`) plays the show without the segment. Cut only
+  (`C`) plays just the frames it removes and is unavailable if it removes
+  none. Around (`A`) and Preview play the transition. `R` loops the
+  current pass.
+- A button, "Put audio back at the cut", sets both hosts' audio to 0 on
+  the cut or bumper and says what the four values were. No key does it.
 
 ## Assumed, for the owner to review
 

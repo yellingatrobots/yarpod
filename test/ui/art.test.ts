@@ -4,7 +4,7 @@
 // Method: the markup the panel builds, read as text; no browser.
 import { expect, it } from "vitest";
 import type { Candidate, StillsSet } from "../../src/ui/api.ts";
-import { emptyArt, emptySlot } from "../../src/core/index.ts";
+import { defaultCutAudio, emptyArt, emptySlot } from "../../src/core/index.ts";
 import type { Decision } from "../../src/core/types.ts";
 import {
   artFiled,
@@ -101,7 +101,9 @@ const segment: Decision = {
   kind: "segment",
   origin: "proposer",
   reason: "",
+  stop: 100,
   at: 100,
+  audio: defaultCutAudio(),
   title: "Stocks",
   slot: emptySlot(),
 };

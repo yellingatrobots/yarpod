@@ -14,7 +14,8 @@ import type { State } from "../../src/ui/timeline.ts";
 
 const base = { origin: "proposer", reason: "" } as const;
 function segment(at: number, title: string): SegmentDecision {
-  return { ...base, kind: "segment", id: `segment-${at}`, at, title, slot: emptySlot() };
+  const [id, slot, audio] = [`segment-${at}`, emptySlot(), defaultCutAudio()];
+  return { ...base, kind: "segment", id, stop: at, at, title, slot, audio };
 }
 function cut(start: number, end: number): CutDecision {
   return {

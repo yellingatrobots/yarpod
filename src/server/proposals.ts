@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { assert } from "../core/assert.ts";
 import type { StoredEvent } from "../core/events.ts";
 import { MUSIC_HEAD_FRAMES_DEFAULT } from "../core/rules.ts";
+import { segmentAt } from "../core/segment-cut.ts";
 import { contains } from "../core/time.ts";
 import type { Decision, Slot } from "../core/types.ts";
 
@@ -145,22 +146,29 @@ export function isFilled(slot: Slot): boolean {
 
 /**
  * The frame nearest to `at` where a segment can stand among these decisions:
- * in the show, in no cut, and where no other segment starts. `at` itself when
- * there is none, for the parser to say what is wrong.
+ * in the show, in no cut, in nothing another segment removes, and where no
+ * other segment starts. `at` itself when there is none, for the parser to say
+ * what is wrong.
  */
 function placeNear(at: number, decisions: readonly Decision[]): number {
   const show = decisions.find((decision) => decision.kind === "show");
   if (show === undefined) return at;
-  const cuts = decisions.filter((decision) => decision.kind === "cut");
+  // What a segment removes before it is no place for another, as a cut is none.
+  const removed = decisions.flatMap((decision) => {
+    if (decision.kind === "cut") return [decision.range];
+    if (decision.kind !== "segment" || decision.stop === decision.at) return [];
+    return [{ start: decision.stop, end: decision.at }];
+  });
   const taken = new Set(
     decisions.flatMap((decision) => (decision.kind === "segment" ? [decision.at] : [])),
   );
   const { start, end } = show.range;
   const inShow = (frame: number) => start <= frame && frame < end;
   const free = (frame: number) =>
-    inShow(frame) && !taken.has(frame) && !cuts.some(({ range }) => contains(range, frame));
-  // The nearest free frame is `at`, or beside the show's edge, a cut's edge or a run of segments.
-  const edges = [at, start, end - 1, ...cuts.flatMap(({ range }) => [range.start - 1, range.end])];
+    inShow(frame) && !taken.has(frame) && !removed.some((range) => contains(range, frame));
+  if (free(at)) return at;
+  // The nearest free frame is beside `at`, the show's edge, a cut's edge or a run of segments.
+  const edges = [at, start, end - 1, ...removed.flatMap((range) => [range.start - 1, range.end])];
   const near: number[] = [];
   for (const edge of edges) {
     for (let step = 0; step <= taken.size; step += 1) near.push(edge - step, edge + step);
@@ -196,17 +204,19 @@ function freeId(id: string, taken: ReadonlySet<string>): string {
   throw new Error(`assertion failed: no free id for ${id}`);
 }
 
-/** The decisions with each segment that cannot stand where it is moved to the nearest frame where it can. */
+/**
+ * The decisions with each segment that cannot stand where it is moved to the nearest frame
+ * where it can, and with what it removes shortened where that reaches into a cut or over
+ * another segment.
+ */
 export function refitSegments(decisions: readonly Decision[]): Decision[] {
   let result = [...decisions];
   for (const decision of decisions) {
     if (decision.kind !== "segment") continue;
-    const at = placeNear(
-      decision.at,
-      result.filter(({ id }) => id !== decision.id),
-    );
-    if (at === decision.at) continue;
-    result = result.map((each) => (each.id === decision.id ? { ...decision, at } : each));
+    const others = result.filter(({ id }) => id !== decision.id);
+    const fitted = segmentAt(others, decision, placeNear(decision.at, others));
+    if (fitted.at === decision.at && fitted.stop === decision.stop) continue;
+    result = result.map((each) => (each.id === decision.id ? fitted : each));
   }
   return result;
 }
@@ -229,7 +239,9 @@ export function keepSlotted(
   }
   const id = freeId(kept.id, new Set(decisions.map((decision) => decision.id)));
   const placed =
-    kept.kind === "segment" ? { ...kept, id, at: placeNear(kept.at, decisions) } : { ...kept, id };
+    kept.kind === "segment"
+      ? segmentAt(decisions, { ...kept, id }, placeNear(kept.at, decisions))
+      : { ...kept, id };
   return { decisions: [...decisions, placed], id };
 }
 

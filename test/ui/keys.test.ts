@@ -12,11 +12,14 @@ import {
   leavesPage,
   pickEdge,
   repeatsWhileHeld,
+  trimFocus,
   trimTarget,
 } from "../../src/ui/keys.ts";
 import { closing, cut, segment } from "../core/scenario.ts";
 
 const page = readFileSync(new URL("../../src/ui/index.html", import.meta.url), "utf8");
+/** As the page starts: the cut's editor has T, E and the arrows on a bumper that shows both. */
+const focus = trimFocus();
 
 it("has no action for a key outside the map, nor for a name every object has", () => {
   expect(keyAction("q")).toBeNull();
@@ -42,13 +45,13 @@ it("picks any cut edge directly, with T switching only that pair", () => {
   const edges = ["start", "end", "josh-in", "josh-out", "ian-in", "ian-out"] as const;
   for (const [index, edge] of edges.entries()) {
     const action = keyAction(String(index + 1))!;
-    expect(trimTarget(action, d, false)).toBe("cut");
-    expect(trimTarget(action, d, true)).toBe("busy");
-    expect(trimTarget(action, closing(), false)).not.toBe("voice");
+    expect(trimTarget(action, d, false, focus)).toBe("cut");
+    expect(trimTarget(action, d, true, focus)).toBe("busy");
+    expect(trimTarget(action, closing(), false, focus)).not.toBe("voice");
     for (const previous of edges) expect(pickEdge(previous, action)).toBe(edge);
     expect(pickEdge(edge, keyAction("t")!)).toBe(edges[index ^ 1]);
   }
-  expect(trimTarget("reset-audio", d, false)).toBe("cut");
+  expect(trimTarget("reset-audio", d, false, focus)).toBe("cut");
 });
 
 it("keeps every Alt+digit from the browser and picks with Alt still held", () => {
@@ -136,10 +139,12 @@ it("routes only editing keys to slots or cuts, never to either during recording"
   ];
   for (const decision of [closing(), segment("first", 0), cut("join", 20, 40)]) {
     for (const action of actions) {
-      expect(trimTarget(action!, decision, false)).toBe(decision.kind === "cut" ? "cut" : "voice");
-      expect(trimTarget(action!, decision, true)).toBe("busy");
+      expect(trimTarget(action!, decision, false, focus)).toBe(
+        decision.kind === "cut" ? "cut" : "voice",
+      );
+      expect(trimTarget(action!, decision, true, focus)).toBe("busy");
     }
-    expect(trimTarget("forward", decision, false)).toBeNull();
+    expect(trimTarget("forward", decision, false, focus)).toBeNull();
   }
 });
 

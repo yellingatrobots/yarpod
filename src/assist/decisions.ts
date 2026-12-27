@@ -185,9 +185,11 @@ function segmentsOf(
         kind: "segment",
         id: `segment-${at}`,
         origin: "proposer",
+        stop: at,
         at,
         title,
         slot: emptySlot(),
+        audio: defaultCutAudio(),
         reason: line(item.reason),
       });
     }

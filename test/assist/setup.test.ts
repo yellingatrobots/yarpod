@@ -21,7 +21,8 @@ import { program } from "./program.ts";
 
 const base = { origin: "user", reason: "not part of the transcript" } as const;
 function segment(at: number): Decision {
-  return { ...base, id: `s${at}`, kind: "segment", at, title: "private title", slot: emptySlot() };
+  const [title, slot, audio] = ["private title", emptySlot(), defaultCutAudio()];
+  return { ...base, id: `s${at}`, kind: "segment", stop: at, at, title, slot, audio };
 }
 function show(end: number): Decision {
   return { ...base, id: "show", kind: "show", range: range(0, end) };

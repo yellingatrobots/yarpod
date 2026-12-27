@@ -103,7 +103,18 @@ export function slot(video: Media | null = null): Slot {
 }
 
 export function segment(id: string, at: Frame, title: string, filled: Slot = slot()): Decision {
-  return { id, kind: "segment", origin: "user", reason: "", at, title, slot: filled };
+  const audio = defaultCutAudio();
+  return {
+    id,
+    kind: "segment",
+    origin: "user",
+    reason: "",
+    stop: at,
+    at,
+    title,
+    slot: filled,
+    audio,
+  };
 }
 
 export function closing(filled: Slot = slot()): Decision {

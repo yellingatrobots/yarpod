@@ -268,12 +268,13 @@
         ><button data-act="close" data-icon="close" aria-label="Close"></button>
       </div>
       <p>
-        The clock and waveforms follow the monitor. Marks and the cut’s Stop / Start refer to the
-        recording: the show stops at Stop and starts again at Start. Each host’s audio has a Stop
-        and a Start of its own. Their numbers are frames from the cut’s: negative is earlier,
-        positive is later. To run on, move Start later first. To come in early, move Stop earlier
-        first. Position is how far into the slot the voice-over starts. All timings use 24 frames
-        per second. Use Tracks to show or hide picture and sound without changing playback. Click a
+        The clock and waveforms follow the monitor. Marks, Stop and Start refer to the recording.
+        The show stops at Stop and resumes at Start. At a bumper the video plays between them. Move
+        both puts the segment at a new Start and takes its cut along. Each host’s audio is in frames
+        from Stop and Start: negative is earlier, positive is later. On a cut, move Start later
+        first to run on, or Stop earlier first to come in early. On a bumper, either can move on its
+        own. Position is how far into the slot the voice-over starts. All timings use 24 frames per
+        second. Use Tracks to show or hide picture and sound without changing playback. Click a
         block to seek and inspect its decision.
       </p>
       <dl>
@@ -296,16 +297,23 @@
         <dt>↑ ↓ [ ]</dt>
         <dd>Previous / next decision</dd>
         <dt>U C A Shift+K</dt>
-        <dd>Uncut / cut only / around the join (A or Shift+K)</dd>
+        <dd>
+          Uncut / cut only / around the join (A or Shift+K). On a bumper, U leaves out the whole
+          transition, C plays only what it removes and A previews it.
+        </dd>
         <dt>1 2 Alt+1 Alt+2</dt>
-        <dd>Pick the cut’s Stop / Start</dd>
+        <dd>Pick Stop / Start on a cut or bumper</dd>
         <dt>3 4 Alt+3 Alt+4</dt>
         <dd>Pick Josh audio · Stop / Start</dd>
         <dt>5 6 Alt+5 Alt+6</dt>
         <dd>Pick Ian audio · Stop / Start. For a later start, press 6 then Alt+→.</dd>
+        <dt>7 8 9 Alt+7 Alt+8 Alt+9</dt>
+        <dd>
+          Pick voice-over In / Out / Position. The highlighted row takes the arrows with Alt and E.
+        </dd>
         <dt>T</dt>
         <dd>
-          Switch Stop / Start for the cut or picked host, or In / Out / Position on a voice-over
+          Switch within the picked Stop / Start pair or cycle through the three voice-over rows
         </dd>
         <dt>Alt+← Alt+→</dt>
         <dd>

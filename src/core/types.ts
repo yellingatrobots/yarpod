@@ -178,18 +178,34 @@ export type ShowDecision = DecisionBase & { readonly kind: "show"; readonly rang
 /** A stretch played before the opening credits. At most one. */
 export type ColdOpenDecision = DecisionBase & { readonly kind: "coldOpen"; readonly range: Range };
 
-/** A segment starts here. Its slot's video, when chosen, plays at this point. */
+/**
+ * A segment starts here. Its slot's video, when chosen, plays at this point.
+ * A segment is also a cut of its own, without a cover: the show stops at its
+ * Stop, the video plays, and the show starts again at `at`.
+ */
 export type SegmentDecision = DecisionBase & {
   readonly kind: "segment";
+  /**
+   * Its Stop: the show stops here before the segment. Never after `at`, and equal to it
+   * while nothing is removed. The frames from here to `at` are removed, as a cut's are.
+   */
+  readonly stop: Frame;
+  /** Where the segment is, and its Start: the show starts again here. */
   readonly at: Frame;
   readonly title: string;
   readonly slot: Slot;
+  /**
+   * Each host's audio at this segment, as at a cut: `in` from `stop`, `out` from `at`.
+   * Both 0 for both hosts: the audio stops and starts where the picture does.
+   */
+  readonly audio: Readonly<Record<HostId, CutAudio>>;
 };
 
 /**
  * Where one host's audio is cut, in frames from the cut's own Stop and Start:
  * the start and the end of its range. Negative is earlier, positive is later,
  * 0 is the cut's own frame. On the screen `in` is his Stop and `out` his Start.
+ * A segment has one too, from its own Stop and Start.
  */
 export interface CutAudio {
   /** His audio from before the cut stops this many frames after the cut's Stop. */

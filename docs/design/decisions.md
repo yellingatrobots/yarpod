@@ -102,6 +102,23 @@ owner then watches the show down and changes what he disagrees with.
     2026-12-23): one that a cut covers, or that is within half a second of
     its Stop or Start, goes to the cut's Start, with no frame between them,
     and stays there when the cut is trimmed.
+    A segment is a cut of its own too (the owner, 2026-12-27: "the same
+    controls as a cut, except the middle portion is the video/vo"). It has a
+    Stop, where the show stops before the bumper, and its Start is where the
+    segment is. The frames between them are removed, and each host's audio
+    has a Stop and a Start of its own there. A segment that removes frames is
+    at a cut already: it does not go to another cut that is only near. One
+    that a cut covers goes to that cut's Start and removes nothing more: the
+    cut does. A cut that starts in what a segment removes starts at that
+    segment's Stop, so that no frame comes back. A segment that is moved
+    takes what it removes along, shortened where a cut or another segment is
+    in the way.
+    The bumper's inspector has the cut's six controls. `1` and `2` pick Stop
+    and Start. `3` and `4` pick Josh's audio, `5` and `6` Ian's. `7`, `8` and
+    `9` pick the voice-over's In, Out and Position. `T` switches within the
+    pair or cycles through the voice-over. `Alt+←/→` moves the highlighted
+    value by a frame, or five with `Shift`. `E` sets it at the playhead.
+    Move both moves the whole segment. Preview plays the transition.
     Cuts that overlap become one cut (the owner, 2026-12-24). Under a cover
     the picture can change some frames after the sound, or before it: the
     host's picture runs on into what the cut removed.
@@ -206,15 +223,22 @@ bumpers inserted, closing.
 - **Opening** [01, 04]: its picture plays 417 frames; the show starts on the
   next frame; its sound plays 529 frames, the last 112 under the show.
 - **Segment** [13]: where a segment's slot has a video, the conversation
-  stops, the video plays in full, and the conversation resumes on the frame
-  it stopped. The hosts are silent under it. Music: the head of the music
+  stops, the video plays in full, and the conversation resumes at the
+  segment. It stops at the segment's Stop: on the frame it resumes at, unless
+  the segment removes the frames between the two, as a cut without a cover
+  does. The hosts are silent under the video, but for a host whose audio
+  runs on over its head or comes in early under its tail
+  (`docs/design/cut-audio.md`). A segment without a video still removes what
+  is between its Stop and itself; one that removes nothing is only a mark.
+  No cut removes a frame that a segment removes, and no other segment is in
+  those frames or where they start. Music: the head of the music
   file from frame 7 for `musicHeadFrames`, then its ending (128 frames from
   frame 5322), starting with the picture, so it runs on under the hosts.
   The voice-over starts 8 frames in unless the owner slid it, and plays from its In to its Out (`docs/design/bumper-audio.md`). Both play at their own level: the music file as it is was measured 10 dB under the voice.
 - **Cut** [04]: the range is removed from picture and sound. Each host's sound can stop and start at frames of its own, in sync on both sides (`docs/design/cut-audio.md`). With a cover,
   the last frames before it show one host alone and the first frames after
   it the other. A cover leg never crosses another cut, a bumper or the edge
-  of the show; it is shortened to fit. The frames between two cuts that are close are shared between their legs, never shown twice. Cuts that touch are one join: the first one's host before it, the last one's after it, and never the same host on both sides.
+  of the show; it is shortened to fit. The frames between two cuts that are close are shared between their legs, never shown twice. Cuts that touch are one join: the first one's host before it, the last one's after it, and never the same host on both sides. What a segment removes counts as a cut here: a cut that ends at a segment's Stop is one join with it. Where a cut ends at a segment that removes nothing, the cut is the join, and the audio that is heard there is the cut's.
 - **Picture**: two-up by default; a share's layout while a share has been
   active for at least 96 frames; a picture override wins over both, and over
   a cover.

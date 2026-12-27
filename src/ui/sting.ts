@@ -36,16 +36,25 @@ export function stingAt(state: State, selected: Decision, frame: Frame): Segment
   return { ...bumper, slot: { ...bumper.slot, musicHeadFrames } };
 }
 
-/** Put the sting at the playhead, on the preview clock, and say where it is. It plays nothing. */
+/**
+ * Put the sting at the playhead, on the preview clock. It plays nothing. It says where the
+ * sting is only if the save still owns the edit: no recording began meanwhile, the
+ * selection is the same, and no newer revision replaced what was saved.
+ */
 export async function moveSting(actions: {
   preview: { readonly state: State; frame: () => Frame };
   selected: () => Decision;
+  state: () => State;
+  busy: () => boolean;
   save: (next: SegmentDecision) => Promise<Decision | undefined>;
   notify: (message: string) => void;
 }) {
-  const next = stingAt(actions.preview.state, actions.selected(), actions.preview.frame());
+  const selected = actions.selected();
+  const next = stingAt(actions.preview.state, selected, actions.preview.frame());
   if (typeof next === "string") return actions.notify(next);
   const accepted = await actions.save(next);
-  if (accepted?.kind === "segment")
-    actions.notify(`Sting at ${timecode(accepted.slot.musicHeadFrames)} into the bumper.`);
+  if (accepted?.kind !== "segment" || actions.busy() || actions.selected().id !== selected.id)
+    return;
+  if (!actions.state().decisions.includes(accepted)) return;
+  actions.notify(`Sting at ${timecode(accepted.slot.musicHeadFrames)} into the bumper.`);
 }

@@ -1,4 +1,5 @@
 import { outOfCuts } from "../core/around.ts";
+import { segmentAt } from "../core/segment-cut.ts";
 import {
   COVER_LEG_FRAMES_DEFAULT,
   MUSIC_HEAD_FRAMES_MIN,
@@ -7,7 +8,7 @@ import {
 import { FRAME_RATE, lengthOf } from "../core/time.ts";
 import { HOSTS, type CutDecision, type Decision, type Layout, type Slot } from "../core/types.ts";
 import { CAST_LINE, castMark } from "./cast.ts";
-import { heardTiming } from "./cut-audio.ts";
+import { heardTiming, trimOf } from "./cut-audio.ts";
 import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
 import { VARIETY_FIELD } from "./variety.ts";
@@ -50,7 +51,7 @@ function timing(label: string, field: Edge | "at", value: number, cut = false) {
     ${nudge(1, icon("right"), "One frame later")}${nudge(step, `+${text}`, `${amount} later`)}
     <button class="here" title="Set to playhead" aria-label="Set ${label} to playhead">${icon("pin")}</button></div>`;
 }
-function cutTimings(cut: ReturnType<typeof heardTiming>) {
+function cutTimings(cut: ReturnType<typeof heardTiming>, segment: boolean) {
   const audio = HOSTS.map(
     (host) => `<div class="audio-pair ${host}">
     ${timing(`${hostName[host]} audio · Stop`, `${host}-in`, cut.audio[host].in, true)}
@@ -62,6 +63,7 @@ function cutTimings(cut: ReturnType<typeof heardTiming>) {
     <div class="edge-words"><span data-words="before" title="Kept before"></span><del data-words="first" title="First removed"></del></div>
     ${timing("Start", "end", cut.range.end, true)}
     <div class="edge-words"><del data-words="last" title="Last removed"></del><span data-words="after" title="Kept after"></span></div>
+    ${segment ? timing("Move both", "at", cut.range.end) : ""}
     <div class="row audio-heading"><small>Frames from the cut</small>
       <button data-act="reset-audio" title="Put both hosts’ audio back at the cut’s Stop and Start">Put audio back at the cut</button>
     </div>
@@ -79,7 +81,8 @@ function pictureChange(offset: number, most: number) {
 function choice(name: string, label: string, options: readonly string[], selected: string) {
   return `<label class="row"><b>${label}</b><select name="${name}">${options.map((value) => `<option ${selected === value ? "selected" : ""}>${esc(value)}</option>`).join("")}</select></label>`;
 }
-function slotEditor({ kind, slot }: Extract<Decision, { slot: Slot }>) {
+function slotEditor(d: Extract<Decision, { slot: Slot }>) {
+  const { kind, slot } = d;
   const prompt = (
     name: Prompt,
     label: string,
@@ -87,7 +90,7 @@ function slotEditor({ kind, slot }: Extract<Decision, { slot: Slot }>) {
     <button data-slot="${name}">${enhanceLabel(false)}</button><button data-undo="${name}">Undo</button></div>
     <textarea id="${name}" name="${name}" maxlength="20000" rows="2"${name === "stillPrompt" ? ` ${castMark("normal")}` : ""}>${esc(slot[name])}</textarea>${name === "stillPrompt" ? CAST_LINE : ""}`;
   return `<section id="voice" aria-label="Voice-over"></section>
-    ${slot.voiceOver ? `<section class="listen">${rollControls()}</section>` : ""}
+    ${slot.voiceOver && !trimOf(d) ? `<section class="listen">${rollControls()}</section>` : ""}
     <section class="slot"><div id="setup"></div>${prompt("stillPrompt", "Still prompt")}
     <div class="stills-ask"><button class="soft" data-slot="stills"></button>${countField(STILLS_COUNT_DEFAULT)}</div>${VARIETY_FIELD}
     <p id="stills-status" class="stills-status" role="status"></p>
@@ -182,17 +185,17 @@ export function inspector(state: State, d: Decision, extras = "") {
     d.kind === "segment"
       ? `<input name="title" aria-label="Segment title" value="${esc(d.title)}">`
       : "";
-  const positions =
-    d.kind === "segment"
+  const join = trimOf(d);
+  const positions = join
+    ? cutTimings(heardTiming(state, join), join.kind === "segment")
+    : d.kind === "segment"
       ? timing("At", "at", d.at)
-      : d.kind === "cut"
-        ? cutTimings(heardTiming(state, d))
-        : "range" in d
-          ? timing("In", "start", d.range.start) + timing("Out", "end", d.range.end)
-          : "";
+      : "range" in d
+        ? timing("In", "start", d.range.start) + timing("Out", "end", d.range.end)
+        : "";
   const preview =
     d.kind === "cut" ? "" : `<button data-act="preview">${icon("play")}Preview</button>`;
-  return `<div class="editor">${d.reason ? `<p>${esc(d.reason)}</p>` : ""}${title}${d.kind === "cut" ? listenControls() : ""}${positions}${extras}${controls(state, d)}
+  return `<div class="editor">${d.reason ? `<p>${esc(d.reason)}</p>` : ""}${title}${join ? listenControls(join) : ""}${positions}${extras}${controls(state, d)}
     <div class="actions">${preview}<button data-act="loop" title="Loop (R)"></button>
     ${d.kind === "show" ? "" : `<button data-act="remove" title="Remove decision">${icon("trash")}${d.kind === "cut" ? "Restore" : "Remove"}</button>`}</div></div>`;
 }
@@ -311,7 +314,7 @@ export function bindInspector(
   function typed(input: HTMLInputElement) {
     const field = input.closest<HTMLElement>(".timing")?.dataset.field;
     if (field === undefined) return;
-    if (selected.kind === "cut" && isEdge(field)) return actions.typed(field, input);
+    if (trimOf(selected) && isEdge(field)) return actions.typed(field, input);
     const now = endpoint(field);
     if (now === null) throw Error(`Unexpected decision endpoint: ${field}`);
     const to = takeTyped(input, now, actions.notify);
@@ -325,16 +328,14 @@ export function bindInspector(
     if (d.kind === "segment") {
       const at = outOfCuts(state.decisions, to);
       if (at !== to) actions.notify("That is inside a cut: the segment starts right at its Start.");
-      return at === d.at ? d : actions.put({ ...d, at });
+      // What it removes before it goes with it.
+      return at === d.at ? d : actions.put(segmentAt(state.decisions, d, at));
     }
     if (!("range" in d)) throw Error("Missing decision endpoint");
     return actions.put({ ...d, range: { ...d.range, [field]: to } });
   }
   async function move(d: Decision, field: string, button: HTMLElement) {
-    if (d.kind === "cut") {
-      if (!isEdge(field)) throw Error(`Unexpected cut edge: ${field}`);
-      return actions.trim(field, button);
-    }
+    if (trimOf(d) && isEdge(field)) return actions.trim(field, button);
     if (field !== "at" && field !== "start" && field !== "end")
       throw Error(`Unexpected decision endpoint: ${field}`);
     const current =

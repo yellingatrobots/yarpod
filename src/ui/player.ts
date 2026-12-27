@@ -30,6 +30,8 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
   let rate = 0;
   let pass: Range | null = null;
   let looping = false;
+  /** Set while a pass is being fetched. Every stop takes it away, and that pass does not start. */
+  let awaited: object | null = null;
   let reverseStamp = 0;
   let media: MediaSource | undefined;
   let buffers: Record<Track, SourceBuffer> | undefined;
@@ -50,6 +52,7 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
   function pause() {
     sound.stop();
     rate = 0;
+    awaited = null;
     video.pause();
   }
   function fail(error: unknown) {
@@ -279,8 +282,23 @@ export function player(video: HTMLVideoElement, initial: State, report: (message
       looping = false;
     },
     toggle() {
-      if (rate) pause();
+      // A pass that is on its way counts as playing: Space stops it too.
+      if (rate || awaited) pause();
       else play();
+    },
+    /**
+     * Stop, to wait for a pass that is being fetched. The answer says whether that pass
+     * may still start: not after a pause, a seek or any other stop, and not once another
+     * pass is awaited.
+     */
+    standBy() {
+      pause();
+      const mine = (awaited = {});
+      return () => awaited === mine;
+    },
+    /** The pass that was awaited is here, or will not come. */
+    standDown() {
+      awaited = null;
     },
     audition(span: Range, repeat: boolean, stop = false) {
       seek(span.start);

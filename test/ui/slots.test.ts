@@ -6,7 +6,7 @@
 // takes what is written to it, a stand-in list of sets, and jobs that keep
 // what they were asked to start.
 import { afterEach, expect, it, vi } from "vitest";
-import { emptySlot } from "../../src/core/index.ts";
+import { defaultCutAudio, emptySlot } from "../../src/core/index.ts";
 import type { Decision, SegmentDecision } from "../../src/core/types.ts";
 import type { Model, StillsSet } from "../../src/ui/api.ts";
 import type { Jobs } from "../../src/ui/jobs.ts";
@@ -25,7 +25,9 @@ const segment: SegmentDecision = {
   kind: "segment",
   origin: "user",
   reason: "",
+  stop: 10,
   at: 10,
+  audio: defaultCutAudio(),
   title: "The Tax Audit",
   slot: { ...emptySlot(), stillPrompt: "A hand lifts a robot.", motionPrompt: "It rises." },
 };

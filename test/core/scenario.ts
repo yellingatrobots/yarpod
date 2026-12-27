@@ -142,7 +142,8 @@ export const voiceOver = (recorded: Media, parts: Partial<VoiceOver> = {}): Voic
   };
 };
 export const segment = (id: string, at: Frame, parts: Partial<Slot> = {}): SegmentDecision => {
-  return { ...base, id, kind: "segment", at, title: id, slot: slot(parts) };
+  const audio = defaultCutAudio();
+  return { ...base, id, kind: "segment", stop: at, at, title: id, slot: slot(parts), audio };
 };
 export const closing = (parts: Partial<Slot> = {}, id = "closing"): ClosingDecision => {
   return { ...base, id, kind: "closing", slot: slot(parts) };

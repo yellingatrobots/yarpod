@@ -911,7 +911,9 @@ aside {
   margin-top: 3px;
 }
 .cut .item small,
-.card.cut small {
+.card.cut small,
+.segment .item small,
+.card.segment small {
   white-space: normal;
   text-wrap: balance;
   line-height: 1.4;
@@ -1063,7 +1065,10 @@ aside {
 }
 .audio-pair .timing {
   display: grid;
-  grid-template-columns: minmax(114px, 1fr) 9% 8% minmax(42px, auto) 8% 9% 8%;
+  grid-template-columns: minmax(max-content, 1fr) 8% 7% minmax(44px, 0.5fr) 7% 8% 7%;
+}
+.board .trim-controls .timing button {
+  padding-inline: 3px;
 }
 .audio-pair button {
   padding: 5px 2px;

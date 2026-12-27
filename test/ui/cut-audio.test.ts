@@ -29,6 +29,10 @@ function screen(decisions: Decision[], recording: Episode = episode): State {
     timeline: derive(recording, decisions),
   };
 }
+/** These desks hold cuts only: a segment saved here is a fault of the test. */
+async function noSegment(): Promise<never> {
+  throw Error("No segment is trimmed here");
+}
 function desk(initial = original, others?: Decision[], recording?: Episode) {
   let current = initial;
   const saves: CutDecision[] = [];
@@ -36,6 +40,7 @@ function desk(initial = original, others?: Decision[], recording?: Episode) {
   const moves = gather({
     state: () => screen([current, ...(others ?? [show(0, 500)])], recording),
     changed() {},
+    saveSegment: noSegment,
     notify: (message) => notes.push(message),
     async save(base, range, audio) {
       const next = { ...base, range, audio };
@@ -221,13 +226,14 @@ it("shows and steps from what plays, not a stored excess", async () => {
   expect(saves[0]?.audio.ian.out).toBe(9);
 });
 
-it("an unheard run-on at a bumper does not block a step back from the displayed Start", async () => {
+it("a run-on heard over a bumper holds the Start at the Stop, as at any cut", async () => {
   const base = { ...original, audio: { ...original.audio, ian: { in: 10, out: 10 } } };
   const bumper = segment("bumper", 120, { video: media("/clip.mp4", 24) });
-  const { moves, saves } = desk(base, [show(0, 500), bumper]);
+  const { moves, saves, notes } = desk(base, [show(0, 500), bumper]);
   moves.move(base, { edge: "ian-out", by: -1 });
   await vi.advanceTimersByTimeAsync(500);
-  expect(saves[0]?.audio.ian).toEqual({ in: 0, out: 9 });
+  expect(saves).toEqual([]);
+  expect(notes).toHaveLength(1);
 });
 
 it("a step during a picture overshoot keeps that host's other edge", async () => {
@@ -308,15 +314,19 @@ it("does not save a new audio offset on an edge the final picture made internal"
   expect(notes.pop()).toMatch(/heard/);
 });
 
-it("cannot run on or come in early across a bumper at Start", async () => {
-  const bumper = segment("bumper", 120, { video: media("/clip.mp4", 24) });
-  const audio = { josh: { in: -10, out: 0 }, ian: { in: 0, out: 10 } };
+it("runs on and comes in early over a bumper at Start, no further than the bumper is long", async () => {
+  const bumper = segment("bumper", 120, { video: media("/clip.mp4", 12) });
+  const audio = { josh: { in: -18, out: 0 }, ian: { in: 0, out: 18 } };
   const base = { ...original, audio };
   const { moves, saves, notes } = desk(base, [show(0, 500), bumper]);
   moves.move(base, { edge: "ian-in", by: 5 });
   moves.move(base, { edge: "josh-out", by: -5 });
+  moves.move(base, { edge: "ian-in", by: 9 });
+  moves.move(base, { edge: "josh-out", by: -9 });
   await vi.advanceTimersByTimeAsync(500);
-  expect(saves).toEqual([]);
+  expect(saves).toEqual([
+    { ...base, audio: { josh: { in: -18, out: -12 }, ian: { in: 12, out: 18 } } },
+  ]);
   expect(notes).toHaveLength(2);
 });
 
@@ -372,6 +382,7 @@ it("resets both hosts together even if the previous audio edit is still saving",
   const moves = gather({
     state: () => screen([show(0, 500), current]),
     changed() {},
+    saveSegment: noSegment,
     notify: (message) => {
       throw Error(message);
     },
@@ -395,6 +406,7 @@ it("discards a refused audio move and reports the reason", async () => {
   const moves = gather({
     state: () => screen([show(0, 500), original]),
     changed() {},
+    saveSegment: noSegment,
     notify: (message) => notes.push(message),
     async save() {
       throw Error("No longer current");

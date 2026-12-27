@@ -1,14 +1,13 @@
 import { lengthOf } from "../core/time.ts";
 import type { Decision, Slot, VoiceOver } from "../core/types.ts";
-import { trimSteps } from "./keys.ts";
+import { isPart, trimSteps, voicePicks, type Part, type TrimFocus } from "./keys.ts";
 import type { State } from "./timeline.ts";
 import { bursts } from "./trim.ts";
 import { positionBox, showPosition, takeTyped } from "./typed.ts";
-import { icon, marker } from "./view.ts";
+import { icon, marker, revealTrim } from "./view.ts";
 
 export type Slotted = Extract<Decision, { slot: Slot }>;
-const parts = ["In", "Out", "Position"] as const;
-type Part = (typeof parts)[number];
+const parts = Object.keys(voicePicks).filter(isPart);
 type Recorded = Slotted & { readonly slot: Slot & { readonly voiceOver: VoiceOver } };
 export function hasRecording(d: Decision): d is Recorded {
   return "slot" in d && d.slot.voiceOver !== null;
@@ -18,9 +17,12 @@ interface Draft {
   take: VoiceOver;
 }
 export interface VoiceEdits {
+  /** The one the cut's editor has too: a bumper shows both. */
+  focus: TrimFocus;
   selected: () => Decision;
   state: () => State;
-  frame: () => number;
+  /** Null while the monitor is showing a pass without this slot. */
+  frame: () => number | null;
   save: (d: Slotted) => Promise<Decision | "busy" | undefined>;
   notify: (message: string) => void;
 }
@@ -93,7 +95,12 @@ export function voiceMoves(actions: VoiceEdits & { changed: () => void }) {
       actions.notify("The slot has no frames in the show.");
       return null;
     }
-    const position = actions.frame() - start;
+    const frame = actions.frame();
+    if (frame === null) {
+      actions.notify("Return to the finished show (Esc) to set the voice-over here.");
+      return null;
+    }
+    const position = frame - start;
     if (picked === "In" && position >= at(take, "Out")) {
       actions.notify("In must be before Out. Move the playhead before Out.");
       return null;
@@ -105,7 +112,7 @@ export function voiceMoves(actions: VoiceEdits & { changed: () => void }) {
     return position - at(take, picked);
   }
   function key(action: string, held?: string) {
-    if (action !== "edge")
+    if (action !== "edge" && !isPart(action))
       return move((d, take) => {
         const by = action === "extend" ? distanceAtPlayhead(d, take) : trimSteps[action];
         if (by === undefined) throw Error(`Unknown voice-over action: ${action}`);
@@ -114,7 +121,7 @@ export function voiceMoves(actions: VoiceEdits & { changed: () => void }) {
     const d = actions.selected();
     if (!hasRecording(d)) return actions.notify("Select a recorded slot first.");
     select(d);
-    picked = parts[(parts.indexOf(picked) + 1) % parts.length]!;
+    picked = action === "edge" ? parts[(parts.indexOf(picked) + 1) % parts.length]! : action;
     actions.changed();
   }
   /** Move the picked part by what `distance` says; null, with the reason said, moves nothing. */
@@ -155,7 +162,7 @@ function controls(part: Part) {
   const step = (action: string, text: string, title: string) =>
     `<button data-step="${action}" title="${title}" aria-label="${part} ${title}">${text}</button>`;
   return `<div class="timing" data-part="${part}">
-    <button class="pick-edge" title="Pick ${part} (T)">${part}</button>
+    <button class="pick-edge" title="Pick ${part} (${voicePicks[part]})" aria-label="Voice-over ${part}"><kbd>${voicePicks[part]}</kbd>${part}</button>
     ${step("trim-back-five", "−5", "Five frames earlier")}${step("trim-back", icon("left"), "One frame earlier")}
     ${positionBox(`voice-${part}`, part, "clock", 0)}
     ${step("trim-forward", icon("right"), "One frame later")}${step("trim-forward-five", "+5", "Five frames later")}
@@ -163,6 +170,8 @@ function controls(part: Part) {
 }
 
 export function voiceTrimming(actions: VoiceEdits & { seek: (out: number) => void }) {
+  const { focus } = actions;
+  focus.onChange(draw);
   const moves = voiceMoves({ ...actions, changed: draw });
   document.addEventListener("keyup", (e) => moves.release(e.key.toLowerCase()));
   window.addEventListener("blur", () => moves.release());
@@ -176,11 +185,14 @@ export function voiceTrimming(actions: VoiceEdits & { seek: (out: number) => voi
     const d = actions.selected();
     if (!hasRecording(d)) return;
     const take = timing(d);
+    const active = focus.active(d) === "voice";
     for (const part of parts) {
       const row = document.querySelector(`[data-part="${part}"]`);
       if (!row) continue;
       showPosition(row.querySelector<HTMLInputElement>(".tc")!, value(take, part));
-      row.querySelector(".pick-edge")!.setAttribute("aria-pressed", String(part === moves.picked));
+      row
+        .querySelector(".pick-edge")!
+        .setAttribute("aria-pressed", String(active && part === moves.picked));
       row.classList.toggle("pending", value(take, part) !== value(d.slot.voiceOver, part));
     }
   }
@@ -194,18 +206,18 @@ export function voiceTrimming(actions: VoiceEdits & { seek: (out: number) => voi
         // The inspector's own handler takes every other field for a field of the decision.
         event.stopPropagation();
         const input = event.target as HTMLInputElement;
+        const now = value(timing(d), part);
+        const to = takeTyped(input, now, actions.notify);
+        focus.pick("voice");
         moves.pick(part);
-        moves.move((_, take) => {
-          const now = value(take, part);
-          const to = takeTyped(input, now, actions.notify);
-          return to === null || to === now ? null : to - now;
-        });
+        if (to !== null && to !== now) moves.move(() => to - now);
         draw();
       };
       row.onclick = (event) => {
         const button =
           event.target instanceof Element && event.target.closest<HTMLElement>("button, .tc");
         if (!button) return;
+        focus.pick("voice");
         moves.pick(part);
         if (button.dataset.step) moves.key(button.dataset.step);
         if (button.matches(".tc")) {
@@ -217,7 +229,13 @@ export function voiceTrimming(actions: VoiceEdits & { seek: (out: number) => voi
     draw();
   }
   return {
-    key: moves.key,
+    key: (action: string, held?: string) => {
+      moves.key(action, held);
+      if ((action === "edge" || isPart(action)) && hasRecording(actions.selected())) {
+        focus.pick("voice");
+        revealTrim();
+      }
+    },
     bind,
     drain: moves.drain,
     pending: () => moves.draft !== undefined,

@@ -58,10 +58,22 @@ interface Run {
   readonly out: Range;
 }
 
+/** A bumper as it plays: the source frame its segment is at, and the output range of its video. */
+interface Bumper {
+  readonly at: Frame;
+  readonly out: Range;
+}
+
 /** The runs in output order: arithmetic on the decisions, without the timeline. */
 function runsOf(decisions: readonly Decision[]): Run[] {
+  return playedOf(decisions).runs;
+}
+
+/** The runs and the bumpers, each in output order. */
+function playedOf(decisions: readonly Decision[]): { runs: Run[]; bumpers: Bumper[] } {
   const cuts = ofKind(decisions, "cut").toSorted((a, b) => a.range.start - b.range.start);
   const runs: Run[] = [];
+  const bumpers: Bumper[] = [];
   let out = 0;
   const play = (container: Range, range: Range): void => {
     let cursor = range.start;
@@ -86,11 +98,12 @@ function runsOf(decisions: readonly Decision[]): Run[] {
   for (const made of ofKind(decisions, "segment").toSorted((a, b) => a.at - b.at)) {
     if (made.slot.video === null) continue;
     play(whole, { start: cursor, end: made.at });
+    bumpers.push({ at: made.at, out: range2(out, made.slot.video.frames) });
     out += made.slot.video.frames;
     cursor = made.at;
   }
   play(whole, { start: cursor, end: whole.end });
-  return runs;
+  return { runs, bumpers };
 }
 
 function range2(start: Frame, frames: Frame): Range {
@@ -188,16 +201,55 @@ function coldOpenSounds(decisions: readonly Decision[], timeline: Timeline): Sou
 }
 
 /**
- * Every host sound lies inside one run on the output clock, so it crosses no cut, bumper or
- * edge, and is one of three things. The run's own audio, where the picture's mapping puts
- * it. What the join before the run removed, where the picture before that join would put
- * it were the cut not there: source `s + k` at `J + k`. Or what the join after the run
- * removed, where the picture after it would: source `e - k` at `J - k`. The last two never
- * at a join where a bumper plays: bumpers are the show's, so never at a join of the cold
- * open, whatever source frame the show starts at.
+ * How a bumper's frames go to what a host runs on with over its head and to what he comes
+ * in early with under its tail, as cover legs share a stretch (docs/design/cut-audio.md):
+ * each what he asks for when both fit; otherwise the head its half, rounded down, or what
+ * the tail leaves when that is more, and the tail the rest.
+ */
+function bumperShares(
+  frames: Frame,
+  asks: { readonly head: Frame; readonly tail: Frame },
+): { readonly head: Frame; readonly tail: Frame } {
+  const head = Math.min(asks.head, Math.max(Math.floor(frames / 2), frames - asks.tail));
+  return { head, tail: Math.min(asks.tail, frames - head) };
+}
+
+/**
+ * Whether a sound over a bumper is what `host` runs on with from the join there, and
+ * whether it is what he comes in early with: each in sync, and inside his share.
+ */
+function overBumper(join: Join, host: HostId, bumper: Bumper, sound: Heard): boolean[] {
+  const shares = bumperShares(lengthOf(bumper.out), {
+    head: Math.max(join.first.audio[host].in, 0),
+    tail: Math.max(-join.last.audio[host].out, 0),
+  });
+  const ranOn =
+    sound.out.end <= bumper.out.start + shares.head &&
+    inside(sound.source, join.first.range) &&
+    sound.source.start - join.first.range.start === sound.out.start - bumper.out.start;
+  const cameIn =
+    sound.out.start >= bumper.out.end - shares.tail &&
+    inside(sound.source, join.last.range) &&
+    join.last.range.end - sound.source.end === bumper.out.end - sound.out.end;
+  return [ranOn, cameIn];
+}
+
+/**
+ * Every host sound lies inside one run on the output clock, or over one bumper, so it
+ * crosses no cut, no edge of a bumper and no edge of the show, and is one of three things.
+ * The run's own audio, where the picture's mapping puts it. What the join before the run
+ * removed, where the picture before that join would put it were the cut not there: source
+ * `s + k` at `J + k`. Or what the join after the run removed, where the picture after it
+ * would: source `e - k` at `J - k`. At a join where a bumper plays the last two are heard
+ * over the bumper and never in a run: from its first frame on for the host's share of the
+ * bumper, and up to its last for his share. The two shares have no frame in common, so a
+ * sound over a bumper is one or the other, also where the join removed as many frames as
+ * the bumper has and both would put the same source frame at the same output frame.
+ * Bumpers are the show's, so never at a join of the cold open, whatever source frame the
+ * show starts at.
  */
 function expectInSync(episode: Episode, decisions: readonly Decision[], timeline: Timeline): void {
-  const runs = runsOf(decisions);
+  const { runs, bumpers } = playedOf(decisions);
   const videoAts = new Set(
     ofKind(decisions, "segment")
       .filter((made) => made.slot.video !== null)
@@ -208,6 +260,20 @@ function expectInSync(episode: Episode, decisions: readonly Decision[], timeline
     run.container === whole && videoAts.has(frame);
   for (const host of HOSTS) {
     for (const sound of heardBy(episode, timeline, host)) {
+      const bumper = bumpers.find((candidate) => inside(sound.out, candidate.out));
+      if (bumper !== undefined) {
+        // The run after a bumper starts at the frame its segment is at.
+        const next = runs.find((run) => run.container === whole && run.source.start === bumper.at);
+        expect(next, `the show goes on after the bumper at ${bumper.at}`).toBeDefined();
+        const join = joinAt(decisions, next!, "before");
+        // Without a join there, nothing was removed that he could be heard with.
+        const kinds = join === null ? [] : overBumper(join, host, bumper, sound);
+        expect(
+          kinds.filter(Boolean),
+          `${host} at ${sound.out.start} plays source ${sound.source.start} in sync over a bumper`,
+        ).toHaveLength(1);
+        continue;
+      }
       const run = runs.find((candidate) => inside(sound.out, candidate.out));
       expect(run, `a sound at ${sound.out.start} is inside one run`).toBeDefined();
       const before = joinAt(decisions, run!, "before");
@@ -520,20 +586,24 @@ describe("derive, a cut's audio, in examples", () => {
     ]);
   });
 
-  it("plays nothing of a cut under the bumper at its join", () => {
+  it("plays what a cut removed over the bumper at its join: at its head and under its tail", () => {
     const audio = { josh: { in: 6, out: 6 }, ian: { in: -4, out: -4 } };
     const decisions = [
       show(0, 1000),
       cut("c", 400, 500, null, audio),
       segment("news", 500, { video: media("/bumper.mp4", 193) }),
     ];
-    // Josh still comes in 6 frames late after the bumper; Ian still stops 4 frames early.
+    // The bumper plays from 817 to 1010. Josh runs on over its first 6 frames, and still
+    // comes in 6 frames late after it.
     expect(heard(decisions, "josh")).toEqual([
       [417, 817, 0],
+      [817, 823, 400],
       [1016, 1510, 506],
     ]);
+    // Ian still stops 4 frames early, and comes in under its last 4 frames.
     expect(heard(decisions, "ian")).toEqual([
       [417, 813, 0],
+      [1006, 1010, 496],
       [1010, 1510, 500],
     ]);
   });

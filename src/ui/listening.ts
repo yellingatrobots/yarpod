@@ -1,6 +1,7 @@
-import { contains, FRAME_RATE, timecode, type Frame, type Range } from "../core/time.ts";
+import { contains, FRAME_RATE, isEmpty, timecode, type Frame, type Range } from "../core/time.ts";
 import type { CutDecision, Decision } from "../core/types.ts";
 import { withoutCut } from "./api.ts";
+import { asCut, trimOf, type Join } from "./cut-audio.ts";
 import type { player } from "./player.ts";
 import type { Places } from "./place.ts";
 import type { State } from "./timeline.ts";
@@ -32,15 +33,16 @@ export function rollControls() {
   return `<div class="roll"><small>Play around</small>${roll.join("")}</div>`;
 }
 
-export function listenControls() {
+export function listenControls(join: Join) {
+  const empty = isEmpty(asCut(join).range);
   const button = (mode: Mode, shortcut: string) =>
-    `<button data-act="${mode}">${modeNames[mode]} <kbd>${shortcut}</kbd></button>`;
+    `<button data-act="${mode}"${mode === "only" && empty ? ' disabled title="No frames removed"' : ""}>${modeNames[mode]} <kbd>${shortcut}</kbd></button>`;
   return `<section class="listen"><div>${button("uncut", "U")}${button("only", "C")}${button("around", "A")}</div>
     ${rollControls()}</section>`;
 }
 
 export function listening(preview: ReturnType<typeof player>, actions: Actions) {
-  let pass: Pass | { mode: "transition"; source: Range; span: Range } | null = null;
+  let pass: Pass | { mode: "transition"; source: Range; take: boolean; span: Range } | null = null;
   let pending: Mode | null = null;
   let serial = 0;
   const { places } = actions;
@@ -67,8 +69,9 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
     buttons();
   }
   function buttons() {
+    const active = pending ?? (pass?.mode === "transition" ? "around" : pass?.mode);
     for (const button of document.querySelectorAll<HTMLButtonElement>(".listen button"))
-      button.setAttribute("aria-pressed", String(button.dataset.act === (pending ?? pass?.mode)));
+      button.setAttribute("aria-pressed", String(button.dataset.act === active));
   }
   function draw() {
     buttons();
@@ -82,40 +85,49 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
     }
     const name = pass.mode === "transition" ? "Transition" : modeNames[pass.mode];
     const source = pass.mode === "transition" ? pass.source : pass.cut.range;
-    const clock = pass.mode === "transition" ? "Take" : "Source";
-    const [from, to] = pass.mode === "transition" ? ["In", "Out"] : ["Stop", "Start"];
+    const take = pass.mode === "transition" && pass.take;
+    const clock = take ? "Take" : "Source";
+    const [from, to] = take ? ["In", "Out"] : ["Stop", "Start"];
     const timings = `${from} ${timecode(source.start)} · ${to} ${timecode(source.end)}`;
     label.textContent = `${name} · ${timings}`;
     video.setAttribute("aria-label", label.textContent);
     bar.innerHTML = `<b>${name}</b><span>${clock} · ${timings}</span><button data-act="leave" title="Return to finished show (Esc)">Show <kbd>Esc</kbd>${icon("close")}</button>`;
   }
   function transition(repeat = preview.looping) {
-    // Revising a loop already restarted it before the save callback ran.
-    if (repeat && preview.looping && pass?.mode === "transition") return;
     const d = actions.selected();
-    if (!("slot" in d) || !d.slot.voiceOver) throw Error("No voice-over selected");
+    if (!("slot" in d)) throw Error("No slot selected");
     if (d.kind === "segment" && !d.slot.video)
       return actions.notify("Add a video to hear this voice-over in the show.");
-    const span = audition(actions.show(), d, "around", rollOf("transition"));
+    const source = d.slot.voiceOver?.range ?? (d.kind === "segment" ? asCut(d).range : null);
+    if (!source) throw Error("No voice-over selected");
+    const show = actions.show();
+    const span = audition(show, d, "around", rollOf("transition"));
     if (!span) return actions.notify("The slot has no frames in the show.");
-    pass = { mode: "transition", source: d.slot.voiceOver.range, span };
+    // Around must replace a restored pass, even if its request is still on the way.
+    clear();
+    if (preview.state.without) preview.replace(show);
+    pass = { mode: "transition", source, take: !!d.slot.voiceOver, span };
     preview.audition(span, repeat, true);
     actions.changed();
   }
   async function play(mode: Mode, repeat = preview.looping) {
-    const cut = actions.selected();
-    if (cut.kind !== "cut") return actions.notify("Select a cut first.");
+    const join = trimOf(actions.selected());
+    if (!join) return actions.notify("Select a cut first.");
+    if (mode === "around" && join.kind === "segment" && join.slot.video) return transition(repeat);
+    const cut = asCut(join);
+    if (mode === "only" && isEmpty(cut.range)) return actions.notify("No frames removed.");
     const request = ++serial;
     pending = mode;
-    preview.pause();
+    const wanted = preview.standBy();
     buttons();
     try {
       const show = actions.show();
       const restored = mode !== "around";
       const same = preview.state.without === (restored ? cut.id : undefined);
       const screen = same ? preview.state : restored ? await withoutCut(show, cut.id) : show;
-      if (request !== serial) return;
-      const span = audition(screen, cut, mode, rollOf("cut"))!;
+      // Another pass was asked for, or playback was stopped meanwhile: this one does not start.
+      if (request !== serial || !wanted()) return;
+      const span = audition(screen, cut, mode, rollOf(currentGroup()))!;
       pass = { cut, mode, span, edges: cutEdges(screen, cut, mode) };
       if (!same) preview.replace(screen, restored ? cut.id : undefined);
       preview.audition(span, repeat, true);
@@ -124,6 +136,7 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
       if (request === serial) actions.notify(errorText(error));
     } finally {
       if (request === serial) {
+        preview.standDown();
         pending = null;
         buttons();
       }
@@ -132,6 +145,7 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
   function clear() {
     serial++;
     pending = null;
+    preview.standDown();
     if (pass) {
       preview.pause();
       preview.setLoop(null);
@@ -152,13 +166,13 @@ export function listening(preview: ReturnType<typeof player>, actions: Actions) 
     clear();
     preview.replace(show);
     if (!looping) return preview.setLoop(null);
-    if (running && mode === "transition") {
-      if ("slot" in selected && selected.slot.voiceOver) transition(true);
-      return;
-    }
-    if (running && mode && mode !== "transition" && selected.kind === "cut")
-      return void play(mode, true);
-    preview.setLoop(audition(show, selected, "around", rollOf(currentGroup())));
+    const heard = "slot" in selected && (selected.slot.voiceOver || selected.slot.video);
+    if (running && mode === "transition" && heard) return transition(true);
+    if (running && mode && mode !== "transition" && trimOf(selected)) return void play(mode, true);
+    // A loop without a pass, or one whose pass the change took away.
+    const span = audition(show, selected, "around", rollOf(currentGroup()));
+    if (running && span) preview.audition(span, true);
+    else preview.setLoop(span);
   }
   function leave() {
     if (!pass && !pending) return false;

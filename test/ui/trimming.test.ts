@@ -1,7 +1,7 @@
 // Exercise the cut controls on the player's stage. Record which steppers light up.
 import { afterEach, expect, it, vi } from "vitest";
 import { range } from "../../src/core/time.ts";
-import { focusedAction, trimTarget } from "../../src/ui/keys.ts";
+import { focusedAction, trimFocus, trimTarget } from "../../src/ui/keys.ts";
 import { trimming } from "../../src/ui/trim.ts";
 import { cut as anotherCut, show } from "../core/scenario.ts";
 import { cut, stage } from "./stage.ts";
@@ -30,7 +30,9 @@ async function editor() {
       }),
     }),
   );
+  const focus = trimFocus();
   const trim = trimming({
+    focus,
     selected: () => world.selected,
     state: () => world.state,
     turns: [],
@@ -39,6 +41,9 @@ async function editor() {
     preview,
     hearing,
     saving: () => false,
+    async saveSegment() {
+      throw Error("No segment is trimmed here");
+    },
     notify: (message) => world.notes.push(message),
     async put(next) {
       const decisions = world.state.decisions;
@@ -52,7 +57,7 @@ async function editor() {
     },
   });
   trim.draw();
-  return { trim, world, picked, other, preview, hearing, page, video, settle };
+  return { trim, focus, world, picked, other, preview, hearing, page, video, settle };
 }
 afterEach(() => {
   vi.useRealTimers();
@@ -61,7 +66,7 @@ afterEach(() => {
 });
 
 it("picks with Alt down, holds through the repeat delay, saves a host's audio once and plays nothing", async () => {
-  const { trim, world, picked, video, hearing, page, settle } = await editor();
+  const { trim, focus, world, picked, video, hearing, page, settle } = await editor();
   await hearing.play("uncut");
   await settle();
   expect(hearing.mode).toBe("uncut");
@@ -69,7 +74,7 @@ it("picks with Alt down, holds through the repeat delay, saves a host's audio on
   vi.useFakeTimers();
   function down(key: string) {
     const action = focusedAction(key, { altKey: true }, "page")!;
-    expect(trimTarget(action, world.selected, false)).toBe("cut");
+    expect(trimTarget(action, world.selected, false, focus)).toBe("cut");
     trim.key(action, key);
   }
   down("6");

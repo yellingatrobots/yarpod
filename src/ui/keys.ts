@@ -1,4 +1,5 @@
 import type { Decision } from "../core/types.ts";
+import { trimOf } from "./cut-audio.ts";
 
 export const trimSteps: Readonly<Record<string, number>> = {
   "trim-back": -1,
@@ -24,11 +25,40 @@ export function pickEdge(current: Edge, action: string): Edge | undefined {
   return isEdge(action) ? action : undefined;
 }
 
-export function trimTarget(action: string, decision: Decision, busy: boolean) {
+export const voicePicks = { In: "7", Out: "8", Position: "9" } as const;
+export type Part = keyof typeof voicePicks;
+export function isPart(action: string): action is Part {
+  return Object.hasOwn(voicePicks, action);
+}
+
+type Group = "cut" | "voice";
+/** A bumper can show both editors. Only the last one picked takes T, E and the arrows. */
+export function trimFocus() {
+  let picked: Group = "cut";
+  const listeners: (() => void)[] = [];
+  return {
+    active(d: Decision): Group {
+      if (!("slot" in d)) return "cut";
+      if (!trimOf(d)) return "voice";
+      return d.slot.voiceOver ? picked : "cut";
+    },
+    pick(group: Group) {
+      if (group === picked) return;
+      picked = group;
+      for (const draw of listeners) draw();
+    },
+    onChange(draw: () => void) {
+      listeners.push(draw);
+    },
+  };
+}
+export type TrimFocus = ReturnType<typeof trimFocus>;
+
+export function trimTarget(action: string, decision: Decision, busy: boolean, focus: TrimFocus) {
   if (isEdge(action) || action === "reset-audio") return busy ? "busy" : "cut";
+  if (isPart(action)) return busy ? "busy" : "voice";
   if (action !== "edge" && action !== "extend" && !Object.hasOwn(trimSteps, action)) return null;
-  if (busy) return "busy";
-  return "slot" in decision ? "voice" : "cut";
+  return busy ? "busy" : focus.active(decision);
 }
 
 /**
@@ -40,6 +70,12 @@ export const KEYS: Readonly<Record<string, string>> = {
     Object.entries(picks).flatMap(([field, pick]) => [
       [pick.key, field],
       [`alt+${pick.key}`, field],
+    ]),
+  ),
+  ...Object.fromEntries(
+    Object.entries(voicePicks).flatMap(([part, key]) => [
+      [key, part],
+      [`alt+${key}`, part],
     ]),
   ),
   "=": "zoom-in",

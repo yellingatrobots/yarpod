@@ -5,6 +5,7 @@
  * What is undone is what the owner did: an edit, an Enhance, a proposal. What
  * a job put in a slot meanwhile is not his, and stays as it is.
  */
+import { defaultCutAudio } from "./defaults.ts";
 import {
   applyOps,
   CHANGE,
@@ -23,8 +24,11 @@ export interface HistoryEntry {
   readonly revision: number;
   /** The line of the event that made it: what was made for a slot after it came after the change. */
   readonly line: number;
-  /** Segments that made way when it was last undone or done again: where each was, and went. */
-  readonly moved: Readonly<Record<string, { readonly was: unknown; readonly is: unknown }>>;
+  /**
+   * Segments that made way when it was last undone or done again: the Stop, the position
+   * and the audio each had, and those it got (`placeOf`).
+   */
+  readonly moved: Readonly<Record<string, { readonly was: Fields; readonly is: Fields }>>;
   readonly before: readonly RawDecision[];
   readonly after: readonly RawDecision[];
   /**
@@ -78,6 +82,7 @@ const FIELD_NAMES: Readonly<Record<string, string>> = {
   seconds: "video length",
   still: "picked still",
   stillPrompt: "still prompt",
+  stop: "Stop",
   thumbnailPrompt: "thumbnail prompt",
   voiceOver: "voice-over",
 };
@@ -132,7 +137,16 @@ function carriedOf(value: unknown): Record<string, string> | null {
   );
 }
 
-/** The segments that stand elsewhere after a change than before it. */
+/**
+ * Where a segment is, what it removes and what is heard there: all that making way can
+ * change. One stored without a Stop or audio is read as the parser reads it.
+ */
+function placeOf(segment: RawDecision): Fields {
+  const { stop, at, audio } = fieldsOf(segment);
+  return { stop: stop ?? at, at, audio: audio ?? defaultCutAudio() };
+}
+
+/** The segments that stand elsewhere after a change than before it, or remove or sound otherwise. */
 function movedIn(
   before: readonly RawDecision[],
   after: readonly RawDecision[],
@@ -140,8 +154,9 @@ function movedIn(
   return Object.fromEntries(
     before.flatMap((decision) => {
       const now = find(after, decision.id);
-      const [was, is] = [fieldsOf(decision).at, now && fieldsOf(now).at];
-      return now === undefined || was === is ? [] : [[decision.id, { was, is }]];
+      if (now === undefined || fieldsOf(decision).kind !== "segment") return [];
+      const [was, is] = [placeOf(decision), placeOf(now)];
+      return same(was, is) ? [] : [[decision.id, { was, is }]];
     }),
   );
 }
@@ -346,11 +361,12 @@ export function swapOf(
   const [from, to] = direction === "undo" ? [after, before] : [before, after];
   if (carried === null) {
     const { ops, kept } = swapEdit(current, from, to, used);
-    // A segment that made way goes back, unless it was moved since.
+    // A segment that made way goes back as it was, with its Stop and its audio, unless it
+    // was moved or trimmed since.
     const back = Object.entries(entry.moved).flatMap(([id, { was, is }]): DecisionOp[] => {
       const now = find(current, id);
-      if (now === undefined || !same(fieldsOf(now).at, is)) return [];
-      return [{ op: "put", decision: { ...now, at: was } as RawDecision }];
+      if (now === undefined || !same(placeOf(now), is)) return [];
+      return [{ op: "put", decision: { ...now, ...was } }];
     });
     return { ops: [...back, ...ops], kept };
   }

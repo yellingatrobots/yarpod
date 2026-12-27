@@ -1,4 +1,5 @@
 import { assert } from "../core/assert.ts";
+import { segmentCuts } from "../core/derive.ts";
 import { FRAME_RATE, timecode, type Range } from "../core/time.ts";
 import type { CutDecision, HostId, Layout, Peaks, Sound, SoundSource } from "../core/types.ts";
 import { get } from "./api.ts";
@@ -87,7 +88,9 @@ interface AudioMark {
 /** Touching cuts share a marker. Only the outside edges can be heard. */
 function joins(state: State) {
   const cuts = new Map(
-    state.decisions.flatMap((d) => (d.kind === "cut" ? [[d.id, d] as const] : [])),
+    [...state.decisions.filter((d) => d.kind === "cut"), ...segmentCuts(state.decisions)].map(
+      (cut) => [cut.id, cut],
+    ),
   );
   const result = new Map<number, { first: CutDecision; last: CutDecision }>();
   for (const { decision, out } of state.timeline.markers) {

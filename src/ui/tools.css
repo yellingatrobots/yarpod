@@ -369,6 +369,9 @@ meter::-moz-meter-bar {
   padding: 5px 4px;
   font-size: 12px;
 }
+.board #voice-trim button {
+  padding-inline: 2px;
+}
 #voice-trim .pick-edge {
   min-width: 68px;
 }

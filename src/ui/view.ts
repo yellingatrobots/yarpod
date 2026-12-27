@@ -1,11 +1,17 @@
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Frame } from "../core/time.ts";
-import { HOSTS, type CutDecision, type Decision, type Layout } from "../core/types.ts";
+import { HOSTS, type CutDecision, type Decision, type Layout, type Slot } from "../core/types.ts";
 import { outAtOrAfter, type State } from "./timeline.ts";
 
 export function el<T extends HTMLElement = HTMLElement>(selector: string) {
   const node = document.querySelector<T>(selector);
   if (!node) throw Error(`Missing ${selector}`);
   return node;
+}
+/** The picked row may be well down the inspector, especially on a recorded bumper. */
+export function revealTrim() {
+  document
+    .querySelector('.trim-controls .timing:has(.pick-edge[aria-pressed="true"])')
+    ?.scrollIntoView({ block: "nearest" });
 }
 export function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -122,6 +128,13 @@ export function nameOf(d: Decision) {
       return "Art";
   }
 }
+function removed(frames: number) {
+  return frames === 1 ? "−1f" : `−${frameToSeconds(frames).toFixed(1)}s`;
+}
+function slotStatus(slot: Slot) {
+  if (slot.voiceOver) return slot.video ? "Video + voice-over" : "Voice-over ready";
+  return slot.video ? "Video ready" : slot.stillPrompt ? "Prompt saved" : "Empty slot";
+}
 export function description(d: Decision) {
   if (d.kind === "art") return "Cover and thumbnail prompts";
   if (d.kind === "cut") {
@@ -131,11 +144,11 @@ export function description(d: Decision) {
     const audio = HOSTS.filter((host) => d.audio[host].in || d.audio[host].out)
       .map((host) => ` · ${hostName[host]} audio`)
       .join("");
-    return `${order} · −${frameToSeconds(lengthOf(d.range)).toFixed(1)}s${audio}`;
+    return `${order} · ${removed(lengthOf(d.range))}${audio}`;
   }
   if ("slot" in d) {
-    if (d.slot.voiceOver) return d.slot.video ? "Video + voice-over" : "Voice-over ready";
-    return d.slot.video ? "Video ready" : d.slot.stillPrompt ? "Prompt saved" : "Empty slot";
+    const status = slotStatus(d.slot);
+    return d.kind === "segment" && d.stop < d.at ? `${removed(d.at - d.stop)} · ${status}` : status;
   }
   return `${clock(d.range.start)} – ${clock(d.range.end)} source`;
 }
@@ -217,11 +230,13 @@ export function audition(state: State, d: Decision, mode: Mode = "around", roll 
   const sting = state.timeline.sounds.find((s) => s.decision === d.id && s.role === "sting");
   const through = (end: Frame) =>
     Math.min(state.timeline.frames, Math.max(end, sting?.out.end ?? 0));
-  if ("slot" in d && d.slot.voiceOver) {
-    const { offset, range } = d.slot.voiceOver;
+  if (d.kind === "segment" && !d.slot.video && d.stop < d.at)
+    return { start: Math.max(0, out - roll.before), end: through(out + roll.after) };
+  if ("slot" in d && (d.slot.voiceOver || (d.kind === "segment" && d.slot.video))) {
+    const take = d.slot.voiceOver;
     const pictureEnd =
       d.kind === "closing" ? state.timeline.frames : out + (d.slot.video?.frames ?? 0);
-    const voiceEnd = out + offset + lengthOf(range);
+    const voiceEnd = take ? out + take.offset + lengthOf(take.range) : out;
     return {
       start: Math.max(0, out - roll.before),
       end: through(Math.max(pictureEnd, voiceEnd) + roll.after),

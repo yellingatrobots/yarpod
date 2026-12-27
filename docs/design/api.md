@@ -191,14 +191,18 @@ by hand.
   nearest in time, and the closing's to the closing. One that the proposal
   has no segment for stays, at the nearest frame that is in the show and in
   no cut. Its stills and videos go along. The art decision is kept as it is.
+  What a segment removes before it, and each host's audio there, are not
+  carried over, as a cut is not: the proposal's segment keeps its own. A
+  segment that stays keeps them, shortened where a cut or another segment is
+  in the way.
   The answer is the new `State`.
 
 ## Segment setup and Enhance
 
 - `GET /api/setup/:segmentId`: `{ topic: string; bullets: string[] }`, what
   was said in that segment. A model is asked once for the words as they are:
-  the answer is in the event log and holds until the segment's stretch or a
-  cut in it changes.
+  the answer is in the event log and holds until the segment's stretch, a
+  cut in it, or what it or the next segment removes changes.
 - `GET /api/setups`: every setup that was made, by the key of what it was made
   from (`setupContext` in `src/core/setups.ts`).
 - `POST /api/enhance`, body

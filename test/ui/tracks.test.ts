@@ -214,7 +214,7 @@ it("draws the removed audio in sync across a part boundary, including coincident
   });
 });
 
-it("marks only the outside edges of touching cuts, where audio actually plays after a bumper", () => {
+it("marks only the outside edges of touching cuts, where audio actually plays over and after a bumper", () => {
   const audio = { ...defaultCutAudio(), josh: { in: 5, out: 10 } };
   const state = screen([
     show(0, 800),
@@ -222,8 +222,9 @@ it("marks only the outside edges of touching cuts, where audio actually plays af
     cut("a", 130, 200, null, audio),
     segment("s", 200, { video: media("/clip.mp4", 90) }),
   ]);
+  // He runs on over the first 5 frames of the bumper, and comes in 10 frames after its 90.
   expect(atJoin(state, "josh").marks).toEqual([
-    ["in", 0],
+    ["in", 5],
     ["out", 100],
   ]);
 });

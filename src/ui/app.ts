@@ -9,9 +9,18 @@ import { art } from "./art.ts";
 import { tones, type Tone } from "./bleeps.ts";
 import { connectionStatus, withRetry, type Dispatch } from "./connection.ts";
 import { castLines } from "./cast.ts";
+import { trimOf } from "./cut-audio.ts";
 import { bindInspector } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
-import { focusOf, focusedAction, historyKey, holding, leavesPage, trimTarget } from "./keys.ts";
+import {
+  focusOf,
+  focusedAction,
+  historyKey,
+  holding,
+  leavesPage,
+  trimFocus,
+  trimTarget,
+} from "./keys.ts";
 import { learn } from "./learn.ts";
 import { listening } from "./listening.ts";
 import { places } from "./place.ts";
@@ -39,6 +48,7 @@ import {
   onPanel,
   ordered,
   panel,
+  revealTrim,
 } from "./view.ts";
 import { voiceOver } from "./voice.ts";
 import { ruler, shotLabel, showUpcoming, upcoming, watch } from "./watch.ts";
@@ -247,11 +257,17 @@ async function start() {
     },
   );
   const proposals = startingPoint(work, () => state, apply, notify);
+  const focus = trimFocus();
   const voice = voiceOver(work, {
+    focus,
     selected: () => current,
     state: () => state,
-    frame: preview.frame,
-    seek,
+    frame: () => (preview.state.without ? null : preview.frame()),
+    seek(out) {
+      // A take has a position only on the finished show's clock.
+      if (preview.state.without) hearing.leave();
+      seek(out);
+    },
     apply,
     notify,
     pause() {
@@ -323,6 +339,7 @@ async function start() {
     artwork.draw();
   });
   const trim = trimming({
+    focus,
     selected: () => current,
     state: () => state,
     turns,
@@ -332,6 +349,11 @@ async function start() {
     hearing,
     saving: () => saving,
     put: putCut,
+    async saveSegment(segment) {
+      if (saving) return "busy";
+      const accepted = await put(segment);
+      return accepted?.kind === "segment" ? accepted : undefined;
+    },
     notify,
   });
   function bindEditor() {
@@ -410,7 +432,7 @@ async function start() {
         block: !board && "slot" in current ? "start" : "nearest",
         inline: "nearest",
       });
-      trim.reveal();
+      revealTrim();
     }
     drawHistory();
     el("#rail .count").textContent = String(ordered(state).length);
@@ -462,7 +484,12 @@ async function start() {
     variety.draw();
     proposals.compare();
     if (previous.id !== current.id && (!el("#picker").hidden || !el("#results").hidden)) panel();
-    if (pressed && current.id === previous.id && current.kind === previous.kind) {
+    if (
+      pressed &&
+      current.id === previous.id &&
+      current.kind === previous.kind &&
+      !!trimOf(current) === !!trimOf(previous)
+    ) {
       bindEditor();
       redrawPending = true;
     } else render(selectId !== undefined);
@@ -566,7 +593,8 @@ async function start() {
       const source = atPlayhead();
       if (source === null) return;
       const at = outOfCuts(state.decisions, source);
-      decision = { ...base, kind, at, title: "New segment", slot };
+      const audio = defaultCutAudio();
+      decision = { ...base, kind, stop: at, at, title: "New segment", slot, audio };
     } else if (kind === "closing") {
       const existing = state.decisions.find((d) => d.kind === "closing");
       if (existing) return select(existing.id, false);
@@ -614,7 +642,7 @@ async function start() {
     else if (out === undefined || !span) {
       preview.setLoop(null);
       notify("This decision has no frames in the finished show.");
-    } else if (looping && current.kind === "cut") void hearing.play("around", true);
+    } else if (looping && trimOf(current)) void hearing.play("around", true);
     else if (
       looping &&
       "slot" in current &&
@@ -747,11 +775,18 @@ async function start() {
         throw Error(`Unknown action: ${action}`);
     }
   }
-  const sting = { preview, selected: () => current, save: put, notify };
+  const sting = {
+    preview,
+    selected: () => current,
+    state: () => state,
+    busy: () => voice.busy,
+    save: put,
+    notify,
+  };
   function playEdit(loop: boolean) {
-    if (current.kind === "cut" && loop) {
-      if (preview.looping) return preview.stopRepeating();
-      return void hearing.play(hearing.mode ?? "around", true);
+    if (trimOf(current)) {
+      if (loop && preview.looping) return preview.stopRepeating();
+      return void hearing.play(loop ? (hearing.mode ?? "around") : "around", loop);
     }
     if ("slot" in current && current.slot.voiceOver) {
       if (loop && preview.looping) return preview.stopRepeating();
@@ -771,18 +806,20 @@ async function start() {
     "preview",
     "loop",
     "bleep",
-    "sting",
     "uncut",
     "only",
     "around",
   ]);
   function edit(action: string, id?: string, key?: string) {
     if (voice.busy && playback.has(action)) return notify("Finish the recording before playing.");
-    const target = trimTarget(action, current, voice.busy);
+    const target = trimTarget(action, current, voice.busy, focus);
     if (target === "busy") return notify("Finish the recording before trimming.");
     if (target === "voice") return voice.key(action, key);
     if (target === "cut") return trim.key(action, key);
-    if (action === "sting") return void moveSting(sting);
+    if (action === "sting") {
+      if (voice.busy) return notify("Finish the recording before moving the sting.");
+      return void moveSting(sting);
+    }
     if (["zoom-in", "zoom-out", "fit"].includes(action)) return track.zoom(action);
     if (action === "uncut" || action === "only" || action === "around")
       return void hearing.play(action);

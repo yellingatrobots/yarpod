@@ -73,6 +73,9 @@ function recorder(answer?: (base: CutDecision, span: Range) => Promise<Saved>) {
   const desk: { now: CutDecision | undefined } = { now: cut };
   const moves = gather({
     changed() {},
+    async saveSegment() {
+      throw Error("No segment is trimmed here");
+    },
     notify: (message) => notes.push(message),
     state: () => ({ ...screen, decisions: desk.now ? [show, desk.now] : [show] }),
     async save(base, span) {

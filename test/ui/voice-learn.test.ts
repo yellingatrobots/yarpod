@@ -2,7 +2,7 @@
 // lesson markup without recording, running a model or writing instructions.
 import { fc, test } from "@fast-check/vitest";
 import { expect, it } from "vitest";
-import { emptySlot } from "../../src/core/index.ts";
+import { defaultCutAudio, emptySlot } from "../../src/core/index.ts";
 import type { ClosingDecision, SegmentDecision } from "../../src/core/types.ts";
 import type { Job, Lesson } from "../../src/ui/api.ts";
 import { lessonBody } from "../../src/ui/learn.ts";
@@ -12,7 +12,15 @@ import { elapsed, recorder } from "../../src/ui/voice.ts";
 
 const base = { origin: "user", reason: "", slot: emptySlot() } as const;
 const closing: ClosingDecision = { ...base, id: "last", kind: "closing" };
-const segment: SegmentDecision = { ...base, id: "part #2", kind: "segment", title: "A", at: 1 };
+const segment: SegmentDecision = {
+  ...base,
+  id: "part #2",
+  kind: "segment",
+  title: "A",
+  stop: 1,
+  at: 1,
+  audio: defaultCutAudio(),
+};
 const media = {
   path: "/take.wav",
   frames: 78,
