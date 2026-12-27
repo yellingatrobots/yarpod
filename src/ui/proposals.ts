@@ -1,3 +1,4 @@
+import { CODING_OPENING_PICTURE_FRAMES, OPENING_PICTURE_FRAMES } from "../core/rules.ts";
 import { overlaps, timecode } from "../core/time.ts";
 import type { Decision } from "../core/types.ts";
 import { get, post, type Proposal, type ProposalSummary } from "./api.ts";
@@ -6,7 +7,7 @@ import type { State } from "./timeline.ts";
 import { clock, el, errorText, esc, listed, nameOf, panel } from "./view.ts";
 
 function position(d: Decision) {
-  if (d.kind === "closing" || d.kind === "art") return "";
+  if (d.kind === "opening" || d.kind === "closing" || d.kind === "art") return "";
   if (d.kind === "segment") return timecode(d.at);
   return `${timecode(d.range.start)}–${timecode(d.range.end)}`;
 }
@@ -37,9 +38,11 @@ function content(d: Decision, carry: boolean) {
 /**
  * A rerun names segments and cuts after their start frames. Only pair unambiguous moves.
  * The art decision is no part of the comparison: Apply keeps it and no proposal holds one.
+ * Nor is the opening.
  */
 export function changes(current: readonly Decision[], proposed: readonly Decision[]) {
-  const removed = new Set(listed(current));
+  const compared = listed(current).filter(({ kind }) => kind !== "opening");
+  const removed = new Set(compared);
   const added = new Set(listed(proposed));
   const moved: { before: Decision; after: Decision }[] = [];
   const updated: Decision[] = [];
@@ -55,7 +58,7 @@ export function changes(current: readonly Decision[], proposed: readonly Decisio
     if (JSON.stringify(content(before, carry)) !== JSON.stringify(content(after, carry)))
       updated.push(after);
   }
-  for (const before of listed(current)) {
+  for (const before of compared) {
     const match = proposed.find((d) => d.kind === before.kind && d.id === before.id);
     if (match) pair(before, match);
   }
@@ -75,14 +78,18 @@ export function changes(current: readonly Decision[], proposed: readonly Decisio
 
 /** The proposer creates empty slots. Apply keeps all existing bumpers; closing length is fixed. */
 export function runningTime(current: readonly Decision[], proposal: Proposal) {
+  // Its timeline has the show's own credits: Apply keeps the opening that is chosen.
+  const isCoding = current.some((d) => d.kind === "opening" && d.credits === "coding");
+  const longer = isCoding ? CODING_OPENING_PICTURE_FRAMES - OPENING_PICTURE_FRAMES : 0;
+  const own = proposal.timeline.frames + longer;
   if (proposal.decisions.some((d) => d.kind === "segment" && d.slot.video))
-    return { frames: proposal.timeline.frames, note: " · before slot carry-over" };
+    return { frames: own, note: " · before slot carry-over" };
   const bumpers = current.reduce(
     (sum, d) => sum + (d.kind === "segment" ? (d.slot.video?.frames ?? 0) : 0),
     0,
   );
   return {
-    frames: proposal.timeline.frames + bumpers,
+    frames: own + bumpers,
     note: bumpers ? " · includes retained bumpers" : "",
   };
 }

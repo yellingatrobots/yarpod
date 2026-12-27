@@ -1,6 +1,14 @@
 import { assert } from "../core/assert.ts";
 import { OUTPUT_HEIGHT, OUTPUT_WIDTH } from "../core/rules.ts";
-import { HOSTS, type Layout, type Media, type Part } from "../core/types.ts";
+import { placeShare, shareArea } from "../core/share.ts";
+import {
+  HOSTS,
+  type Layout,
+  type Media,
+  type Part,
+  type ShareLayout,
+  type ShareView,
+} from "../core/types.ts";
 
 interface PictureGraph {
   read(media: Media): string;
@@ -23,6 +31,37 @@ function fit(rect: { width: number; height: number; x: number; y: number }): str
 }
 
 export const fillFrame = cover(size);
+
+const even = (value: number) => 2 * Math.round(value / 2);
+
+/** One axis of a share: what of the recording is read, and where in the frame it is put. */
+function visible(at: number, length: number, recorded: number, area: { at: number; end: number }) {
+  const from = Math.max(area.at, even(Math.max(at, area.at)));
+  const to = Math.min(area.end, Math.max(from + 2, even(Math.min(at + length, area.end))));
+  const scale = recorded / length;
+  const crop = Math.min(2 * Math.floor(recorded / 2), Math.max(2, even((to - from) * scale)));
+  const start = Math.min(recorded - crop, Math.max(0, even((from - at) * scale)));
+  return { from, pixels: to - from, crop, start };
+}
+
+/** A share with a view of its own: only what is seen of it is scaled, however far in it is. */
+export function viewedShare(share: Media, layout: ShareLayout, view: ShareView): string {
+  const area = shareArea(layout.preset);
+  const whole = placeShare(share, layout.preset, view);
+  const across = visible(whole.x, whole.width, share.width, {
+    at: area.x,
+    end: area.x + area.width,
+  });
+  const down = visible(whole.y, whole.height, share.height, {
+    at: area.y,
+    end: area.y + area.height,
+  });
+  return (
+    `crop=${across.crop}:${down.crop}:${across.start}:${down.start},` +
+    `scale=${across.pixels}:${down.pixels}:flags=lanczos,setsar=1,` +
+    `pad=${size}:${across.from}:${down.from}:color=${matte}`
+  );
+}
 
 function native(camera: Media) {
   return camera.width === OUTPUT_WIDTH && camera.height === OUTPUT_HEIGHT;
@@ -59,7 +98,8 @@ function shareTiles(layout: Extract<Layout, { kind: "share" }>, solo: boolean) {
       const x = layout.corner.endsWith("Left") ? 24 : OUTPUT_WIDTH - 24 - width;
       const y = layout.corner.startsWith("top") ? 24 : OUTPUT_HEIGHT - 24 - 180;
       return {
-        screen: `${fillFrame},drawbox=x=${x - 2}:y=${y - 2}:w=${width + 4}:h=184:color=${matte}:t=2`,
+        screen: fillFrame,
+        border: `,drawbox=x=${x - 2}:y=${y - 2}:w=${width + 4}:h=184:color=${matte}:t=2`,
         crop: null,
         tile: "160:180",
         positions: [`${x}:${y}`, `${x + 160}:${y}`],
@@ -88,7 +128,8 @@ export function layoutVideo(graph: PictureGraph, part: Part, layout: Layout): st
   });
   assert(cameras.length > 0, `no camera in ${part.id}`);
   const tiles = shareTiles(layout, cameras.length === 1);
-  let picture = graph.filter(`${graph.read(share.media)}${tiles.screen}`);
+  const screen = layout.view ? viewedShare(share.media, layout, layout.view) : tiles.screen;
+  let picture = graph.filter(`${graph.read(share.media)}${screen}${tiles.border ?? ""}`);
   for (const [i, camera] of cameras.entries()) {
     const resize = native(camera) ? "" : `${fillFrame},`;
     const crop = tiles.crop === null ? half(camera) : resize + tiles.crop;

@@ -1,8 +1,8 @@
 import type { Decision } from "../core/types.ts";
 import { inspector } from "./inspector.ts";
-import type { State } from "./timeline.ts";
+import { openingOf, type State } from "./timeline.ts";
 import { clock, description, el, esc, icon, marker, nameOf, ordered } from "./view.ts";
-import { shotLabel } from "./watch.ts";
+import { openingPlace, shotLabel } from "./watch.ts";
 
 function still(state: State, out: number) {
   return `<img loading="lazy" src="/api/frame?out=${out}&amp;width=320&amp;rev=${state.revision}" alt="${esc(shotLabel(state, out))}">`;
@@ -16,18 +16,25 @@ function sides(state: State, d: Decision) {
   });
   return `<div class="sides">${edges.join("")}</div>`;
 }
+function openingCard(state: State) {
+  const { start } = openingOf(state)!.out;
+  return `<button class="card opening" data-act="opening"><span class="film">${still(state, start)}</span>
+      <b>${icon("opening")}<span>Opening</span></b><small>Show credits · change them</small></button>`;
+}
 export function review(state: State, current: Decision) {
   const decisions = ordered(state, current);
   el("#shelf .count").textContent = `${decisions.indexOf(current) + 1} / ${decisions.length}`;
+  const opening = openingPlace(state, decisions);
   el("#strip").innerHTML = decisions
-    .map((d, i) => {
+    .flatMap((d, i) => {
       const out = marker(state, d);
       const image =
         out === undefined ? "Not in show" : still(state, Math.min(out, state.timeline.frames - 1));
-      return `<button class="card ${d.kind} ${d === current ? "active" : ""}" data-act="select" data-id="${esc(d.id)}">
+      const card = `<button class="card ${d.kind} ${d === current ? "active" : ""}" data-act="select" data-id="${esc(d.id)}">
       <span class="film">${image}<span class="number">${String(i + 1).padStart(2, "0")}</span>
       ${out === undefined ? "" : `<span class="stamp">${clock(out)}</span>`}</span>
       <b>${icon(d.kind)}<span>${esc(nameOf(d))}</span></b><small>${description(d)}</small></button>`;
+      return i === opening ? [openingCard(state), card] : [card];
     })
     .concat(
       decisions.some((d) => d.kind === "closing")

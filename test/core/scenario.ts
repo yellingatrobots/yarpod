@@ -17,10 +17,12 @@ import type {
   Layout,
   Media,
   MuteDecision,
+  OpeningDecision,
   Part,
   PictureDecision,
   SegmentDecision,
   SharePreset,
+  ShareView,
   ShowDecision,
   Slot,
   VoiceOver,
@@ -93,6 +95,7 @@ export function episodeOf(specs: readonly PartSpec[]): Episode {
     parts,
     assets: {
       opening: media("/library/opening_sequence.mp4", 529),
+      codingOpening: media("/library/hackers_opening_sequence.mp4", 940),
       closing: media("/library/closing_credits.mp4", 295),
       transitionMusic: media("/library/music.aif", 5450, "audio"),
     },
@@ -119,6 +122,12 @@ export const cut = (
 export const picture = (id: string, start: Frame, end: Frame, layout: Layout): PictureDecision => {
   return { ...base, id, kind: "picture", range: { start, end }, layout };
 };
+export const opening = (credits: "show" | "coding", title = ""): OpeningDecision => {
+  return { ...base, id: "opening", kind: "opening", credits, title };
+};
+/** How long the picture of the opening is that these decisions play, as measured. */
+export const openingFrames = (decisions: readonly Decision[]): Frame =>
+  decisions.some((made) => made.kind === "opening" && made.credits === "coding") ? 647 : 417;
 export const mute = (id: string, host: HostId, start: Frame, end: Frame): MuteDecision => {
   return { id, kind: "mute", origin: "user", reason: "", host, range: { start, end } };
 };
@@ -283,7 +292,19 @@ interface LayoutSeed {
   readonly share: number;
   readonly preset: SharePreset;
   readonly corner: Corner;
+  readonly view: ShareView | null;
 }
+
+/** Any view the parser accepts, but for the plain one, which it leaves out. */
+export const aView: fc.Arbitrary<ShareView> = fc
+  .record({
+    zoom: fc.double({ min: 0.1, max: 8, noNaN: true }),
+    x: fc.double({ min: 0, max: 1, noNaN: true }),
+    y: fc.double({ min: 0, max: 1, noNaN: true }),
+  })
+  // JSON has no minus zero.
+  .map(({ zoom, x, y }) => ({ zoom, x: x + 0, y: y + 0 }))
+  .filter(({ zoom, x, y }) => zoom !== 1 || x !== 0.5 || y !== 0.5);
 
 const aLayoutSeed: fc.Arbitrary<LayoutSeed> = fc.record({
   kind: fc.constantFrom("twoUp", "single", "share"),
@@ -291,6 +312,7 @@ const aLayoutSeed: fc.Arbitrary<LayoutSeed> = fc.record({
   share: fc.nat(),
   preset: fc.constantFrom("overlay", "rail", "shelf", "loupe"),
   corner: fc.constantFrom("topLeft", "topRight", "bottomLeft", "bottomRight"),
+  view: fc.option(aView, { nil: null }),
 });
 
 function inside(inner: Range, outer: Range): boolean {
@@ -309,7 +331,9 @@ function layoutOf(seed: LayoutSeed, range: Range, episode: Episode): Layout {
   const share = shares[seed.share % Math.max(shares.length, 1)];
   if (seed.kind === "share" && part !== undefined && share !== undefined) {
     if (range.end <= part.offset + part.frames) {
-      return { kind: "share", share: share.id, preset: seed.preset, corner: seed.corner };
+      const { preset, corner, view } = seed;
+      const placed = view === null ? {} : { view };
+      return { kind: "share", share: share.id, preset, corner, ...placed };
     }
   }
   return seed.kind === "twoUp" ? { kind: "twoUp" } : { kind: "single", host: seed.host };
@@ -344,6 +368,7 @@ export function decisionsFor(episode: Episode): fc.Arbitrary<Decision[]> {
         maxLength: 12,
       }),
       closing: fc.option(aSlot, { nil: null }),
+      opening: fc.constantFrom(null, opening("show", "Kept"), opening("coding", "It’s: a [name]")),
     })
     .map((seed) => {
       const [p0, p1, p2, p3] = seed.bounds.toSorted((a, b) => a - b) as [
@@ -403,6 +428,7 @@ export function decisionsFor(episode: Episode): fc.Arbitrary<Decision[]> {
         const layout = layoutOf(flags.layout, gap, episode);
         decisions.push(picture(`picture${index}`, gap.start, gap.end, layout));
       }
+      if (seed.opening !== null) decisions.push(seed.opening);
       if (seed.closing !== null) {
         decisions.push({ ...closing(), slot: slotOf(seed.closing, "closing") });
       }

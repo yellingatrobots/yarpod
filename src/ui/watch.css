@@ -286,6 +286,7 @@ header [aria-pressed="true"] {
   --kind: var(--purple);
 }
 .picture,
+.opening,
 .coldOpen {
   --kind: var(--josh);
 }
@@ -328,6 +329,34 @@ main {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+/* While the selected decision places the share on the screen: a drag moves it. */
+#monitor.aimed video {
+  cursor: grab;
+}
+#monitor.aimed:active video {
+  cursor: grabbing;
+}
+/* The share as it is being placed, over the video. The pointer is the video's. */
+#framing {
+  position: absolute;
+  overflow: hidden;
+  background: #101014;
+  pointer-events: none;
+}
+#framing img {
+  position: absolute;
+  max-width: none;
+}
+#adjust {
+  position: absolute;
+  right: 15px;
+  top: 15px;
+  background: #0b0c0fd1;
+  border: 1px solid #ffffff24;
+  color: white;
+  font-size: 12px;
+  padding: 5px 9px;
 }
 #bug {
   position: absolute;
@@ -1154,6 +1183,38 @@ aside {
   flex: 1;
   display: grid;
   gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.framing {
+  display: grid;
+  gap: 7px;
+}
+.framing label {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 10px;
+}
+.framing input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.framing output {
+  font: 12px var(--mono);
+  text-align: right;
+}
+.sign {
+  display: grid;
+  gap: 5px;
+}
+.sign input {
+  width: 100%;
+}
+.covers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 13px;
   color: var(--muted);
 }

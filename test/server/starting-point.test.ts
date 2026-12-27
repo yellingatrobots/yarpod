@@ -109,6 +109,12 @@ describe("carrySlots", () => {
     expect(sameButOwners(before, [show(0, 400), breath])).toBe(false);
   });
 
+  it("keeps the opening that the owner chose, with its name", () => {
+    const base = { id: "opening", kind: "opening", origin: "user", reason: "" } as const;
+    const before = [show(0, 500), { ...base, credits: "coding", title: "Big Pickling" } as const];
+    expect(carrySlots(before, [show(0, 400)])).toEqual([show(0, 400), before[1]]);
+  });
+
   it("gives a filled slot to the nearest segment, and the nearer of two slots wins it", () => {
     const before = [
       show(0, 500),

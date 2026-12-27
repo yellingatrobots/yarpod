@@ -157,8 +157,17 @@
         <div class="stage">
           <div id="monitor">
             <video playsinline aria-label="Finished show" data-act="play"></video>
-            <span id="bug">Loading…</span><span id="pass"></span
-            ><span id="problem" role="alert"></span>
+            <div id="framing" hidden><img alt="" draggable="false" /></div>
+            <span id="bug">Loading…</span>
+            <button
+              id="adjust"
+              data-act="adjust"
+              title="Move and zoom this screen share, or lay it out another way (P)"
+              hidden
+            >
+              Adjust share <kbd>P</kbd>
+            </button>
+            <span id="pass"></span><span id="problem" role="alert"></span>
           </div>
         </div>
         <button id="captions" data-act="script" title="Open the script"></button>
@@ -301,7 +310,11 @@
         <dt>X Delete Backspace</dt>
         <dd>Cut the marked range with a cover</dd>
         <dt>P</dt>
-        <dd>Override the picture</dd>
+        <dd>
+          Override the picture in the marked range. With nothing marked, on a screen share: adjust
+          the whole stretch in which it shows. Then drag it on the monitor to move it, and zoom with
+          the wheel.
+        </dd>
         <dt>Q W</dt>
         <dd>
           Mute Josh / Ian in the marked range. Or hold Shift and drag over a breath or a noise on
@@ -396,6 +409,7 @@
       <button data-act="coldOpen" data-icon="coldOpen">
         Cold open over marks · start show at Out
       </button>
+      <button data-act="opening" data-icon="opening">Opening credits</button>
       <button data-act="closing" data-icon="closing">Closing slot</button>
     </dialog>
   </body>

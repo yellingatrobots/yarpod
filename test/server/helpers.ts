@@ -65,6 +65,7 @@ export const episode: Episode = {
   ],
   assets: {
     opening: media("/nowhere/opening.mp4", 529),
+    codingOpening: media("/nowhere/coding.mp4", 940),
     closing: media("/nowhere/closing.mp4", 295),
     transitionMusic: media("/nowhere/music.aif", 6000),
   },
@@ -404,6 +405,11 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
       calls.stills.push({ out, width });
       const path = join(dir, `still-${out}-${width}.jpg`);
       await writeFile(path, `jpeg ${out} ${width}`);
+      return { path };
+    },
+    renderShare: async (share, frame, dir) => {
+      const path = join(dir, `share-${frame}.jpg`);
+      await writeFile(path, `jpeg of ${share.path} at ${frame}`);
       return { path };
     },
     renderFinal: async (_episode, timeline, outPath, onProgress) => {

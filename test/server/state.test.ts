@@ -65,7 +65,9 @@ describe("state", () => {
             offset: 0,
             frames: 1000,
             claps: [30],
-            shares: [{ id: "screenshare1", active: [{ start: 10, end: 200 }] }],
+            shares: [
+              { id: "screenshare1", active: [{ start: 10, end: 200 }], width: 1280, height: 720 },
+            ],
             bleeps: [],
           },
         ],

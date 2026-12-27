@@ -131,7 +131,8 @@ type Slotted = Extract<Decision, { kind: "segment" | "closing" }>;
 type Segment = Extract<Decision, { kind: "segment" }>;
 
 /** What only the owner decides: a proposal has none of it, and applying one leaves it as it is. */
-const isOwners = ({ kind }: Decision): boolean => kind === "art" || kind === "mute";
+const isOwners = ({ kind }: Decision): boolean =>
+  kind === "art" || kind === "mute" || kind === "opening";
 
 /** Whether a slot holds anything that was made, picked or written for it. */
 export function isFilled(slot: Slot): boolean {
@@ -254,9 +255,9 @@ export function keepSlotted(
  * no nearer filled slot has taken, the closing's to the closing. A filled
  * slot the proposal has no place for stays as the decision it was in, moved
  * to the nearest frame the proposal leaves it when it would stand in a cut or
- * outside the show: nothing is dropped by applying a proposal. The art decision
- * and the mutes are kept as they are: they are the owner's, and no proposer
- * writes one.
+ * outside the show: nothing is dropped by applying a proposal. The art decision,
+ * the mutes and the opening are kept as they are: they are the owner's, and no
+ * proposer writes one.
  * A slot that something was made for (`used`) counts as filled: its stills and
  * videos, and a recording under way, are found by the slot.
  */

@@ -1,16 +1,32 @@
 import { outOfCuts } from "../core/around.ts";
 import { segmentAt } from "../core/segment-cut.ts";
-import { COVER_LEG_FRAMES_DEFAULT, STILLS_COUNT_DEFAULT } from "../core/rules.ts";
+import {
+  COVER_LEG_FRAMES_DEFAULT,
+  EPISODE_TITLE_CHARS_MAX,
+  SIGN_LEAD,
+  SIGN_START,
+  STILLS_COUNT_DEFAULT,
+} from "../core/rules.ts";
+import { plainShare } from "../core/share.ts";
 import { FRAME_RATE, lengthOf } from "../core/time.ts";
-import { HOSTS, type CutDecision, type Decision, type Layout, type Slot } from "../core/types.ts";
+import {
+  HOSTS,
+  type CutDecision,
+  type Decision,
+  type Layout,
+  type OpeningDecision,
+  type PictureDecision,
+  type Slot,
+} from "../core/types.ts";
 import { CAST_LINE, castMark } from "./cast.ts";
 import { heardTiming, trimOf } from "./cut-audio.ts";
+import { framingRows } from "./framing.ts";
 import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
 import { VARIETY_FIELD } from "./variety.ts";
 import { countField } from "./stills.ts";
 import { stingRow } from "./sting.ts";
-import type { State } from "./timeline.ts";
+import { openingOf, type State } from "./timeline.ts";
 import { positionBox, takeTyped } from "./typed.ts";
 import { enhanceLabel, esc, hostName, icon } from "./view.ts";
 
@@ -113,12 +129,24 @@ function layouts(state: State, d: Decision): [string, Layout][] {
   const part = state.episode.parts.find(
     (p) => p.offset <= d.range.start && d.range.end <= p.offset + p.frames,
   );
-  for (const { id } of part?.shares ?? [])
-    list.push([
-      `Share · ${id}`,
-      { kind: "share", share: id, preset: "overlay", corner: "bottomRight" },
-    ]);
+  for (const { id } of part?.shares ?? []) list.push([`Share · ${id}`, plainShare(id)]);
   return list;
+}
+const credits = ["show", "coding"] as const;
+const creditNames = { show: "Show credits", coding: "Coding credits" };
+/** Late enough on the sign to be past the camera's move to it. */
+const SIGN_SEEN = SIGN_START + FRAME_RATE;
+function openingEditor(state: State, d: OpeningDecision) {
+  const names = credits.map((name) => creditNames[name]);
+  const start = openingOf(state)?.out.start ?? 0;
+  const sign =
+    d.credits === "coding"
+      ? `<label class="sign"><b>Name of the episode</b>
+    <input name="title" value="${esc(d.title)}" maxlength="${EPISODE_TITLE_CHARS_MAX}" placeholder="Big Pickling a Homepage" autocomplete="off"></label>
+    <div class="row"><small>On the sign, under “${SIGN_LEAD}”</small>
+    <button class="soft" data-act="seek" data-id="${start + SIGN_SEEN}">See the sign</button></div>`
+      : "";
+  return choice("credits", "Credits", names, creditNames[d.credits]) + sign;
 }
 function controls(state: State, d: Decision) {
   switch (d.kind) {
@@ -156,10 +184,14 @@ function controls(state: State, d: Decision) {
         ) +
         (layout.kind === "share"
           ? choice("preset", "Preset", presets, layout.preset) +
-            choice("corner", "Corner", corners, layout.corner)
-          : "")
+            choice("corner", "Corner", corners, layout.corner) +
+            framingRows(state, d)
+          : "") +
+        `<label class="covers" title="At a cut in this stretch, show the hosts alone on either side of it as its cover says"><input type="checkbox" name="covers" ${d.covers ? "checked" : ""}> Cuts in this stretch keep their covers</label>`
       );
     }
+    case "opening":
+      return openingEditor(state, d);
     case "closing":
     case "segment":
       return slotEditor(d);
@@ -167,6 +199,8 @@ function controls(state: State, d: Decision) {
       return "";
   }
 }
+
+const removeNames: Partial<Record<Decision["kind"], string>> = { cut: "Restore", mute: "Unmute" };
 
 export function inspector(state: State, d: Decision, extras = "") {
   const title =
@@ -187,7 +221,7 @@ export function inspector(state: State, d: Decision, extras = "") {
     d.kind === "cut" ? "" : `<button data-act="preview">${icon("play")}Preview</button>`;
   return `<div class="editor">${d.reason ? `<p>${esc(d.reason)}</p>` : ""}${title}${join ? listenControls(join) : ""}${positions}${sting}${extras}${controls(state, d)}
     <div class="actions">${preview}<button data-act="loop" title="Loop (R)"></button>
-    ${d.kind === "show" ? "" : `<button data-act="remove" title="Remove decision">${icon("trash")}${d.kind === "cut" ? "Restore" : d.kind === "mute" ? "Unmute" : "Remove"}</button>`}</div></div>`;
+    ${d.kind === "show" ? "" : `<button data-act="remove" title="Remove decision">${icon("trash")}${removeNames[d.kind] ?? "Remove"}</button>`}</div></div>`;
 }
 
 /** A cut with one of its own fields as typed; undefined for a field it does not have. */
@@ -219,6 +253,29 @@ function changeCut(d: CutDecision, name: string, value: string): CutDecision | u
   return undefined;
 }
 
+/** A picture decision with one of its fields as chosen; undefined for a field it does not have. */
+function changePicture(
+  state: State,
+  d: PictureDecision,
+  input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+): PictureDecision | undefined {
+  if (input instanceof HTMLInputElement && input.name === "covers") {
+    const { covers: _, ...rest } = d;
+    return input.checked ? { ...rest, covers: true } : rest;
+  }
+  if (!(input instanceof HTMLSelectElement)) return undefined;
+  const i = input.selectedIndex;
+  if (input.name === "layout") return { ...d, layout: layouts(state, d)[i]![1] };
+  if (d.layout.kind !== "share") return undefined;
+  // A preset has an area of its own, and a share starts in it as the preset has it.
+  if (input.name === "preset") {
+    const { share, corner } = d.layout;
+    return { ...d, layout: { ...plainShare(share), corner, preset: presets[i]! } };
+  }
+  if (input.name === "corner") return { ...d, layout: { ...d.layout, corner: corners[i]! } };
+  return undefined;
+}
+
 function change(
   state: State,
   d: Decision,
@@ -235,13 +292,13 @@ function change(
       return { ...d, slot: { ...d.slot, [name]: value } };
     }
   }
-  if (d.kind === "picture" && input instanceof HTMLSelectElement) {
-    const i = input.selectedIndex;
-    if (name === "layout") return { ...d, layout: layouts(state, d)[i]![1] };
-    if (d.layout.kind === "share") {
-      if (name === "preset") return { ...d, layout: { ...d.layout, preset: presets[i]! } };
-      if (name === "corner") return { ...d, layout: { ...d.layout, corner: corners[i]! } };
-    }
+  if (d.kind === "picture") {
+    const changed = changePicture(state, d, input);
+    if (changed) return changed;
+  }
+  if (d.kind === "opening") {
+    if (name === "title") return { ...d, title: value };
+    if (input instanceof HTMLSelectElement) return { ...d, credits: credits[input.selectedIndex]! };
   }
   throw Error(`Unexpected ${name} on ${d.kind}`);
 }

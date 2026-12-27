@@ -10,6 +10,21 @@ export const OPENING_PICTURE_FRAMES: Frame = 417;
 /** Its sound runs on under that next shot. */
 export const OPENING_SOUND_FRAMES: Frame = 529;
 
+/**
+ * The coding credits, measured from episode 9. The camera reaches the empty sign at the end
+ * of the picture, and the name of the episode is on it from that frame until the fade to
+ * black is over. The sound has died away by the last frame that is played of it.
+ */
+export const CODING_OPENING_PICTURE_FRAMES: Frame = 647;
+export const CODING_OPENING_SOUND_FRAMES: Frame = 787;
+export const SIGN_START: Frame = 466;
+export const SIGN_END: Frame = 636;
+export const SIGN_FADE_FRAMES: Frame = 24;
+/** What is on the sign above the name, as in episodes 9 and 12. */
+export const SIGN_LEAD = "Today’s Episode:";
+/** Longer names are too small to read on the sign. */
+export const EPISODE_TITLE_CHARS_MAX = 80;
+
 /** The stock closing's sound; the closing picture is held or blacked to this length. */
 export const CLOSING_FRAMES: Frame = 295;
 
@@ -33,6 +48,10 @@ export const COVER_LEG_FRAMES_MIN: Frame = 48;
 
 /** A screen share shorter than this does not change the picture. */
 export const SHARE_FRAMES_MIN: Frame = 96;
+
+/** Far enough out for the whole of any share to show, and far enough in to read one line of it. */
+export const SHARE_ZOOM_MIN = 0.1;
+export const SHARE_ZOOM_MAX = 8;
 
 export const OUTPUT_WIDTH = 1280;
 export const OUTPUT_HEIGHT = 720;

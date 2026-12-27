@@ -24,6 +24,13 @@ function assets(library: string) {
   const hd = { width: 1920, height: 1080, hasAudio: true, hasVideo: true };
   return {
     opening: { ...hd, path: join(library, "opening_sequence.mp4"), frames: 528 },
+    codingOpening: {
+      ...hd,
+      path: join(library, "hackers_opening_sequence.mp4"),
+      width: 1280,
+      height: 720,
+      frames: 940,
+    },
     closing: { ...hd, path: join(library, "closing_credits.mp4"), frames: 295 },
     transitionMusic: {
       path: join(library, "MX/31 70S COP SHOW/POOR BUT HONEST s.AIF"),

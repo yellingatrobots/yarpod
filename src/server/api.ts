@@ -32,7 +32,13 @@ export interface EpisodeView {
     readonly offset: Frame;
     readonly frames: Frame;
     readonly claps: readonly Frame[];
-    readonly shares: readonly { readonly id: string; readonly active: readonly Range[] }[];
+    readonly shares: readonly {
+      readonly id: string;
+      readonly active: readonly Range[];
+      /** Of its recording, in pixels: the page needs it to place the share. */
+      readonly width: number;
+      readonly height: number;
+    }[];
     readonly bleeps: readonly BleepView[];
   }[];
 }
@@ -209,7 +215,9 @@ export function episodeViewOf(episode: Episode): EpisodeView {
       offset: part.offset,
       frames: part.frames,
       claps: part.claps,
-      shares: part.shares.map((share) => ({ id: share.id, active: share.active })),
+      shares: part.shares.map(({ id, active, media: { width, height } }) => {
+        return { id, active, width, height };
+      }),
       bleeps: bleepsOf(part),
     })),
   };

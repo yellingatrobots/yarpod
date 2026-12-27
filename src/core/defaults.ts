@@ -1,6 +1,13 @@
 /** What a decision is when nobody has decided it yet. */
 import { MUSIC_HEAD_FRAMES_DEFAULT } from "./rules.ts";
-import type { ArtDecision, CutDecision, Decision, Episode, Slot } from "./types.ts";
+import type {
+  ArtDecision,
+  CutDecision,
+  Decision,
+  Episode,
+  OpeningDecision,
+  Slot,
+} from "./types.ts";
 
 /** The id of the art decision, and of no other. */
 export const ART_ID = "art";
@@ -14,6 +21,21 @@ export function emptyArt(): ArtDecision {
     reason: "",
     coverPrompt: "",
     thumbnailPrompt: "",
+  };
+}
+
+/** The id of the opening decision, so that there is never a second one. */
+export const OPENING_ID = "opening";
+
+/** The opening as it is while nobody has decided it. */
+export function defaultOpening(): OpeningDecision {
+  return {
+    id: OPENING_ID,
+    kind: "opening",
+    origin: "user",
+    reason: "",
+    credits: "show",
+    title: "",
   };
 }
 

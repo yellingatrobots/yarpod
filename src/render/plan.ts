@@ -19,6 +19,7 @@ import {
 } from "../core/time.ts";
 import type { ChunkRequest, Episode, Media, Part, Shot, Timeline } from "../core/types.ts";
 import { fillFrame, layoutVideo } from "./layout.ts";
+import { drawSign } from "./sign.ts";
 
 const prerollFrames = 3;
 /** 5 ms, well inside a frame: a microphone that is muted at once clicks. */
@@ -147,7 +148,9 @@ function continues(previous: Shot, next: Shot): boolean {
   const b = next.source;
   if (a.kind === "black" || b.kind === "black") return a.kind === b.kind;
   if (a.start + lengthOf(previous.out) !== b.start) return false;
-  if (a.kind === "clip") return b.kind === "clip" && a.media.path === b.media.path;
+  if (a.kind === "clip") {
+    return b.kind === "clip" && a.media.path === b.media.path && isDeepStrictEqual(a.sign, b.sign);
+  }
   return b.kind === "hosts" && a.part === b.part && isDeepStrictEqual(a.layout, b.layout);
 }
 
@@ -189,14 +192,17 @@ function picture(graph: Graph, episode: Episode, timeline: Timeline, requested: 
         `${label}fps=${FRAME_RATE}:start_time=0,trim=start_frame=${lead}:end_frame=${lead + frames},setpts=PTS-STARTPTS`,
       );
     }
+    if (source.kind === "clip") {
+      const clip = graph.filter(`${read(source.media)}${fillFrame}`);
+      shots.push(source.sign ? drawSign(graph, clip, source.sign, start, frames) : clip);
+      continue;
+    }
     shots.push(
-      source.kind === "clip"
-        ? graph.filter(`${read(source.media)}${fillFrame}`)
-        : layoutVideo(
-            { read, filter: (expression) => graph.filter(expression) },
-            partOf(episode, source.part),
-            source.layout,
-          ),
+      layoutVideo(
+        { read, filter: (expression) => graph.filter(expression) },
+        partOf(episode, source.part),
+        source.layout,
+      ),
     );
   }
   assert(next === requested.end, `picture ends at ${next}, expected ${requested.end}`);
@@ -306,15 +312,29 @@ export function planChunk(
   );
 }
 
+const jpeg = ["-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2", "-update", "1"];
+
+/** One frame of a recording as it is, whatever its shape. */
+export function planRecorded(media: Media, frame: Frame): Plan {
+  assert(frame < media.frames, `frame ${frame} is past the end of ${media.path}`);
+  const graph = new Graph();
+  const { label, lead } = graph.input(media, "v", frame, 1);
+  return graph.output(
+    graph.filter(
+      `${label}fps=${FRAME_RATE}:start_time=0,trim=start_frame=${lead}:end_frame=${lead + 1},setpts=PTS-STARTPTS,` +
+        // What a JPEG is read as: without this its colours are not those of the video.
+        `scale=out_color_matrix=bt601:out_range=pc,format=yuvj420p`,
+    ),
+    1,
+    jpeg,
+    "jpg",
+  );
+}
+
 export function planStill(episode: Episode, timeline: Timeline, out: Frame, width: number): Plan {
   assert(out < timeline.frames, "still past end of timeline");
   assert(Number.isInteger(width) && width > 0, `invalid still width ${width}`);
   const graph = new Graph();
   const frame = picture(graph, episode, timeline, range(out, out + 1));
-  return graph.output(
-    graph.filter(`${frame}scale=${width}:-1`),
-    1,
-    ["-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2", "-update", "1"],
-    "jpg",
-  );
+  return graph.output(graph.filter(`${frame}scale=${width}:-1`), 1, jpeg, "jpg");
 }

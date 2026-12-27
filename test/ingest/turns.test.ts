@@ -34,7 +34,7 @@ function episodeOf(parts: { frames: number; josh: Word[]; ian: Word[] }[]): Epis
     dir: "/episode",
     frames: offset,
     parts: made,
-    assets: { opening: media, closing: media, transitionMusic: media },
+    assets: { opening: media, codingOpening: null, closing: media, transitionMusic: media },
   };
 }
 

@@ -1,6 +1,13 @@
-import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Frame } from "../core/time.ts";
+import {
+  FRAME_RATE,
+  frameToSeconds,
+  lengthOf,
+  timecode,
+  type Frame,
+  type Range,
+} from "../core/time.ts";
 import { HOSTS, type CutDecision, type Decision, type Layout, type Slot } from "../core/types.ts";
-import { outAtOrAfter, type State } from "./timeline.ts";
+import { openingOf, outAtOrAfter, type State } from "./timeline.ts";
 
 export function el<T extends HTMLElement = HTMLElement>(selector: string) {
   const node = document.querySelector<T>(selector);
@@ -73,6 +80,7 @@ const paths: Record<string, string> = {
   segment: "M5 21V4m0 1q4-3 8-1t7 0v10q-3 2-7 0t-8 1",
   show: "M4 4v16M8 12h13m-5-5 5 5-5 5",
   closing: "M4 4h16v16H4zM4 9h16M8 4 6 9m8-5-2 5m8-5-2 5",
+  opening: "M4 4h16v16H4zM8 9h8M8 12h8M10 15h4",
   coldOpen: "M12 2v20M3 7l18 10M3 17 21 7M9 4l3 3 3-3M9 20l3-3 3 3",
   picture: "M3 5h18v14H3zM12 5v14",
   plus: "M5 12h14M12 5v14",
@@ -124,6 +132,8 @@ export function nameOf(d: Decision) {
       return `Picture · ${layoutName(d.layout)}`;
     case "mute":
       return `${hostName[d.host]} muted`;
+    case "opening":
+      return "Opening";
     case "closing":
       return "Closing";
     case "art":
@@ -151,6 +161,10 @@ export function description(d: Decision) {
   if ("slot" in d) {
     const status = slotStatus(d.slot);
     return d.kind === "segment" && d.stop < d.at ? `${removed(d.at - d.stop)} · ${status}` : status;
+  }
+  if (d.kind === "opening") {
+    if (d.credits === "show") return "Show credits";
+    return d.title ? "Coding credits" : "Coding credits · no name yet";
   }
   if (d.kind === "mute") return `${frameToSeconds(lengthOf(d.range)).toFixed(2)}s silent`;
   return `${clock(d.range.start)} – ${clock(d.range.end)} source`;
@@ -229,15 +243,22 @@ function cutAudition(state: State, cut: CutDecision, mode: Mode, roll: typeof de
   };
 }
 
+/** Where all of a mute or of the opening plays; null for the kinds that are more than that. */
+function ownStretch(state: State, d: Decision, out: Frame): Range | null {
+  if (d.kind === "mute") return { start: out, end: out + lengthOf(d.range) };
+  return d.kind === "opening" ? openingOf(state)!.out : null;
+}
+
 export function audition(state: State, d: Decision, mode: Mode = "around", roll = defaultRoll) {
   if (d.kind === "cut") return cutAudition(state, d, mode, roll);
   const out = marker(state, d);
   if (out === undefined) return null;
-  if (d.kind === "mute")
-    return {
-      start: Math.max(0, out - roll.before),
-      end: Math.min(state.timeline.frames, out + lengthOf(d.range) + roll.after),
-    };
+  const around = ({ start, end }: Range): Range => ({
+    start: Math.max(0, start - roll.before),
+    end: Math.min(state.timeline.frames, end + roll.after),
+  });
+  const own = ownStretch(state, d, out);
+  if (own) return around(own);
   // A sting placed past the picture and the voice is still heard to its end.
   const sting = state.timeline.sounds.find((s) => s.decision === d.id && s.role === "sting");
   const through = (end: Frame) =>

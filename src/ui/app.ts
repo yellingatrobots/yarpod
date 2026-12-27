@@ -1,8 +1,17 @@
-import { defaultCutAudio, emptySlot } from "../core/defaults.ts";
+import { defaultCutAudio, defaultOpening, emptySlot } from "../core/defaults.ts";
 import { PANELS } from "../core/editor.ts";
-import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
+import {
+  contains,
+  FRAME_RATE,
+  frameToSeconds,
+  lengthOf,
+  timecode,
+  type Range,
+} from "../core/time.ts";
 import { joinedCut, outOfCuts, segmentsAround } from "../core/around.ts";
-import type { CutDecision, Decision, HostId } from "../core/types.ts";
+import { shareStretch } from "../core/derive.ts";
+import { pictureMakesWay } from "../core/pictures.ts";
+import type { CutDecision, Decision, HostId, PictureDecision } from "../core/types.ts";
 import { varietyOf, VARIETY_RANDOM } from "../core/variety.ts";
 import { getPeaks, getPlace, getState, getTurns, listen, save, stepHistory } from "./api.ts";
 import { art } from "./art.ts";
@@ -10,6 +19,7 @@ import { tones, type Tone } from "./bleeps.ts";
 import { connectionStatus, withRetry, type Dispatch } from "./connection.ts";
 import { castLines } from "./cast.ts";
 import { trimOf } from "./cut-audio.ts";
+import { framing } from "./framing.ts";
 import { bindInspector } from "./inspector.ts";
 import { jobs } from "./jobs.ts";
 import {
@@ -31,7 +41,7 @@ import { player } from "./player.ts";
 import { review } from "./review.ts";
 import { script } from "./script.ts";
 import { moveSting, stingTiming } from "./sting.ts";
-import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
+import { coverFor, outAtOrAfter, shotAt, sourceAt, type Op, type State } from "./timeline.ts";
 import { COUNT_HELP, largeView, stillSets, validCount } from "./stills.ts";
 import { trimming } from "./trim.ts";
 import { forgetTyped } from "./typed.ts";
@@ -210,6 +220,9 @@ async function start() {
       el("#clock").textContent = timecode(out);
       track.move(out);
       el("#bug").textContent = shotLabel(preview.state, out);
+      const shot = shotAt(preview.state.timeline, out);
+      const isShare = shot?.source.kind === "hosts" && shot.source.layout.kind === "share";
+      el("#adjust").hidden = !isShare || shot.decision === current.id;
       transcript.update(sourceAt(preview.state, out));
       const { next, seconds } = upcoming(preview.state, out);
       const key = `${next?.id}:${seconds}`;
@@ -218,6 +231,7 @@ async function start() {
         lastNext = key;
       }
     }
+    frames.track();
     const { rate, looping } = preview;
     const controls = `${rate}:${looping}:${video.muted}`;
     if (lastControls === controls) return;
@@ -413,8 +427,20 @@ async function start() {
     },
     notify,
   });
+  const frames = framing({
+    preview,
+    selected: () => current,
+    state: () => state,
+    async save(picture) {
+      if (saving) return "busy";
+      const accepted = await put(picture);
+      return accepted?.kind === "picture" ? accepted : undefined;
+    },
+    notify,
+  });
   function bindEditor() {
     hearing.bind();
+    frames.draw();
     trim.draw();
     stingRow.draw();
     bindInspector(el(".editor"), state, current, {
@@ -649,10 +675,10 @@ async function start() {
     // A click on Undo leaves a box, which saves it: that is the edit he means. A move
     // waits a moment before it is saved; one that is refused has said why, and that is all.
     await saved;
-    const waits = trim.pending() || voice.pending() || stingRow.pending();
+    const waits = trim.pending() || voice.pending() || stingRow.pending() || frames.pending();
     const before = state.revision;
     try {
-      await Promise.all([trim.drain(), voice.drain(), stingRow.drain()]);
+      await Promise.all([trim.drain(), voice.drain(), stingRow.drain(), frames.drain()]);
     } catch (error) {
       return notify(errorText(error));
     }
@@ -685,7 +711,56 @@ async function start() {
             : `Restart yarpod to get ${name}`;
     }
   }
+  /** Put a picture decision, which takes its frames from those that are there. */
+  function putPicture(picture: PictureDecision) {
+    const { changed, gone } = pictureMakesWay(state.decisions, picture, () => crypto.randomUUID());
+    const ops: Op[] = [
+      ...gone.map((id): Op => ({ op: "remove", id })),
+      ...[...changed, picture].map((decision): Op => ({ op: "put", decision })),
+    ];
+    void commit(ops, picture.id);
+  }
+  /** The share that shows at a source frame, as it is laid out there; null where none does. */
+  function shareShown(at: number) {
+    const placed = state.decisions.find(
+      (d): d is PictureDecision => d.kind === "picture" && contains(d.range, at),
+    );
+    if (placed) return placed.layout.kind === "share" ? placed.layout : null;
+    return shareStretch(state.episode, state.decisions, at)?.layout ?? null;
+  }
+  /** Over the marks: the share that is there, to be placed anew, or else one host alone. */
+  function pictureOver(range: Range) {
+    const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
+    const share = shareShown(range.start);
+    if (share !== null && shareShown(range.end - 1)?.share === share.share)
+      return putPicture({ ...base, kind: "picture", range, layout: share, covers: true });
+    const { host } = coverFor(turns, range.start).before;
+    putPicture({ ...base, kind: "picture", range, layout: { kind: "single", host } });
+  }
+  /** The decision that lays out the share at the playhead: the one there is, or a new one for all of it. */
+  function adjustShare() {
+    const at = atPlayhead();
+    if (at === null) return;
+    const placed = state.decisions.find((d) => d.kind === "picture" && contains(d.range, at));
+    if (placed) return select(placed.id, false);
+    const stretch = shareStretch(state.episode, state.decisions, at);
+    if (stretch === null)
+      return notify("Mark a range with I and O, or move the playhead onto a screen share.");
+    preview.pause();
+    const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
+    putPicture({ ...base, kind: "picture", ...stretch, covers: true });
+  }
+  const creations = new Set([
+    "cut",
+    "picture",
+    "adjust",
+    "segment",
+    "coldOpen",
+    "opening",
+    "closing",
+  ]);
   function create(kind: string) {
+    if (kind === "adjust") return adjustShare();
     const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
     const slot = emptySlot();
     let decision: Decision;
@@ -700,8 +775,13 @@ async function start() {
       const existing = state.decisions.find((d) => d.kind === "closing");
       if (existing) return select(existing.id, false);
       decision = { ...base, kind, slot };
+    } else if (kind === "opening") {
+      const existing = state.decisions.find((d) => d.kind === "opening");
+      if (existing) return select(existing.id, true);
+      decision = defaultOpening();
     } else {
       const range = marked();
+      if (kind === "picture") return range ? pictureOver(range) : adjustShare();
       if (!range) return notify("Mark a range with I and O, or drag across words in the script.");
       const cover = coverFor(turns, range.start);
       if (kind === "cut") {
@@ -713,9 +793,7 @@ async function start() {
         }
         void commit(steps, decision.id);
         return;
-      } else if (kind === "picture")
-        decision = { ...base, kind, range, layout: { kind: "single", host: cover.before.host } };
-      else if (kind === "coldOpen") {
+      } else if (kind === "coldOpen") {
         const show = state.decisions.find((d) => d.kind === "show")!;
         const old = state.decisions.find((d) => d.kind === "coldOpen");
         decision = { ...base, kind, id: old?.id ?? base.id, range };
@@ -781,6 +859,7 @@ async function start() {
       (!el("#picker").hidden || !el("#results").hidden)
     )
       panel();
+    if (creations.has(action)) return create(action);
     switch (action) {
       case "watch":
       case "review":
@@ -850,12 +929,6 @@ async function start() {
       case "clear":
         markIn = markOut = null;
         return marksChanged();
-      case "cut":
-      case "picture":
-      case "segment":
-      case "coldOpen":
-      case "closing":
-        return create(action);
       case "mute-josh":
         return muteMarked("josh");
       case "mute-ian":

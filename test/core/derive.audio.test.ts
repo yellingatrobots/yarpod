@@ -27,6 +27,7 @@ import {
   episodeOf,
   fitCutAudio,
   media,
+  openingFrames,
   segment,
   show,
 } from "./scenario.ts";
@@ -92,7 +93,7 @@ function playedOf(decisions: readonly Decision[]): { runs: Run[]; bumpers: Bumpe
   };
   const cold = ofKind(decisions, "coldOpen")[0];
   if (cold !== undefined) play(cold.range, cold.range);
-  out += 417;
+  out += openingFrames(decisions);
   const whole = ofKind(decisions, "show")[0]!.range;
   let cursor = whole.start;
   for (const made of ofKind(decisions, "segment").toSorted((a, b) => a.at - b.at)) {

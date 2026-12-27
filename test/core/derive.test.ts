@@ -33,6 +33,7 @@ import {
   cut,
   episodeOf,
   media,
+  openingFrames,
   picture,
   segment,
   show,
@@ -164,7 +165,8 @@ function slotStartsOf(decisions: readonly Decision[]): {
 } {
   const cuts = ofKind(decisions, "cut");
   const showRange = ofKind(decisions, "show")[0]!.range;
-  const showStart = played(ofKind(decisions, "coldOpen")[0]?.range, cuts) + 417;
+  const showStart =
+    played(ofKind(decisions, "coldOpen")[0]?.range, cuts) + openingFrames(decisions);
   const starts = new Map<string, Frame>();
   let videoFrames = 0;
   for (const made of ofKind(decisions, "segment").toSorted((a, b) => a.at - b.at)) {
@@ -217,12 +219,14 @@ describe("derive, for any episode and valid decisions", () => {
   test.prop([aScenario])("every sound says what it is and which decision is behind it", (given) => {
     const { episode, decisions } = given;
     const { sounds } = derive(episode, decisions);
-    const { opening, closing: stock, transitionMusic } = episode.assets;
+    const { opening, codingOpening, closing: stock, transitionMusic } = episode.assets;
+    const chosen = ofKind(decisions, "opening")[0];
     const billed = (role: SoundRole) =>
       sounds
         .filter((sound) => sound.role === role)
         .map((sound) => [sound.source.kind === "file" ? sound.source.media : null, sound.decision]);
-    expect(billed("opening")).toEqual([[opening, null]]);
+    const credits = chosen?.credits === "coding" ? codingOpening : opening;
+    expect(billed("opening")).toEqual([[credits, chosen?.id ?? null]]);
     expect(billed("closing")).toEqual([[stock, ofKind(decisions, "closing")[0]?.id ?? null]]);
     // The head and the ending, for each bumper in the order they play.
     const bumpers = ofKind(decisions, "segment")
@@ -272,7 +276,7 @@ describe("derive, for any episode and valid decisions", () => {
     const videos = ofKind(decisions, "segment").map((made) => made.slot.video?.frames ?? 0);
     expect(derive(episode, decisions).frames).toBe(
       played(ofKind(decisions, "coldOpen")[0]?.range, cuts) +
-        417 +
+        openingFrames(decisions) +
         played(ofKind(decisions, "show")[0]!.range, cuts) +
         videos.reduce((sum, frames) => sum + frames, 0) +
         295,
@@ -1005,7 +1009,8 @@ describe("derive, with the show's numbers", () => {
     const opening = { ...source.assets.opening, frames: 528 };
     const stock = { ...source.assets.closing, frames: 200 };
     const music = { ...source.assets.transitionMusic, frames: 5449 };
-    const episode = { ...source, assets: { opening, closing: stock, transitionMusic: music } };
+    const assets = { ...source.assets, opening, closing: stock, transitionMusic: music };
+    const episode = { ...source, assets };
     const timeline = derive(episode, [
       show(0, 1000),
       segment("news", 500, { video: media("/bumper.mp4", 193) }),

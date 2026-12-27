@@ -23,7 +23,11 @@ function screen(decisions: Decision[], recording: Episode = episode): State {
     episode: {
       number: recording.number,
       frames: recording.frames,
-      parts: recording.parts.map((part) => ({ ...part, shares: [...part.shares], bleeps: [] })),
+      parts: recording.parts.map((part) => ({
+        ...part,
+        shares: part.shares.map((share) => ({ ...share, width: 1280, height: 720 })),
+        bleeps: [],
+      })),
     },
     decisions,
     timeline: derive(recording, decisions),

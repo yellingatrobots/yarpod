@@ -31,6 +31,7 @@ interface StatedFile extends ListedFile {
 
 const ASSET_PATHS: Readonly<Record<keyof ShowAssets, string>> = {
   opening: "opening_sequence.mp4",
+  codingOpening: "hackers_opening_sequence.mp4",
   closing: "closing_credits.mp4",
   transitionMusic: "MX/31 70S COP SHOW/POOR BUT HONEST s.AIF",
 };
@@ -111,16 +112,33 @@ export function episodeNumberOf(dir: string): number {
   throw new Error(`${dir}: no folder on this path is named for an episode (ep29, ep30, ...)`);
 }
 
+/** The one asset that a library can be without: it is asked for only by a coding episode. */
+const OPTIONAL_ASSET = "codingOpening";
+
+/** An asset's size and time; null for the optional one where the library does not have it. */
+async function assetStats(library: string, asset: keyof ShowAssets) {
+  try {
+    return await stat(join(library, ASSET_PATHS[asset]));
+  } catch (error) {
+    const isMissing = (error as NodeJS.ErrnoException).code === "ENOENT";
+    if (isMissing && asset === OPTIONAL_ASSET) return null;
+    throw error;
+  }
+}
+
 async function assetsOf(library: string): Promise<ShowAssets> {
-  const [opening, closing, transitionMusic] = await Promise.all(
-    (["opening", "closing", "transitionMusic"] as const).map((asset) =>
-      probe(join(library, ASSET_PATHS[asset]), "asset"),
-    ),
-  );
+  const measured = (asset: keyof ShowAssets) => probe(join(library, ASSET_PATHS[asset]), "asset");
+  const hasCoding = (await assetStats(library, OPTIONAL_ASSET)) !== null;
+  const [opening, codingOpening, closing, transitionMusic] = await Promise.all([
+    measured("opening"),
+    hasCoding ? measured(OPTIONAL_ASSET) : null,
+    measured("closing"),
+    measured("transitionMusic"),
+  ]);
   // Core's rules say which of these needs a picture; the one that has it keeps its shape.
-  const pictures = [opening!, closing!].filter((media) => media.hasVideo);
-  await Promise.all(pictures.map((media) => requireSteadyPicture(media.path)));
-  return { opening: opening!, closing: closing!, transitionMusic: transitionMusic! };
+  const pictures = [opening, codingOpening, closing].filter((media) => media?.hasVideo === true);
+  await Promise.all(pictures.map((media) => requireSteadyPicture(media!.path)));
+  return { opening, codingOpening, closing, transitionMusic };
 }
 
 function clipped(ranges: readonly Range[], frames: Frame): Range[] {
@@ -457,6 +475,10 @@ export function parseCachedEpisode(value: unknown): Episode {
     parts,
     assets: {
       opening: mediaOf(assets.opening, "assets.opening"),
+      codingOpening:
+        assets.codingOpening === null
+          ? null
+          : mediaOf(assets.codingOpening, "assets.codingOpening"),
       closing: mediaOf(assets.closing, "assets.closing"),
       transitionMusic: mediaOf(assets.transitionMusic, "assets.transitionMusic"),
     },
@@ -479,9 +501,10 @@ export async function loadEpisode(dir: string, options?: { library?: string }): 
 
   const statedByPath = new Map(files.map((file) => [file.path, file]));
   const made = scanned.flatMap(filesOf).map((path) => statedByPath.get(path)!);
-  for (const asset of Object.values(ASSET_PATHS)) {
-    const path = join(resolve(library), asset);
-    const stats = await stat(path);
+  for (const asset of Object.keys(ASSET_PATHS) as (keyof ShowAssets)[]) {
+    const path = join(resolve(library), ASSET_PATHS[asset]);
+    const stats = await assetStats(resolve(library), asset);
+    if (stats === null) continue;
     made.push({ path, size: stats.size, mtimeMs: stats.mtimeMs, digest: null });
   }
   const key = cacheKeyOf(folder, made);

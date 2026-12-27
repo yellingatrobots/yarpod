@@ -76,6 +76,7 @@ const KIND_NAMES: Readonly<Record<string, string>> = {
 const FIELD_NAMES: Readonly<Record<string, string>> = {
   at: "position",
   coverPrompt: "cover prompt",
+  layout: "layout",
   model: "video model",
   motionPrompt: "motion prompt",
   musicHeadFrames: "sting",
@@ -299,7 +300,7 @@ function swapEdit(
 /**
  * The decisions of before a proposal, or of after it again. What is in the
  * slots now goes along, a slot that something was made for since stays, and
- * the art and the mutes are as they are now: no proposal holds either.
+ * the art, the mutes and the opening are as they are now: no proposal holds any.
  */
 function swapProposal(
   current: readonly RawDecision[],
@@ -310,7 +311,7 @@ function swapProposal(
   keep: Keep,
 ): Swap {
   const isOwners = (decision: RawDecision) =>
-    ["art", "mute"].includes(String(fieldsOf(decision).kind));
+    ["art", "mute", "opening"].includes(String(fieldsOf(decision).kind));
   const slotOf = (decision: RawDecision | undefined) => decision && fieldsOf(decision).slot;
   // What stayed at the last Undo went to no decision of this side: it stays again.
   const moves = Object.fromEntries(

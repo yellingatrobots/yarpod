@@ -2,18 +2,23 @@
  * The boundary of the core: untrusted JSON becomes an Episode or a set of
  * Decisions that `derive` can rely on, or an error that names what is wrong.
  */
-import { ART_ID, defaultCutAudio } from "./defaults.ts";
+import { ART_ID, defaultCutAudio, OPENING_ID } from "./defaults.ts";
 import {
+  CODING_OPENING_PICTURE_FRAMES,
+  EPISODE_TITLE_CHARS_MAX,
   MUSIC_HEAD_FRAMES_MIN,
   MUSIC_HEAD_START,
   MUSIC_STING_FRAMES,
   MUSIC_STING_START,
   OPENING_PICTURE_FRAMES,
+  SHARE_ZOOM_MAX,
+  SHARE_ZOOM_MIN,
   VIDEO_SECONDS,
   videoSecondsOf,
 } from "./rules.ts";
 import { contains, FRAME_RATE, intersect, isFrame, lengthOf, overlaps } from "./time.ts";
 import type { Frame, Range } from "./time.ts";
+import { isPlainView } from "./share.ts";
 import { HOSTS } from "./types.ts";
 import type {
   Bleep,
@@ -27,10 +32,13 @@ import type {
   HostId,
   Layout,
   Media,
+  OpeningDecision,
   Part,
+  PictureDecision,
   ScreenShare,
   SegmentDecision,
   SharePreset,
+  ShareView,
   ShowAssets,
   Slot,
   Take,
@@ -70,6 +78,7 @@ type Fields = Readonly<Record<string, unknown>>;
 
 const CORNERS: readonly Corner[] = ["topLeft", "topRight", "bottomLeft", "bottomRight"];
 const PRESETS: readonly SharePreset[] = ["overlay", "rail", "shelf", "loupe"];
+const CREDITS = ["show", "coding"] as const;
 const ORIGINS = ["proposer", "user"] as const;
 const CERTAINTIES = ["certain", "judgment"] as const;
 
@@ -280,19 +289,28 @@ function partOf(value: unknown, offset: Frame, where: string, fail: Fail): Part 
 function assetsOf(value: unknown, where: string, fail: Fail): ShowAssets {
   const fields = fieldsOf(value, where, fail);
   const opening = mediaOf(fields["opening"], `${where}.opening`, fail);
+  const coding = choiceOf(fields["codingOpening"], (media) =>
+    mediaOf(media, `${where}.codingOpening`, fail),
+  );
   const closing = mediaOf(fields["closing"], `${where}.closing`, fail);
   const music = mediaOf(fields["transitionMusic"], `${where}.transitionMusic`, fail);
   for (const [name, media] of [
     ["opening", opening],
+    ["codingOpening", coding],
     ["closing", closing],
   ] as const) {
+    if (media === null) continue;
     if (!media.hasVideo) return fail(`${where}.${name}`, "has no picture");
     if (!media.hasAudio) return fail(`${where}.${name}`, "has no sound");
   }
   // Their sounds may be shorter than the rules play; derive stops them where they end.
-  if (opening.frames < OPENING_PICTURE_FRAMES) {
-    const problem = `has ${opening.frames} frames, fewer than the ${OPENING_PICTURE_FRAMES} its picture plays`;
-    return fail(`${where}.opening`, problem);
+  for (const [name, media, frames] of [
+    ["opening", opening, OPENING_PICTURE_FRAMES],
+    ["codingOpening", coding, CODING_OPENING_PICTURE_FRAMES],
+  ] as const) {
+    if (media === null || media.frames >= frames) continue;
+    const problem = `has ${media.frames} frames, fewer than the ${frames} its picture plays`;
+    return fail(`${where}.${name}`, problem);
   }
   if (closing.frames === 0) return fail(`${where}.closing`, "is empty");
   if (!music.hasAudio) return fail(`${where}.transitionMusic`, "has no sound");
@@ -300,7 +318,7 @@ function assetsOf(value: unknown, where: string, fail: Fail): ShowAssets {
     const problem = `has ${music.frames} frames, fewer than the ${MUSIC_FRAMES_MIN} its ending needs`;
     return fail(`${where}.transitionMusic`, problem);
   }
-  return { opening, closing, transitionMusic: music };
+  return { opening, codingOpening: coding, closing, transitionMusic: music };
 }
 
 /** Untrusted JSON to an Episode, or an Error naming what is wrong. */
@@ -342,17 +360,38 @@ export function parseEpisode(value: unknown): Episode {
 
 // Decisions
 
+function within(value: unknown, min: number, max: number, where: string, fail: Fail): number {
+  const number = numberOf(value, where, fail);
+  if (number < min || number > max) return fail(where, `is not from ${min} to ${max}`);
+  // JSON has no minus zero: what is read back must equal what was written.
+  return number === 0 ? 0 : number;
+}
+
+/** A share's view; undefined, as when it is left out, for the one that changes nothing. */
+function viewOf(value: unknown, where: string, fail: Fail): ShareView | undefined {
+  if (value === undefined) return undefined;
+  const fields = fieldsOf(value, where, fail);
+  const view = {
+    zoom: within(fields["zoom"], SHARE_ZOOM_MIN, SHARE_ZOOM_MAX, `${where}.zoom`, fail),
+    x: within(fields["x"], 0, 1, `${where}.x`, fail),
+    y: within(fields["y"], 0, 1, `${where}.y`, fail),
+  };
+  return isPlainView(view) ? undefined : view;
+}
+
 function layoutOf(value: unknown, where: string, fail: Fail): Layout {
   const fields = fieldsOf(value, where, fail);
   const kind = oneOf(fields["kind"], ["twoUp", "single", "share"] as const, `${where}.kind`, fail);
   if (kind === "twoUp") return { kind };
   if (kind === "single") return { kind, host: oneOf(fields["host"], HOSTS, `${where}.host`, fail) };
   const share = textOf(fields["share"], `${where}.share`, fail);
+  const view = viewOf(fields["view"], `${where}.view`, fail);
   return {
     kind,
     share,
     preset: oneOf(fields["preset"], PRESETS, `${where}.preset`, fail),
     corner: oneOf(fields["corner"], CORNERS, `${where}.corner`, fail),
+    ...(view === undefined ? {} : { view }),
   };
 }
 
@@ -525,6 +564,29 @@ function slotOf(value: unknown, where: string, fail: Fail): Slot {
   };
 }
 
+/** One line of text for the sign. */
+function episodeTitleOf(value: unknown, where: string, fail: Fail): string {
+  const title = textOf(value, where, fail).trim();
+  if (CONTROL_CHARACTER.test(title)) return fail(where, "has a control character");
+  if (title.length > EPISODE_TITLE_CHARS_MAX) {
+    return fail(where, `is longer than ${EPISODE_TITLE_CHARS_MAX} characters`);
+  }
+  return title;
+}
+
+function pictureOf(
+  fields: Fields,
+  where: string,
+  fail: Fail,
+): Pick<PictureDecision, "range" | "layout" | "covers"> {
+  const { covers = false } = fields;
+  return {
+    range: rangeOf(fields["range"], `${where}.range`, fail),
+    layout: layoutOf(fields["layout"], `${where}.layout`, fail),
+    ...(flagOf(covers, `${where}.covers`, fail) ? { covers: true } : {}),
+  };
+}
+
 function decisionOf(value: unknown, where: string, fail: Fail): Decision {
   const fields = fieldsOf(value, where, fail);
   const base = {
@@ -534,7 +596,7 @@ function decisionOf(value: unknown, where: string, fail: Fail): Decision {
   };
   const kind = oneOf(
     fields["kind"],
-    ["show", "coldOpen", "segment", "cut", "picture", "mute", "closing", "art"] as const,
+    ["show", "coldOpen", "segment", "cut", "picture", "mute", "opening", "closing", "art"] as const,
     `${where}.kind`,
     fail,
   );
@@ -556,18 +618,20 @@ function decisionOf(value: unknown, where: string, fail: Fail): Decision {
       };
     }
     case "picture":
-      return {
-        ...base,
-        kind,
-        range: rangeOf(fields["range"], `${where}.range`, fail),
-        layout: layoutOf(fields["layout"], `${where}.layout`, fail),
-      };
+      return { ...base, kind, ...pictureOf(fields, where, fail) };
     case "mute":
       return {
         ...base,
         kind,
         host: oneOf(fields["host"], HOSTS, `${where}.host`, fail),
         range: rangeOf(fields["range"], `${where}.range`, fail),
+      };
+    case "opening":
+      return {
+        ...base,
+        kind,
+        credits: oneOf(fields["credits"], CREDITS, `${where}.credits`, fail),
+        title: episodeTitleOf(fields["title"], `${where}.title`, fail),
       };
     case "closing":
       return { ...base, kind, slot: slotOf(fields["slot"], `${where}.slot`, fail) };
@@ -679,6 +743,12 @@ function artIdProblem(decision: Decision): string | null {
   return decision.id === ART_ID ? `has the id kept for the art decision` : null;
 }
 
+function openingProblem({ id, credits }: OpeningDecision, episode: Episode): string | null {
+  if (id !== OPENING_ID) return `must have the id "${OPENING_ID}"`;
+  if (credits === "show" || episode.assets.codingOpening !== null) return null;
+  return "asks for the coding credits, and the library has no hackers_opening_sequence.mp4";
+}
+
 function decisionProblem(decision: Decision, episode: Episode): string | null {
   const idProblem = artIdProblem(decision);
   if (idProblem !== null) return idProblem;
@@ -694,6 +764,8 @@ function decisionProblem(decision: Decision, episode: Episode): string | null {
         rangeProblem(decision.range, episode) ??
         shareProblem(decision.layout, decision.range, episode)
       );
+    case "opening":
+      return openingProblem(decision, episode);
     case "segment":
     case "closing":
       return slotProblem(decision.slot, episode);

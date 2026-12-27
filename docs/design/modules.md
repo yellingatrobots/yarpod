@@ -62,6 +62,7 @@ start, the second to the end. `Take.away` says when he was not recorded.
 
 The library (`$YELLING_AT_ROBOTS_LIBRARY`) supplies the show's assets:
 `opening_sequence.mp4`, `closing_credits.mp4`,
+`hackers_opening_sequence.mp4` (the one it can be without),
 `MX/31 70S COP SHOW/POOR BUT HONEST s.AIF`.
 
 ## render: `src/render/index.ts`
@@ -81,6 +82,13 @@ export function renderStill(
   timeline: Timeline,
   out: Frame,
   width: number,
+  cacheDir: string,
+): Promise<{ path: string }>;
+
+/** A JPEG of one frame of a screen share, uncropped and without the hosts. */
+export function renderShare(
+  share: Media,
+  frame: Frame,
   cacheDir: string,
 ): Promise<{ path: string }>;
 

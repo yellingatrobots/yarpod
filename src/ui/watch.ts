@@ -2,24 +2,41 @@ import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../c
 import { HOSTS, type Decision, type HostId, type Peaks } from "../core/types.ts";
 import type { Tone } from "./bleeps.ts";
 import { inspector } from "./inspector.ts";
-import { outAtOrAfter, shotAt, type State } from "./timeline.ts";
+import { openingOf, outAtOrAfter, shotAt, type State } from "./timeline.ts";
 import { drawTracks, type TrackPreference } from "./tracks.ts";
 import { fit, focusPass, frameAt, position, reveal, ticks, zoom, type Viewport } from "./zoom.ts";
 import { clock, description, el, esc, icon, layoutName, marker, nameOf, ordered } from "./view.ts";
 
 export function watch(state: State, current: Decision) {
-  el("#stack").innerHTML = ordered(state, current)
-    .map((d) => {
+  const decisions = ordered(state, current);
+  const opening = openingPlace(state, decisions);
+  el("#stack").innerHTML = decisions
+    .flatMap((d, index) => {
       const out = marker(state, d);
       const active = d === current;
-      return `<article class="${d.kind} ${active ? "active" : ""}">
+      const row = `<article class="${d.kind} ${active ? "active" : ""}">
       <button class="item" data-act="select" data-id="${esc(d.id)}"><span class="symbol">${icon(d.kind)}</span>
       <span><b>${esc(nameOf(d))}</b><small>${out === undefined ? "Not in show" : clock(out)} · ${description(d)}</small></span>
       ${icon(active ? "down" : "right")}</button>${active ? inspector(state, d) : ""}</article>`;
+      return index === opening ? [openingRow, row] : [row];
     })
     .concat(closingRow(state))
     .join("");
 }
+/**
+ * Before which of the listed decisions the opening credits play: the show has them before
+ * there is a decision about them, which a click makes. -1 once there is one.
+ */
+export function openingPlace(state: State, decisions: readonly Decision[]): number {
+  if (decisions.some((d) => d.kind === "opening")) return -1;
+  const start = openingOf(state)?.out.start;
+  if (start === undefined) return -1;
+  return decisions.findIndex(
+    (d) => (marker(state, d) ?? Infinity) >= start && d.kind !== "coldOpen",
+  );
+}
+const openingRow = `<article class="opening"><button class="item" data-act="opening"><span class="symbol">${icon("opening")}</span>
+      <span><b>Opening</b><small>Show credits · or a coding episode’s</small></span>${icon("plus")}</button></article>`;
 /** Every show has an ending: it is in the list before it has a slot of its own, which a click makes. */
 function closingRow(state: State) {
   if (state.decisions.some((d) => d.kind === "closing")) return [];

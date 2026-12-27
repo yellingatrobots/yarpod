@@ -44,7 +44,7 @@ function episodeOf(parts: readonly Record<HostId, Media>[], frames: number): Epi
       shares: [],
       claps: [],
     })),
-    assets: { opening: nowhere, closing: nowhere, transitionMusic: nowhere },
+    assets: { opening: nowhere, codingOpening: null, closing: nowhere, transitionMusic: nowhere },
   };
 }
 

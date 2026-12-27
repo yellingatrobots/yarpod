@@ -20,14 +20,19 @@ import { mutedRanges, withMutes } from "./mute.ts";
 import { DecisionError, parseDecisions } from "./parse.ts";
 import {
   CLOSING_FRAMES,
+  CODING_OPENING_PICTURE_FRAMES,
+  CODING_OPENING_SOUND_FRAMES,
   MUSIC_HEAD_START,
   MUSIC_STING_FRAMES,
   MUSIC_STING_START,
   OPENING_PICTURE_FRAMES,
   OPENING_SOUND_FRAMES,
   SHARE_FRAMES_MIN,
+  SIGN_END,
+  SIGN_START,
 } from "./rules.ts";
-import { intersect, lengthOf } from "./time.ts";
+import { plainShare, viewOfShare } from "./share.ts";
+import { contains, intersect, lengthOf } from "./time.ts";
 import type { Frame, Range } from "./time.ts";
 import { HOSTS } from "./types.ts";
 import type {
@@ -41,9 +46,11 @@ import type {
   Marker,
   Media,
   MuteDecision,
+  OpeningDecision,
   Part,
   PictureDecision,
   SegmentDecision,
+  ShareLayout,
   Shot,
   ShowDecision,
   Slot,
@@ -57,6 +64,7 @@ import { voiceOverFile } from "./voice.ts";
 interface Sorted {
   readonly show: ShowDecision;
   readonly coldOpen: ColdOpenDecision | null;
+  readonly opening: OpeningDecision | null;
   readonly closing: ClosingDecision | null;
   readonly cuts: readonly CutDecision[];
   readonly segments: readonly SegmentDecision[];
@@ -145,6 +153,7 @@ function sort(decisions: readonly Decision[]): Sorted {
   return {
     show,
     coldOpen: of("coldOpen")[0] ?? null,
+    opening: of("opening")[0] ?? null,
     closing: of("closing")[0] ?? null,
     cuts,
     segments: of("segment").toSorted((a, b) => a.at - b.at),
@@ -157,9 +166,10 @@ function sort(decisions: readonly Decision[]): Sorted {
 function layoutsEqual(a: Layout, b: Layout): boolean {
   if (a.kind === "twoUp") return b.kind === "twoUp";
   if (a.kind === "single") return b.kind === "single" && a.host === b.host;
-  return (
-    b.kind === "share" && a.share === b.share && a.preset === b.preset && a.corner === b.corner
-  );
+  if (b.kind !== "share" || a.share !== b.share) return false;
+  if (a.preset !== b.preset || a.corner !== b.corner) return false;
+  const [one, other] = [viewOfShare(a), viewOfShare(b)];
+  return one.zoom === other.zoom && one.x === other.x && one.y === other.y;
 }
 
 function clip(media: Media, out: Range, decision: string | null): Shot {
@@ -291,16 +301,32 @@ function play(
   });
 }
 
-/** The opening: its picture, and its sound running on under what follows. */
-function playOpening(walk: Walk, episode: Episode): void {
-  const { opening } = episode.assets;
-  assert(opening.frames >= OPENING_PICTURE_FRAMES, `the opening has ${opening.frames} frames`);
-  const out = { start: walk.out, end: walk.out + OPENING_PICTURE_FRAMES };
-  const soundFrames = Math.min(OPENING_SOUND_FRAMES, opening.frames);
-  walk.pieces.push(clip(opening, out, null));
+/**
+ * The opening: its picture, and its sound running on under what follows. The coding credits
+ * end on a sign, which has the episode's name once it was given one.
+ */
+function playOpening(walk: Walk, episode: Episode, chosen: OpeningDecision | null): void {
+  const isCoding = chosen?.credits === "coding";
+  const media = isCoding ? episode.assets.codingOpening : episode.assets.opening;
+  assert(media !== null, "the coding credits are chosen only where the library has them");
+  const frames = isCoding ? CODING_OPENING_PICTURE_FRAMES : OPENING_PICTURE_FRAMES;
+  assert(media.frames >= frames, `the opening has ${media.frames} frames`);
+  const out = { start: walk.out, end: walk.out + frames };
+  const soundFrames = isCoding ? CODING_OPENING_SOUND_FRAMES : OPENING_SOUND_FRAMES;
+  const decision = chosen?.id ?? null;
+  const title = isCoding ? chosen.title : "";
+  const sign =
+    title === "" ? {} : { sign: { text: title, range: { start: SIGN_START, end: SIGN_END } } };
+  walk.pieces.push({ out, source: { kind: "clip", media, start: 0, ...sign }, decision });
   walk.sounds.push(
-    fileSound(opening, 0, out.start, soundFrames, { role: "opening", decision: null }),
+    fileSound(media, 0, out.start, Math.min(soundFrames, media.frames), {
+      role: "opening",
+      decision,
+    }),
   );
+  if (chosen !== null) {
+    walk.markers.push({ decision: chosen.id, kind: "opening", out: out.start });
+  }
   walk.out = out.end;
 }
 
@@ -694,21 +720,24 @@ function coverSpans(edges: JoinEdges, stretches: readonly Stretch[], videos: Vid
   return spans.toSorted((a, b) => a.range.start - b.range.start);
 }
 
-/** The layout of every source frame, as spans that tile the source clock. */
-function layoutsOf(
-  episode: Episode,
-  sorted: Sorted,
-  edges: JoinEdges,
-  stretches: readonly Stretch[],
-  videos: Videos,
-): Span[] {
-  let spans: Span[] = [
-    { range: { start: 0, end: episode.frames }, layout: TWO_UP, decision: null },
-  ];
+/** What the rule for the shares needs of a recording. The page has this much of one too. */
+export interface Recording {
+  readonly frames: Frame;
+  readonly parts: readonly (Pick<Part, "offset" | "frames"> & {
+    readonly shares: readonly { readonly id: string; readonly active: readonly Range[] }[];
+  })[];
+}
 
-  // Lowest first: shares, then covers, then picture decisions. Among shares the one that
-  // started last is painted last, so it shows while it is active and the earlier one after.
-  const shares = episode.parts
+/**
+ * The layouts that the recording alone gives, as spans that tile the source clock: a share
+ * while it has been active for long enough, and two-up. Among shares the one that started
+ * last is painted last, so it shows while it is active and the earlier one after.
+ */
+function recordedLayouts(recording: Recording): Span[] {
+  let spans: Span[] = [
+    { range: { start: 0, end: recording.frames }, layout: TWO_UP, decision: null },
+  ];
+  const shares = recording.parts
     .flatMap((part) =>
       part.shares.flatMap((share) =>
         share.active
@@ -724,14 +753,59 @@ function layoutsOf(
     )
     .toSorted((a, b) => a.range.start - b.range.start);
   for (const { share, range } of shares) {
-    const layout: Layout = { kind: "share", share, preset: "overlay", corner: "bottomRight" };
-    spans = paint(spans, { range, layout, decision: null });
+    spans = paint(spans, { range, layout: plainShare(share), decision: null });
   }
-  const covered = overlay(spans, coverSpans(edges, stretches, videos));
-  const pictures = sorted.pictures.map((picture) => {
-    return { range: picture.range, layout: picture.layout, decision: picture.id };
-  });
-  return withoutAway(overlay(covered, pictures), episode);
+  return spans;
+}
+
+/**
+ * The stretch around source frame `at` that a decision about the share there is for: as far
+ * as the recording shows that share without a break, inside the show or the cold open, and
+ * up to the picture decisions beside it. Null where the recording shows no share, where
+ * nothing plays, and where a picture decision is already.
+ */
+export function shareStretch(
+  recording: Recording,
+  decisions: readonly Decision[],
+  at: Frame,
+): { readonly layout: ShareLayout; readonly range: Range } | null {
+  const span = recordedLayouts(recording).find(({ range }) => contains(range, at));
+  const container = decisions.find(
+    (decision) =>
+      (decision.kind === "show" || decision.kind === "coldOpen") && contains(decision.range, at),
+  );
+  if (span?.layout.kind !== "share" || container === undefined) return null;
+  assert("range" in container, "what contains a frame has a range");
+  let range = intersect(span.range, container.range);
+  for (const decision of decisions) {
+    if (decision.kind !== "picture") continue;
+    if (contains(decision.range, at)) return null;
+    assert(range !== null, "the stretch holds the frame it is around");
+    range =
+      decision.range.end <= at
+        ? { ...range, start: Math.max(range.start, decision.range.end) }
+        : { ...range, end: Math.min(range.end, decision.range.start) };
+  }
+  return range === null ? null : { layout: span.layout, range };
+}
+
+/** The layout of every source frame, as spans that tile the source clock. */
+function layoutsOf(
+  episode: Episode,
+  sorted: Sorted,
+  edges: JoinEdges,
+  stretches: readonly Stretch[],
+  videos: Videos,
+): Span[] {
+  // Lowest first: what the recording gives, the picture decisions that leave the covers
+  // on, the covers, the other picture decisions.
+  const pictures = (covers: boolean): Span[] =>
+    sorted.pictures
+      .filter((picture) => (picture.covers ?? false) === covers)
+      .map(({ range, layout, id }) => ({ range, layout, decision: id }));
+  const under = overlay(recordedLayouts(episode), pictures(true));
+  const covered = overlay(under, coverSpans(edges, stretches, videos));
+  return withoutAway(overlay(covered, pictures(false)), episode);
 }
 
 /** Who is away when, on the source clock. */
@@ -883,7 +957,7 @@ export function derive(episode: Episode, decisions: readonly Decision[]): Timeli
 
   const walk: Walk = { out: 0, pieces: [], sounds: [], markers: [] };
   if (sorted.coldOpen !== null) play(walk, episode, sorted.coldOpen, sorted);
-  playOpening(walk, episode);
+  playOpening(walk, episode, sorted.opening);
   play(walk, episode, sorted.show, sorted);
   playClosing(walk, episode, sorted.closing);
   const frames = walk.out;

@@ -26,7 +26,7 @@ interface EpisodeView {
     offset: Frame;
     frames: Frame;
     claps: Frame[];
-    shares: { id: string; active: Range[] }[];
+    shares: { id: string; active: Range[]; width: number; height: number }[];
     /** Where podio bleeped a word, on the source clock, in whole frames. */
     bleeps: { host: HostId; range: Range; term: string }[];
   }[];
@@ -70,6 +70,9 @@ buffers, each with `timestampOffset` at the chunk's start
 
 - `GET /api/frame?out=N&width=W`: a JPEG of output frame `N`, `W` pixels
   wide (default 320). For film strips and thumbnails.
+- `GET /api/share?part=P&share=S&frame=N`: a JPEG of frame `N` of a screen
+  share as it was recorded, uncropped and without the hosts. The page moves it
+  while the owner drags. 404 for a share or a frame that there is not.
 
 ### The show without one decision
 

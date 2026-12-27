@@ -76,7 +76,8 @@ owner then watches the show down and changes what he disagrees with.
 9. **Two views of one state**: the watch room (player first) and the review
    board (one decision at a time, looping the join), with the script as a
    pane in either [15].
-10. **Screen share**: the share fills the frame, cropped, never letterboxed;
+10. **Screen share**: the share fills the frame, cropped, until the owner
+    places it himself ("Placing a screen share", below);
     the hosts sit over it in a corner the owner picks and can move. The other
     measured layouts (rail, shelf, loupe) are presets [09]. Hard cuts; a
     share under 4 seconds does not change the picture.
@@ -187,6 +188,53 @@ owner then watches the show down and changes what he disagrees with.
 - They are the owner's, as the art's prompts are: no proposer makes one, and
   a proposal that is applied or undone leaves them as they are.
 
+### Placing a screen share (2026-12-28)
+
+- The owner: "for screen sharing, i need to be able to postion the shared video
+  in the frame (it is cropping it because the video size is not 1280x720 I also
+  need to be able to zoom. Also how do i manually alter the setup for a stretch
+  where there is a screenshare?"
+- `P` with nothing marked, or Adjust share on the monitor, makes a picture
+  decision for the whole stretch in which the share at the playhead shows, or
+  selects the one there is. With a range marked, the decision is for that
+  range and starts from the share as it is there. So a detail is zoomed in on
+  by marking it. Picture decisions that are in the way give up those frames.
+- While that decision is selected and the playhead is in it, a drag on the
+  monitor moves the share and the wheel zooms it at the pointer. This is
+  placing a picture, not moving a time: "no dragging" (14) is about times. The
+  inspector has the same as sliders, with Fill the frame and Whole share.
+- A share is never smaller than whole. Where its shape leaves an edge, the
+  edge is the dark matte of the other presets.
+- What moves under the pointer is a still of the share over the video, with
+  the hosts left free. The renderer and the page place it with one function
+  (`src/core/share.ts`). One drag is one step of Undo.
+
+Assumed while the owner slept, for him to confirm:
+
+- A picture decision made this way leaves the covers of the cuts in it on (a
+  box in its inspector). Without that, to move a share would have uncovered
+  every cut in it. Picture decisions from before this still take them off.
+- Another preset starts with the share as that preset has it.
+- The zoom stands still: it does not move in over time.
+
+### The opening of a coding episode (2026-12-28)
+
+- The owner: "I also need to be able to change the opening credits to a coding
+  episode [...] we need to overlay text credits that name the episode at the
+  end of the sequence [...] supposed to look lke the text from weyland corp".
+- The Opening row in the decisions has the choice: the show's credits, or the
+  coding credits (`hackers_opening_sequence.mp4` in the library) with the name
+  of the episode. The first has no name in it, and keeps the one that was
+  typed for the other.
+- The model is episode 9, which has these credits: "Today's Episode:" and the
+  name in Orbitron, in the cyan of the Weyland-Yutani hologram that was on the
+  sign. Episode 12 has them too, in another font and without the glow.
+- Measured: the picture plays 647 frames in episode 9 (664 in episode 12). The
+  name is on the sign from frame 466, where the camera reaches it, and fades
+  with the picture to frame 636. The sound dies away by frame 787, so its last
+  140 frames are under the show, as the other opening's are.
+- A long name goes on two lines and then smaller. 80 characters is the most.
+
 ## Assumed during the build, reviewed with the owner on 2026-12-17
 
 1. A nix flake devshell pins the toolchain; `pnpm check` is the one check.
@@ -263,7 +311,8 @@ Output order: cold open, opening, the show with its cuts removed and its
 bumpers inserted, closing.
 
 - **Opening** [01, 04]: its picture plays 417 frames; the show starts on the
-  next frame; its sound plays 529 frames, the last 112 under the show.
+  next frame; its sound plays 529 frames, the last 112 under the show. The
+  coding credits play 647 and 787, with the episode's name on their sign.
 - **Segment** [13]: where a segment's slot has a video, the conversation
   stops, the video plays in full, and the conversation resumes at the
   segment. It stops at the segment's Stop: on the frame it resumes at, unless
@@ -283,7 +332,7 @@ bumpers inserted, closing.
   of the show; it is shortened to fit. The frames between two cuts that are close are shared between their legs, never shown twice. Cuts that touch are one join: the first one's host before it, the last one's after it, and never the same host on both sides. What a segment removes counts as a cut here: a cut that ends at a segment's Stop is one join with it. Where a cut ends at a segment that removes nothing, the cut is the join, and the audio that is heard there is the cut's.
 - **Picture**: two-up by default; a share's layout while a share has been
   active for at least 96 frames; a picture override wins over both, and over
-  a cover.
+  a cover unless it leaves the covers on.
 - **Mute** (the owner, 2026-12-27: "a way to quickly silence breaths noises
   farts, etc on each hosts track. won't change the timing"): one host is not
   heard in the range, on the source clock, with 5 ms fades outside it. The

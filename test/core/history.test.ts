@@ -171,6 +171,15 @@ it("takes back a whole proposal, with what is in its slots now", () => {
   expect(byId(log.now())).toEqual(byId(after));
 });
 
+it("leaves the opening as it is when a proposal is undone", () => {
+  const opening = (title: string) => ({ id: "opening", kind: "opening", title }) as RawDecision;
+  const log = logOf([segment("a", "one"), opening("Before")]);
+  log.change([{ op: "remove", id: "a" }, put(segment("b", "new"))], { proposal: 1, carried: {} });
+  log.change([put(opening("After"))], { job: "x" });
+  log.step("undo");
+  expect(log.now().find(({ id }) => id === "opening")).toEqual(opening("After"));
+});
+
 it("leaves the mutes as they are when a proposal is undone and done again", () => {
   const mute = (id: string) => ({ id, kind: "mute", host: "ian" }) as RawDecision;
   const log = logOf([segment("a", "one"), mute("m")]);

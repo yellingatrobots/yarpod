@@ -23,7 +23,11 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Segment          | A decision marking where a topic starts. It owns a slot.                                                                                              |
 | Cut              | A decision removing a stretch: the show stops at its Stop and starts again at its Start. Certain cuts need no review; judgment cuts are shown for it. |
 | Cover            | The two single shots that hide a cut: one host before it, the other after.                                                                            |
-| Picture override | A decision fixing the layout for a stretch, whatever the rules would choose.                                                                          |
+| Picture override | A decision fixing the layout for a stretch, whatever the rules would choose. It can leave the covers of its cuts on.                                  |
+| View             | Where a screen share lies in the frame and how large it is: its zoom and its position. A picture override holds it.                                   |
+| Opening          | The credits after the cold open: the show's own, or the coding credits. A decision chooses.                                                           |
+| Coding credits   | The opening of a coding episode. They end on the sign.                                                                                                |
+| Sign             | The dark billboard at the end of the coding credits, with the episode's name on it.                                                                   |
 | Mute             | A decision silencing one host's microphone for a stretch: a breath, a noise. It moves nothing.                                                        |
 | Slot             | A place for a generated video with its voice-over and music: a bumper at a segment, or the closing.                                                   |
 | Bumper           | The video in a segment's slot, about 8 seconds.                                                                                                       |

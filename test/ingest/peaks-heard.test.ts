@@ -82,7 +82,7 @@ function episodeOf(path: string): Episode {
         claps: [],
       },
     ],
-    assets: { opening: nowhere, closing: nowhere, transitionMusic: nowhere },
+    assets: { opening: nowhere, codingOpening: null, closing: nowhere, transitionMusic: nowhere },
   };
 }
 

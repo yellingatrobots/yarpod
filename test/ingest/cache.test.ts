@@ -71,6 +71,7 @@ function episodeIn(dir: string): Episode {
     parts: [part("pt1", 0, 100), part("pt2", 100, 200)],
     assets: {
       opening: media("/library/opening_sequence.mp4", 528),
+      codingOpening: media("/library/hackers_opening_sequence.mp4", 940),
       closing: media("/library/closing_credits.mp4", 295),
       transitionMusic: {
         ...media("/library/music.aif", 5449),

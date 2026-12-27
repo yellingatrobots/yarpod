@@ -154,4 +154,19 @@ describe("chunks", () => {
     }
     expect(harness.calls.stills).toHaveLength(2);
   });
+
+  it("serves a frame of a share as it was recorded, and 404 for one there is not", async () => {
+    const harness = await server();
+    const asked = (query: string) => fetch(`${harness.url}/api/share?${query}`);
+    const frame = await asked("part=pt1&share=screenshare1&frame=12");
+    expect(frame.headers.get("content-type")).toBe("image/jpeg");
+    expect(await frame.text()).toMatch(/^jpeg of .+ at 12$/);
+    for (const query of [
+      "part=pt2&share=screenshare1&frame=12",
+      "part=pt1&share=other&frame=12",
+      "part=pt1&share=screenshare1&frame=9999999",
+    ])
+      expect((await asked(query)).status, query).toBe(404);
+    expect((await asked("part=pt1&share=screenshare1")).status).toBe(400);
+  });
 });

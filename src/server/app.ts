@@ -196,6 +196,8 @@ export interface AppDeps {
     width: number,
     cacheDir: string,
   ) => Promise<{ path: string }>;
+  /** One frame of a screen share as it was recorded. */
+  readonly renderShare: (share: Media, frame: Frame, cacheDir: string) => Promise<{ path: string }>;
   readonly renderFinal: (
     episode: Episode,
     timeline: Timeline,
@@ -2365,6 +2367,17 @@ export function createApp(deps: AppDeps): App {
     await sendFile(response, path, { "content-type": "image/jpeg" });
   }
 
+  /** A frame of a screen share as it was recorded, for the page to place while the owner drags. */
+  async function shareFrame(query: URLSearchParams, response: ServerResponse) {
+    const part = episode.parts.find(({ id }) => id === query.get("part"));
+    const share = part?.shares.find(({ id }) => id === query.get("share"));
+    if (share === undefined) throw new RequestError(404, "there is no such screen share");
+    const at = wholeParam(query, "frame", null);
+    if (at >= share.media.frames) throw new RequestError(404, `frame ${at} is past the end`);
+    const { path } = await deps.renderShare(share.media, at, deps.dirs.cache);
+    await sendFile(response, path, { "content-type": "image/jpeg" });
+  }
+
   // Words and sound: the episode does not change, so each is worked out once.
 
   let turns: Turn[] | null = null;
@@ -2716,6 +2729,7 @@ export function createApp(deps: AppDeps): App {
     "/api/state": "GET",
     "/api/decisions": "POST",
     "/api/frame": "GET",
+    "/api/share": "GET",
     "/api/turns": "GET",
     "/api/peaks": "GET",
     "/api/peaks/fine": "GET",
@@ -2877,6 +2891,8 @@ export function createApp(deps: AppDeps): App {
         return sendJson(response, 200, await change(await readJson(request)));
       case "/api/frame":
         return frame(query, response);
+      case "/api/share":
+        return shareFrame(query, response);
       case "/api/turns":
         turns ??= deps.turnsOf(episode);
         return sendJson(response, 200, turns);

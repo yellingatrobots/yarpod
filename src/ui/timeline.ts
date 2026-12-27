@@ -21,7 +21,7 @@ export interface State {
     number: number;
     frames: Frame;
     parts: (Omit<Part, "takes" | "shares"> & {
-      shares: Pick<Part["shares"][number], "id" | "active">[];
+      shares: (Pick<Part["shares"][number], "id" | "active"> & { width: number; height: number })[];
       /** Source clock. */
       bleeps: { host: HostId; range: Range; term: string }[];
     })[];
@@ -73,12 +73,21 @@ export function outAtOrAfter(state: State, source: Frame): Frame {
   return next ?? Math.min(last?.out.end ?? 0, state.timeline.frames - 1);
 }
 
+/** The opening credits, whichever play. */
+export function openingOf({ timeline }: Pick<State, "timeline">): Shot | undefined {
+  const sound = timeline.sounds.find(({ role }) => role === "opening");
+  return sound && shotAt(timeline, sound.out.start);
+}
+
 /** Keep the same source frame, or the same place in an insert as its marker moves. */
 export function reposition(before: State, after: State, out: Frame): Frame {
   const source = sourceAt(before, out);
   if (source !== null) return outAtOrAfter(after, source);
   const old = shotAt(before.timeline, out);
   if (!old) throw Error(`No shot at output frame ${out}`);
+  // Other credits are another clip in the same place.
+  const opening = old === openingOf(before) ? openingOf(after) : undefined;
+  if (opening) return Math.min(opening.out.end - 1, opening.out.start + out - old.out.start);
   const match = after.timeline.shots.find(
     (s) =>
       s.decision === old.decision &&

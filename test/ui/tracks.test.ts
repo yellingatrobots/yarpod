@@ -28,7 +28,11 @@ function screen(decisions: readonly Decision[], episode = episodeOf([{ frames: 8
     episode: {
       number: episode.number,
       frames: episode.frames,
-      parts: episode.parts.map((part) => ({ ...part, shares: [...part.shares], bleeps: [] })),
+      parts: episode.parts.map((part) => ({
+        ...part,
+        shares: part.shares.map((share) => ({ ...share, width: 1280, height: 720 })),
+        bleeps: [],
+      })),
     },
     decisions: [...decisions],
     timeline: derive(episode, decisions),

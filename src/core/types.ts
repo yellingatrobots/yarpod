@@ -78,6 +78,8 @@ export interface Part {
 export interface ShowAssets {
   /** Its picture plays for OPENING_PICTURE_FRAMES, its sound for OPENING_SOUND_FRAMES. */
   readonly opening: Media;
+  /** The credits of a coding episode, which end on an empty sign; null when the library has none. */
+  readonly codingOpening: Media | null;
   /** Picture and sound of the stock closing; a closing slot's video replaces the picture. */
   readonly closing: Media;
   /** The music under every transition. */
@@ -99,6 +101,18 @@ export interface Episode {
 export type Corner = "topLeft" | "topRight" | "bottomLeft" | "bottomRight";
 export type SharePreset = "overlay" | "rail" | "shelf" | "loupe";
 
+/**
+ * How large a share is and where it lies in its area, which is the frame unless the preset
+ * gives it less. `zoom` is times the size the preset gives it. `x` and `y` go from 0 to 1:
+ * at 0 the left (top) edges of share and area meet, at 1 the right (bottom) ones, and at
+ * 0.5 it is centred. So a share never leaves a gap that it is large enough to fill.
+ */
+export interface ShareView {
+  readonly zoom: number;
+  readonly x: number;
+  readonly y: number;
+}
+
 /** What the picture shows while the hosts are on. */
 export type Layout =
   | { readonly kind: "twoUp" }
@@ -110,7 +124,11 @@ export type Layout =
       readonly preset: SharePreset;
       /** Where the hosts sit when the preset lays them over the share. */
       readonly corner: Corner;
+      /** Left out while the share is as its preset has it: at zoom 1, centred. */
+      readonly view?: ShareView;
     };
+
+export type ShareLayout = Extract<Layout, { kind: "share" }>;
 
 export interface CoverLeg {
   readonly host: HostId;
@@ -229,6 +247,8 @@ export type PictureDecision = DecisionBase & {
   readonly kind: "picture";
   readonly range: Range;
   readonly layout: Layout;
+  /** The covers of the cuts in this stretch still show. Left out when they do not. */
+  readonly covers?: true;
 };
 
 /**
@@ -239,6 +259,17 @@ export type MuteDecision = DecisionBase & {
   readonly kind: "mute";
   readonly host: HostId;
   readonly range: Range;
+};
+
+/** The two openings: the show's own credits, and those of a coding episode. */
+export type Credits = "show" | "coding";
+
+/** Which opening credits play. At most one; without it the show's own play. */
+export type OpeningDecision = DecisionBase & {
+  readonly kind: "opening";
+  readonly credits: Credits;
+  /** The episode's name, which the coding credits have on their sign. Kept while the others play. */
+  readonly title: string;
 };
 
 /** What plays after the show ends. At most one; without it the stock closing plays. */
@@ -261,10 +292,18 @@ export type Decision =
   | CutDecision
   | PictureDecision
   | MuteDecision
+  | OpeningDecision
   | ClosingDecision
   | ArtDecision;
 
 // Timeline
+
+/** Words on the sign at the end of the coding credits. */
+export interface SignText {
+  readonly text: string;
+  /** When they show, in frames from the start of the clip. They fade out with its picture. */
+  readonly range: Range;
+}
 
 export type ShotSource =
   /**
@@ -280,7 +319,12 @@ export type ShotSource =
       readonly plays?: Frame;
     }
   /** A clip, from `start` frames into it, filling the frame. */
-  | { readonly kind: "clip"; readonly media: Media; readonly start: Frame }
+  | {
+      readonly kind: "clip";
+      readonly media: Media;
+      readonly start: Frame;
+      readonly sign?: SignText;
+    }
   | { readonly kind: "black" };
 
 export interface Shot {

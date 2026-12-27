@@ -15,7 +15,7 @@ export function episode(frames = 2400): Episode {
     number: 29,
     dir: "/episodes/ep29",
     frames,
-    assets: { opening: media, closing: media, transitionMusic: media },
+    assets: { opening: media, codingOpening: null, closing: media, transitionMusic: media },
     parts: [
       {
         id: "one",
