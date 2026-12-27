@@ -17,7 +17,7 @@ function sides(state: State, d: Decision) {
   return `<div class="sides">${edges.join("")}</div>`;
 }
 export function review(state: State, current: Decision) {
-  const decisions = ordered(state);
+  const decisions = ordered(state, current);
   el("#shelf .count").textContent = `${decisions.indexOf(current) + 1} / ${decisions.length}`;
   el("#strip").innerHTML = decisions
     .map((d, i) => {

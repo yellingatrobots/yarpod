@@ -93,6 +93,8 @@ export const KEYS: Readonly<Record<string, string>> = {
   delete: "cut",
   backspace: "cut",
   p: "picture",
+  q: "mute-josh",
+  w: "mute-ian",
   n: "upcoming",
   "[": "previous",
   "]": "next",

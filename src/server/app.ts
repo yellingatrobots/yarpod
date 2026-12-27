@@ -100,7 +100,7 @@ import {
   refitSegments,
   proposalInLog,
   proposalsInLog,
-  sameButArt,
+  sameButOwners,
   type Proposals,
 } from "./proposals.ts";
 import { isPlaced, parsePlaces, type PlaceEvent } from "./place.ts";
@@ -745,7 +745,7 @@ export function createApp(deps: AppDeps): App {
     const state = await mutate(
       "server",
       (before) => {
-        if (since === null || !sameButArt(since, before.decisions)) {
+        if (since === null || !sameButOwners(since, before.decisions)) {
           requireRevision(revision, before);
         }
         const used = slotsUsed();

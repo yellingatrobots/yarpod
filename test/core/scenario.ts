@@ -16,6 +16,7 @@ import type {
   HostId,
   Layout,
   Media,
+  MuteDecision,
   Part,
   PictureDecision,
   SegmentDecision,
@@ -117,6 +118,9 @@ export const cut = (
 };
 export const picture = (id: string, start: Frame, end: Frame, layout: Layout): PictureDecision => {
   return { ...base, id, kind: "picture", range: { start, end }, layout };
+};
+export const mute = (id: string, host: HostId, start: Frame, end: Frame): MuteDecision => {
+  return { id, kind: "mute", origin: "user", reason: "", host, range: { start, end } };
 };
 export const slot = (parts: Partial<Slot> = {}): Slot => {
   return {

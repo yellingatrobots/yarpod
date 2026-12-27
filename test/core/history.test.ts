@@ -171,6 +171,24 @@ it("takes back a whole proposal, with what is in its slots now", () => {
   expect(byId(log.now())).toEqual(byId(after));
 });
 
+it("leaves the mutes as they are when a proposal is undone and done again", () => {
+  const mute = (id: string) => ({ id, kind: "mute", host: "ian" }) as RawDecision;
+  const log = logOf([segment("a", "one"), mute("m")]);
+  const ops: DecisionOp[] = [
+    { op: "remove", id: "a" },
+    { op: "remove", id: "m" },
+    put(segment("b", "new")),
+    put(mute("m")),
+  ];
+  log.change(ops, { proposal: 1, carried: {} });
+  // One was removed and one made since.
+  log.change([{ op: "remove", id: "m" }, put(mute("later"))], { job: "x" });
+  log.step("undo");
+  expect(byId(log.now()).map(({ id }) => id)).toEqual(["a", "later"]);
+  log.step("redo");
+  expect(byId(log.now()).map(({ id }) => id)).toEqual(["b", "later"]);
+});
+
 it("keeps a segment that stayed when a proposal was undone, when the proposal is done again", () => {
   const log = logOf([segment("a", "one", { video: "v" })]);
   const ops: DecisionOp[] = [{ op: "remove", id: "a" }, put(segment("b", "new", { video: "v" }))];

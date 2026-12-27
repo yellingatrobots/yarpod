@@ -187,7 +187,7 @@ export function inspector(state: State, d: Decision, extras = "") {
     d.kind === "cut" ? "" : `<button data-act="preview">${icon("play")}Preview</button>`;
   return `<div class="editor">${d.reason ? `<p>${esc(d.reason)}</p>` : ""}${title}${join ? listenControls(join) : ""}${positions}${sting}${extras}${controls(state, d)}
     <div class="actions">${preview}<button data-act="loop" title="Loop (R)"></button>
-    ${d.kind === "show" ? "" : `<button data-act="remove" title="Remove decision">${icon("trash")}${d.kind === "cut" ? "Restore" : "Remove"}</button>`}</div></div>`;
+    ${d.kind === "show" ? "" : `<button data-act="remove" title="Remove decision">${icon("trash")}${d.kind === "cut" ? "Restore" : d.kind === "mute" ? "Unmute" : "Remove"}</button>`}</div></div>`;
 }
 
 /** A cut with one of its own fields as typed; undefined for a field it does not have. */

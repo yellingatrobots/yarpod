@@ -130,6 +130,9 @@ export function openProposals(dir: string): Proposals {
 type Slotted = Extract<Decision, { kind: "segment" | "closing" }>;
 type Segment = Extract<Decision, { kind: "segment" }>;
 
+/** What only the owner decides: a proposal has none of it, and applying one leaves it as it is. */
+const isOwners = ({ kind }: Decision): boolean => kind === "art" || kind === "mute";
+
 /** Whether a slot holds anything that was made, picked or written for it. */
 export function isFilled(slot: Slot): boolean {
   return (
@@ -252,7 +255,8 @@ export function keepSlotted(
  * slot the proposal has no place for stays as the decision it was in, moved
  * to the nearest frame the proposal leaves it when it would stand in a cut or
  * outside the show: nothing is dropped by applying a proposal. The art decision
- * is kept as it is: its prompts are the owner's, and no proposer writes one.
+ * and the mutes are kept as they are: they are the owner's, and no proposer
+ * writes one.
  * A slot that something was made for (`used`) counts as filled: its stills and
  * videos, and a recording under way, are found by the slot.
  */
@@ -262,7 +266,7 @@ export function carrySlots(
   used: ReadonlySet<string> = new Set(),
 ): Decision[] {
   const isKept = ({ id, slot }: Slotted) => isFilled(slot) || used.has(id);
-  const offered = proposed.filter((decision) => decision.kind !== "art");
+  const offered = proposed.filter((decision) => !isOwners(decision));
   let result: Decision[] = [...offered];
   const keep = (decision: Slotted): void => {
     result = keepSlotted(result, decision).decisions;
@@ -299,19 +303,17 @@ export function carrySlots(
     takenTargets.add(index);
   }
   for (const from of filled) if (!placed.has(from)) keep(from);
-  const art = current.find((decision) => decision.kind === "art");
-  if (art !== undefined) result.push(art);
-  return result;
+  return [...result, ...current.filter(isOwners)];
 }
 
 /**
- * Whether two sets of decisions differ in the art decision at most: every
- * other decision is the same, in the same place. The art decision places
- * nothing in the show, so a proposal made from one set fits the other.
+ * Whether two sets of decisions differ in the art decision and the mutes at
+ * most: every other decision is the same, in the same place. Neither moves
+ * anything in the show, so a proposal made from one set fits the other.
  */
-export function sameButArt(one: readonly Decision[], other: readonly Decision[]): boolean {
+export function sameButOwners(one: readonly Decision[], other: readonly Decision[]): boolean {
   const rest = (decisions: readonly Decision[]) =>
-    decisions.filter((decision) => decision.kind !== "art");
+    decisions.filter((decision) => !isOwners(decision));
   return isDeepStrictEqual(rest(one), rest(other));
 }
 

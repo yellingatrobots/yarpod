@@ -231,6 +231,16 @@ export type PictureDecision = DecisionBase & {
   readonly layout: Layout;
 };
 
+/**
+ * One host's microphone is not heard in this stretch: a breath, a cough, a
+ * knock. It moves nothing, and the picture and the other host are as they were.
+ */
+export type MuteDecision = DecisionBase & {
+  readonly kind: "mute";
+  readonly host: HostId;
+  readonly range: Range;
+};
+
 /** What plays after the show ends. At most one; without it the stock closing plays. */
 export type ClosingDecision = DecisionBase & { readonly kind: "closing"; readonly slot: Slot };
 
@@ -250,6 +260,7 @@ export type Decision =
   | SegmentDecision
   | CutDecision
   | PictureDecision
+  | MuteDecision
   | ClosingDecision
   | ArtDecision;
 
@@ -295,6 +306,11 @@ export interface Sound {
   readonly out: Range;
   readonly source: SoundSource;
   readonly gainDb: number;
+  /**
+   * Of a host: the stretches of `out` in which he is muted, in order. Left out when there
+   * are none. The sound stays one, so what looks for where it starts and stops finds that.
+   */
+  readonly silent?: readonly Range[];
   readonly role: SoundRole;
   /** The decision behind it, when there is one: a slot's music and voice-over, the closing's sound. */
   readonly decision: string | null;

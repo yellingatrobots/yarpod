@@ -122,6 +122,8 @@ export function nameOf(d: Decision) {
       return d.certainty === "judgment" ? "Judgment cut" : "Cut";
     case "picture":
       return `Picture · ${layoutName(d.layout)}`;
+    case "mute":
+      return `${hostName[d.host]} muted`;
     case "closing":
       return "Closing";
     case "art":
@@ -150,11 +152,15 @@ export function description(d: Decision) {
     const status = slotStatus(d.slot);
     return d.kind === "segment" && d.stop < d.at ? `${removed(d.at - d.stop)} · ${status}` : status;
   }
+  if (d.kind === "mute") return `${frameToSeconds(lengthOf(d.range)).toFixed(2)}s silent`;
   return `${clock(d.range.start)} – ${clock(d.range.end)} source`;
 }
-/** The decisions that are listed and compared: all but the art decision. */
+/**
+ * The decisions that are listed and compared: not the art decision, and not the mutes,
+ * which can be many and are seen on their host's track.
+ */
 export function listed(decisions: readonly Decision[]): Decision[] {
-  return decisions.filter((d) => d.kind !== "art");
+  return decisions.filter((d) => d.kind !== "art" && d.kind !== "mute");
 }
 export function marker(state: State, d: Decision) {
   return state.timeline.markers.find((m) => m.decision === d.id)?.out;
@@ -167,11 +173,12 @@ function sourceOf(d: Decision) {
 /**
  * The listed decisions in the order of the show; the art decision places nothing in it.
  * Those on one frame of the show are in the order of the recording: a cut is before the
- * segment that starts at its Start.
+ * segment that starts at its Start. A mute is among them while it is the one selected.
  */
-export function ordered(state: State) {
+export function ordered(state: State, selected?: Decision) {
   const out = (d: Decision) => marker(state, d) ?? Infinity;
-  return listed(state.decisions).toSorted(
+  const mute = state.decisions.filter((d) => d.kind === "mute" && d.id === selected?.id);
+  return [...listed(state.decisions), ...mute].toSorted(
     (a, b) => (out(a) === out(b) ? sourceOf(a) - sourceOf(b) : out(a) - out(b)) || 0,
   );
 }
@@ -226,6 +233,11 @@ export function audition(state: State, d: Decision, mode: Mode = "around", roll 
   if (d.kind === "cut") return cutAudition(state, d, mode, roll);
   const out = marker(state, d);
   if (out === undefined) return null;
+  if (d.kind === "mute")
+    return {
+      start: Math.max(0, out - roll.before),
+      end: Math.min(state.timeline.frames, out + lengthOf(d.range) + roll.after),
+    };
   // A sting placed past the picture and the voice is still heard to its end.
   const sting = state.timeline.sounds.find((s) => s.decision === d.id && s.role === "sting");
   const through = (end: Frame) =>

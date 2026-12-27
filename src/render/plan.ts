@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assert } from "../core/assert.ts";
+import { audibleRanges } from "../core/mute.ts";
 import { CHUNK_FRAMES, OUTPUT_HEIGHT, OUTPUT_WIDTH } from "../core/rules.ts";
 import {
   FRAME_RATE,
@@ -20,6 +21,8 @@ import type { ChunkRequest, Episode, Media, Part, Shot, Timeline } from "../core
 import { fillFrame, layoutVideo } from "./layout.ts";
 
 const prerollFrames = 3;
+/** 5 ms, well inside a frame: a microphone that is muted at once clicks. */
+const muteFadeSamples = SAMPLE_RATE / 200;
 const pcmStepFrames = FRAME_RATE / 2;
 export const firstPcmSeekFrame = pcmStepFrames + prerollFrames;
 // By default ffmpeg builds the filter graph anew when an input's frames change
@@ -207,9 +210,10 @@ function picture(graph: Graph, episode: Episode, timeline: Timeline, requested: 
 function sound(graph: Graph, episode: Episode, timeline: Timeline, requested: Range): string {
   const samples = lengthOf(requested) * SAMPLES_PER_FRAME;
   const tracks = [graph.filter(`anullsrc=r=${SAMPLE_RATE}:cl=stereo,atrim=end_sample=${samples}`)];
-  for (const { out, source, gainDb } of timeline.sounds) {
-    const span = intersect(out, requested);
-    if (!span) continue;
+  const heard = timeline.sounds.flatMap((item) =>
+    audibleRanges(item, requested).map((span) => ({ ...item, span })),
+  );
+  for (const { out, source, gainDb, silent = [], span } of heard) {
     assert(Number.isFinite(gainDb), `invalid gain ${gainDb}`);
     const media =
       source.kind === "file" ? source.media : partOf(episode, source.part).takes[source.host].media;
@@ -224,8 +228,15 @@ function sound(graph: Graph, episode: Episode, timeline: Timeline, requested: Ra
       media.path,
       range(start, start + frames),
     );
+    // Only where a mute starts or ends: at the edge of a chunk the sound goes on in the next.
+    const fades = [
+      silent.some(({ end }) => end === span.start) ? `,afade=t=in:ns=${muteFadeSamples}` : "",
+      silent.some(({ start }) => start === span.end)
+        ? `,afade=t=out:ss=${frames * SAMPLES_PER_FRAME - muteFadeSamples}:ns=${muteFadeSamples}`
+        : "",
+    ].join("");
     tracks.push(
-      graph.filter(`${trimmed}asetpts=N/SR/TB,volume=${gainDb}dB,adelay=${delay}S:all=1`),
+      graph.filter(`${trimmed}asetpts=N/SR/TB${fades},volume=${gainDb}dB,adelay=${delay}S:all=1`),
     );
   }
   return graph.filter(

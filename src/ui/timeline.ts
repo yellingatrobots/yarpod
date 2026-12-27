@@ -1,5 +1,6 @@
 import type { Undo } from "../core/editor.ts";
 import { playedStart } from "../core/clock.ts";
+import { audibleRanges } from "../core/mute.ts";
 import { CHUNK_FRAMES, COVER_LEG_FRAMES_DEFAULT } from "../core/rules.ts";
 import { contains, intersect, lengthOf, type Frame, type Range } from "../core/time.ts";
 import type {
@@ -124,7 +125,8 @@ export function chunkKey(timeline: Timeline, track: Track, n: number): string {
       item.source.kind === "black"
         ? item.source
         : { ...item.source, start: item.source.start + out.start - item.out.start };
-    spans.push([out, source, "gainDb" in item ? item.gainDb : null]);
+    const heard = "gainDb" in item ? [item.gainDb, audibleRanges(item, window)] : null;
+    spans.push([out, source, heard]);
   }
   return JSON.stringify([window, spans]);
 }

@@ -1,9 +1,17 @@
 import { assert } from "../core/assert.ts";
 import { segmentCuts } from "../core/derive.ts";
-import { FRAME_RATE, timecode, type Range } from "../core/time.ts";
+import {
+  FRAME_RATE,
+  frameToSeconds,
+  intersect,
+  lengthOf,
+  timecode,
+  type Range,
+} from "../core/time.ts";
 import type { CutDecision, HostId, Layout, Peaks, Sound, SoundSource } from "../core/types.ts";
 import { get } from "./api.ts";
 import { bleepMarker, type Tone } from "./bleeps.ts";
+import { mutedBands } from "./mutes.ts";
 import type { Places } from "./place.ts";
 import type { State } from "./timeline.ts";
 import { el, errorText, hostName, icon, layoutName, nameOf, resumeAt } from "./view.ts";
@@ -302,6 +310,18 @@ export function drawTracks(
     canvas.width = 1800;
     canvas.height = 60;
     track.append(canvas);
+    for (const { id, out } of mutedBands(state, host)) {
+      const seen = intersect(out, { start: view.left, end: view.left + view.span });
+      if (!seen) continue;
+      const band = document.createElement("button");
+      band.className = "muted";
+      band.dataset.id = id;
+      band.style.left = `${100 * position(view, seen.start)}%`;
+      band.style.width = `${(100 * lengthOf(seen)) / view.span}%`;
+      band.title = `${hostName[host]} muted · ${frameToSeconds(lengthOf(out)).toFixed(2)}s · Shift+click to unmute`;
+      band.setAttribute("aria-label", band.title);
+      track.append(band);
+    }
     for (const { edge, at } of audioMarks(state, host, blocks[host])) {
       const x = position(view, at);
       if (x < 0 || x > 1) continue;

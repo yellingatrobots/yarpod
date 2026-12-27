@@ -22,7 +22,7 @@ const page = readFileSync(new URL("../../src/ui/index.html", import.meta.url), "
 const focus = trimFocus();
 
 it("has no action for a key outside the map, nor for a name every object has", () => {
-  expect(keyAction("q")).toBeNull();
+  expect(keyAction("z")).toBeNull();
   expect(keyAction("constructor")).toBeNull();
   expect(keyAction("escape")).toBeNull();
 });

@@ -24,6 +24,7 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Cut              | A decision removing a stretch: the show stops at its Stop and starts again at its Start. Certain cuts need no review; judgment cuts are shown for it. |
 | Cover            | The two single shots that hide a cut: one host before it, the other after.                                                                            |
 | Picture override | A decision fixing the layout for a stretch, whatever the rules would choose.                                                                          |
+| Mute             | A decision silencing one host's microphone for a stretch: a breath, a noise. It moves nothing.                                                        |
 | Slot             | A place for a generated video with its voice-over and music: a bumper at a segment, or the closing.                                                   |
 | Bumper           | The video in a segment's slot, about 8 seconds.                                                                                                       |
 | Transition       | A bumper with its voice-over and music, as heard and seen.                                                                                            |
@@ -41,7 +42,7 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Gate             | A provider's refusal to depict something, most often a real person.                                                                                   |
 | Learn            | Turning the owner's corrections into reviewed edits to the proposer's instructions.                                                                   |
 | Clap             | The clapperboard closing. It marks a beat of the performance, not a segment.                                                                          |
-| Track            | One row of the timeline showing one source of picture or sound. It is for seeing; nothing is edited on it.                                            |
+| Track            | One row of the timeline showing one source of picture or sound. It is for seeing; only a mute is made on it.                                          |
 | Voice-over       | The line Josh records over a bumper or the closing. It has an In, an Out and a position in its slot.                                                  |
 | Sting            | The second part of the music under a bumper: its ending. The first part runs up to it.                                                                |
 | Trim to speech   | Setting a voice-over's In and Out to where podio finds its speech starts and ends. The recording is not changed, and the position stays.              |

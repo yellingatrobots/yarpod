@@ -8,7 +8,7 @@ import { fc, test as propertyTest } from "@fast-check/vitest";
 import { afterEach, describe, expect, it } from "vitest";
 import { emptyArt } from "../../src/core/index.ts";
 import type { Decision } from "../../src/core/types.ts";
-import { carriedSlots, carrySlots, isFilled, sameButArt } from "../../src/server/proposals.ts";
+import { carriedSlots, carrySlots, isFilled, sameButOwners } from "../../src/server/proposals.ts";
 import {
   EPISODE_FRAMES,
   PROPOSED,
@@ -93,6 +93,21 @@ describe("carrySlots", () => {
       }
     },
   );
+
+  it("keeps the mutes, which no proposal has, and takes one that differs in them as the same", () => {
+    const breath = {
+      id: "m",
+      kind: "mute",
+      origin: "user",
+      reason: "",
+      host: "ian",
+      range: { start: 10, end: 20 },
+    } as const;
+    const before = [show(0, 500), breath];
+    expect(carrySlots(before, [show(0, 400)])).toEqual([show(0, 400), breath]);
+    expect(sameButOwners(before, [show(0, 500)])).toBe(true);
+    expect(sameButOwners(before, [show(0, 400), breath])).toBe(false);
+  });
 
   it("gives a filled slot to the nearest segment, and the nearer of two slots wins it", () => {
     const before = [
@@ -470,11 +485,11 @@ describe("the starting point", () => {
 
   it("tells decisions that differ in the art decision only from any other difference", () => {
     const base = [show(0, 100), cut("a", 10, 20)];
-    expect(sameButArt(base, [show(0, 100), artWith("x"), cut("a", 10, 20)])).toBe(true);
-    expect(sameButArt([artWith("x"), ...base], [...base, artWith("y", "z")])).toBe(true);
-    expect(sameButArt(base, [show(0, 100), cut("a", 10, 21)])).toBe(false);
-    expect(sameButArt(base, [cut("a", 10, 20), show(0, 100)])).toBe(false);
-    expect(sameButArt(base, [show(0, 100)])).toBe(false);
-    expect(sameButArt(base, [...base, segment("mine", 10, "Mine")])).toBe(false);
+    expect(sameButOwners(base, [show(0, 100), artWith("x"), cut("a", 10, 20)])).toBe(true);
+    expect(sameButOwners([artWith("x"), ...base], [...base, artWith("y", "z")])).toBe(true);
+    expect(sameButOwners(base, [show(0, 100), cut("a", 10, 21)])).toBe(false);
+    expect(sameButOwners(base, [cut("a", 10, 20), show(0, 100)])).toBe(false);
+    expect(sameButOwners(base, [show(0, 100)])).toBe(false);
+    expect(sameButOwners(base, [...base, segment("mine", 10, "Mine")])).toBe(false);
   });
 });

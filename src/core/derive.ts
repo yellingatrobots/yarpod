@@ -10,10 +10,13 @@
  * follows his own Stop and Start at the cuts beside it (docs/design/cut-audio.md).
  * A segment is a cut too: what it removes before it, and its video, are a join.
  *
+ * A mute changes none of this: the host's sounds say in which stretches he is silent.
+ *
  * No file is read past its measured length: the sounds of the opening, the
  * closing and the music's ending stop where their files do.
  */
 import { assert } from "./assert.ts";
+import { mutedRanges, withMutes } from "./mute.ts";
 import { DecisionError, parseDecisions } from "./parse.ts";
 import {
   CLOSING_FRAMES,
@@ -37,6 +40,7 @@ import type {
   Layout,
   Marker,
   Media,
+  MuteDecision,
   Part,
   PictureDecision,
   SegmentDecision,
@@ -57,6 +61,7 @@ interface Sorted {
   readonly cuts: readonly CutDecision[];
   readonly segments: readonly SegmentDecision[];
   readonly pictures: readonly PictureDecision[];
+  readonly mutes: readonly MuteDecision[];
   /** All that makes a join: the cuts, and the segments that are one, as cuts. */
   readonly removed: readonly CutDecision[];
 }
@@ -144,6 +149,7 @@ function sort(decisions: readonly Decision[]): Sorted {
     cuts,
     segments: of("segment").toSorted((a, b) => a.at - b.at),
     pictures: of("picture").toSorted((a, b) => a.range.start - b.range.start),
+    mutes: of("mute").toSorted((a, b) => a.range.start - b.range.start),
     removed: [...cuts, ...segmentCuts(decisions)].toSorted((a, b) => a.range.start - b.range.start),
   };
 }
@@ -821,25 +827,28 @@ function shotsOf(stretch: Stretch, spans: readonly Span[], ranges: readonly Rang
   return shots;
 }
 
-/** Where each picture decision is first seen; none for one that never plays. */
-function pictureMarkers(sorted: Sorted, stretches: readonly Stretch[]): Marker[] {
+/** Where each of these is first in the show; none for one that never plays. */
+function rangeMarkers(
+  decisions: readonly (PictureDecision | MuteDecision)[],
+  stretches: readonly Stretch[],
+): Marker[] {
   const inOrder = stretches.toSorted((a, b) => a.source.start - b.source.start);
   const sources = inOrder.map((stretch) => stretch.source);
   const markers: Marker[] = [];
-  for (const picture of sorted.pictures) {
+  for (const decision of decisions) {
     let first: Frame | null = null;
-    for (let index = firstEndingAfter(sources, picture.range.start); ; index += 1) {
+    for (let index = firstEndingAfter(sources, decision.range.start); ; index += 1) {
       const stretch = inOrder[index];
-      if (stretch === undefined || picture.range.end <= stretch.source.start) break;
-      const played = intersect(picture.range, stretch.source);
+      if (stretch === undefined || decision.range.end <= stretch.source.start) break;
+      const played = intersect(decision.range, stretch.source);
       assert(
         played !== null,
-        "a stretch from the first that ends after the picture starts is in it",
+        "a stretch from the first that ends after the decision starts is in it",
       );
       const out = stretch.out.start + (played.start - stretch.source.start);
       first = first === null ? out : Math.min(first, out);
     }
-    if (first !== null) markers.push({ decision: picture.id, kind: "picture", out: first });
+    if (first !== null) markers.push({ decision: decision.id, kind: decision.kind, out: first });
   }
   return markers;
 }
@@ -894,12 +903,15 @@ export function derive(episode: Episode, decisions: readonly Decision[]): Timeli
   );
   assertTiles(shots, frames);
 
+  const muted = { josh: mutedRanges(sorted.mutes, "josh"), ian: mutedRanges(sorted.mutes, "ian") };
   const sounds = walk.sounds
     .flatMap((piece) => ("kind" in piece ? hostSounds(episode, piece, edges, videos) : [piece]))
     .map((sound) => ({ ...sound, out: intersect(sound.out, { start: 0, end: frames }) }))
-    .flatMap((sound) => (sound.out === null ? [] : [{ ...sound, out: sound.out }]));
-  const markers = [...walk.markers, ...pictureMarkers(sorted, stretches)].toSorted(
-    (a, b) => a.out - b.out || (a.decision < b.decision ? -1 : 1),
-  );
+    .flatMap((sound) => (sound.out === null ? [] : [{ ...sound, out: sound.out }]))
+    .map((sound) => withMutes(episode, sound, muted));
+  const markers = [
+    ...walk.markers,
+    ...rangeMarkers([...sorted.pictures, ...sorted.mutes], stretches),
+  ].toSorted((a, b) => a.out - b.out || (a.decision < b.decision ? -1 : 1));
   return { frames, shots, sounds, markers };
 }

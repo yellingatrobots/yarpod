@@ -20,5 +20,6 @@ export type {
   RawDecision,
   StoredEvent,
 } from "./events.ts";
+export { audibleRanges, joinedMute, mutedRanges } from "./mute.ts";
 export { DecisionError, cutAudioInside, parseDecisions, parseEpisode } from "./parse.ts";
 export { sameTiming, speechRange, voiceOverFile, wholeVoiceOver, type Speech } from "./voice.ts";

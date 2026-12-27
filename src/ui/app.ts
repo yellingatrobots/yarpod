@@ -2,7 +2,7 @@ import { defaultCutAudio, emptySlot } from "../core/defaults.ts";
 import { PANELS } from "../core/editor.ts";
 import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
 import { joinedCut, outOfCuts, segmentsAround } from "../core/around.ts";
-import type { CutDecision, Decision } from "../core/types.ts";
+import type { CutDecision, Decision, HostId } from "../core/types.ts";
 import { varietyOf, VARIETY_RANDOM } from "../core/variety.ts";
 import { getPeaks, getPlace, getState, getTurns, listen, save, stepHistory } from "./api.ts";
 import { art } from "./art.ts";
@@ -22,6 +22,7 @@ import {
   trimTarget,
 } from "./keys.ts";
 import { learn } from "./learn.ts";
+import { heardIn, muteOps } from "./mutes.ts";
 import { listening } from "./listening.ts";
 import { places } from "./place.ts";
 import { startingPoint } from "./proposals.ts";
@@ -42,6 +43,7 @@ import {
   dismissOverlay,
   el,
   errorText,
+  hostName,
   icon,
   marker,
   nameOf,
@@ -121,14 +123,20 @@ async function start() {
   const varietyNow = () => varietyOf(at.preferences.stillsVariety) ?? VARIETY_RANDOM;
   let board = place.view === "review";
   let scriptOpen = place.script;
-  let current = ordered(state).find((d) => d.id === place.decision) ?? ordered(state)[0]!;
+  let current =
+    state.decisions.find((d) => d.id === place.decision && d.kind !== "art") ?? ordered(state)[0]!;
+  /** Where he was before he looked at a mute: he is there again when it is gone. */
+  let beforeMute = current.id;
   let markIn: number | null = place.marks?.start ?? null,
     markOut: number | null = place.marks?.end ?? null;
   let saving = false,
     announced = state.revision;
   const video = el<HTMLVideoElement>("#monitor video");
   const preview = player(video, state, (why) => (el("#problem").textContent = why));
-  const track = ruler(state, peaks, seek, (id) => select(id, false), notify, at);
+  const track = ruler(state, peaks, seek, (id) => select(id, false), notify, at, {
+    mute: (host, out) => mute(host, heardIn(preview.state, host, out)),
+    unmute,
+  });
   const hearing = listening(preview, {
     show: () => state,
     selected: () => current,
@@ -178,7 +186,7 @@ async function start() {
     const info = span
       ? `– ${timecode(span.end)} · ${frameToSeconds(lengthOf(span)).toFixed(2)}s`
       : "· Mark out with O";
-    selection.innerHTML = `<span>Source ${timecode(markIn)} ${info}</span>${span ? `<button data-act="cut" class="primary">Cut</button><button data-act="picture">Picture</button>` : ""}<button data-act="clear" title="Clear marks" aria-label="Clear marks">${icon("close")}</button>`;
+    selection.innerHTML = `<span>Source ${timecode(markIn)} ${info}</span>${span ? `<button data-act="cut" class="primary">Cut</button><button data-act="picture">Picture</button><button data-act="mute-josh" title="Mute Josh here (Q)">Mute Josh</button><button data-act="mute-ian" title="Mute Ian here (W)">Mute Ian</button>` : ""}<button data-act="clear" title="Clear marks" aria-label="Clear marks">${icon("close")}</button>`;
   }
   function mark(action: string) {
     const source = atPlayhead();
@@ -559,6 +567,48 @@ async function start() {
       return next;
     });
   }
+  let muting: Promise<unknown> = Promise.resolve();
+  /** Edits of the mutes wait for what is being saved, and for each other: he does many in a row. */
+  function inTurn(edit: () => Promise<void>) {
+    muting = muting
+      .then(async () => {
+        while (saving) {
+          await saved;
+          await new Promise((done) => setTimeout(done, 20));
+        }
+        await edit();
+      })
+      .catch((error: unknown) => notify(errorText(error)));
+  }
+  /** Mute a host in ranges of the recording. What is selected and what plays stay as they are. */
+  function mute(host: HostId, ranges: readonly Range[]) {
+    if (ranges.length === 0) return notify(`${hostName[host]} is not heard there.`);
+    inTurn(async () => {
+      const ops = muteOps(state.decisions, host, ranges, () => crypto.randomUUID());
+      if (!(await commit(ops))) return;
+      // The change is at the mute, and he is not.
+      at.select(current.id);
+      const frames = ranges.reduce((sum, range) => sum + lengthOf(range), 0);
+      notify(`${hostName[host]} muted for ${frameToSeconds(frames).toFixed(2)}s.`);
+    });
+  }
+  function muteMarked(host: HostId) {
+    const range = marked();
+    if (!range)
+      return notify(
+        `Mark a range with I and O, or hold Shift and drag over ${hostName[host]}’s sound.`,
+      );
+    markIn = markOut = null;
+    marksChanged();
+    mute(host, [range]);
+  }
+  function unmute(id: string) {
+    inTurn(async () => {
+      if (!state.decisions.some((d) => d.id === id)) return;
+      const back = current.id === id && state.decisions.some((d) => d.id === beforeMute);
+      if (await commit([{ op: "remove", id }], back ? beforeMute : undefined)) notify("Unmuted.");
+    });
+  }
   async function step(direction: "undo" | "redo") {
     // A click on Undo leaves a box, which saves it: that is the edit he means. A move
     // waits a moment before it is saved; one that is refused has said why, and that is all.
@@ -649,6 +699,7 @@ async function start() {
     const looping = preview.looping;
     hearing.leave();
     current = decision;
+    if (decision.kind !== "mute") beforeMute = id;
     at.select(id);
     if (!board) openScript(false);
     const out = marker(state, current);
@@ -769,7 +820,12 @@ async function start() {
       case "coldOpen":
       case "closing":
         return create(action);
+      case "mute-josh":
+        return muteMarked("josh");
+      case "mute-ian":
+        return muteMarked("ian");
       case "remove":
+        if (current.kind === "mute") return unmute(current.id);
         void commit([{ op: "remove", id: current.id }]);
         return;
       case "select":
@@ -781,7 +837,7 @@ async function start() {
       }
       case "previous":
       case "next": {
-        const list = ordered(state);
+        const list = ordered(state, current);
         const index =
           (list.indexOf(current) + (action === "previous" ? -1 : 1) + list.length) % list.length;
         return select(list[index]!.id, true);

@@ -1,5 +1,5 @@
-import { FRAME_RATE, frameToSeconds, timecode, type Range } from "../core/time.ts";
-import type { Decision, Peaks } from "../core/types.ts";
+import { FRAME_RATE, frameToSeconds, lengthOf, timecode, type Range } from "../core/time.ts";
+import { HOSTS, type Decision, type HostId, type Peaks } from "../core/types.ts";
 import type { Tone } from "./bleeps.ts";
 import { inspector } from "./inspector.ts";
 import { outAtOrAfter, shotAt, type State } from "./timeline.ts";
@@ -8,7 +8,7 @@ import { fit, focusPass, frameAt, position, reveal, ticks, zoom, type Viewport }
 import { clock, description, el, esc, icon, layoutName, marker, nameOf, ordered } from "./view.ts";
 
 export function watch(state: State, current: Decision) {
-  el("#stack").innerHTML = ordered(state)
+  el("#stack").innerHTML = ordered(state, current)
     .map((d) => {
       const out = marker(state, d);
       const active = d === current;
@@ -80,6 +80,27 @@ function showEdges(view: Viewport, pass?: CutWindow) {
     shade + (join ? line(start, "Stop · Start") : line(start, "Stop") + line(end, "Start"));
 }
 
+export interface Muting {
+  /** Mute a host in a stretch of the show, on the clock that is shown. */
+  mute: (host: HostId, out: Range) => void;
+  unmute: (id: string) => void;
+}
+/** Shift and a drag on a host's sound: the stretch from one frame to the other, both in it. */
+interface MuteDrag {
+  readonly host: HostId;
+  readonly from: number;
+  to: number;
+  /** Whether it went anywhere: a click is not a drag. */
+  moved: boolean;
+  readonly x: number;
+  /** The mute it began on, which a click unmutes. */
+  readonly on: string | undefined;
+}
+const spanOf = ({ from, to }: MuteDrag): Range => ({
+  start: Math.min(from, to),
+  end: Math.max(from, to) + 1,
+});
+
 export function ruler(
   initial: State,
   peaks: Peaks,
@@ -87,6 +108,7 @@ export function ruler(
   inspect: (id: string) => void,
   notify: (text: string) => void,
   places: TrackPreference,
+  mutes: Muting,
 ) {
   const bar = el("#scrub");
   const tracks = drawTracks(peaks, notify, places);
@@ -117,10 +139,25 @@ export function ruler(
     el("#needle").hidden = x < 0 || x >= 1;
     el("#needle").style.left = `${x * 100}%`;
   }
+  let drag: MuteDrag | undefined;
+  function showDrag() {
+    document.querySelector("#tracks .muting")?.remove();
+    const track = drag?.moved && document.querySelector(`#tracks .track-${drag.host}`);
+    if (!drag || !track) return;
+    const span = spanOf(drag);
+    const start = Math.max(0, position(view, span.start));
+    const band = document.createElement("span");
+    band.className = "muting";
+    band.style.left = `${100 * start}%`;
+    band.style.width = `${100 * (Math.min(1, position(view, span.end)) - start)}%`;
+    band.textContent = `${frameToSeconds(lengthOf(span)).toFixed(2)}s`;
+    track.append(band);
+  }
   function draw() {
     scale(state, view);
     showEdges(view, pass);
     tracks(state, view, tones);
+    showDrag();
     selection(marks);
     needle();
     el('[data-act="fit"]').textContent =
@@ -143,8 +180,11 @@ export function ruler(
     seek(frameAt(view, fraction(event)));
   }
   bar.onclick = (event) => {
+    // Shift is for muting, which the pointer's own events have done by now.
+    if (event.shiftKey) return;
     const block =
-      event.target instanceof Element && event.target.closest<HTMLElement>("button.block");
+      event.target instanceof Element &&
+      event.target.closest<HTMLElement>("button.block, button.muted");
     if (!block || block.dataset.id === undefined) return;
     // Seek on the displayed clock before inspection can end a pass and change the viewport.
     if (event.detail > 0) jump(event);
@@ -169,18 +209,38 @@ export function ruler(
   bar.onpointerdown = (event) => {
     pressed = undefined;
     if (event.button !== 0) return;
+    const muting = event.shiftKey && event.target instanceof Element ? event.target : null;
+    const host = HOSTS.find((name) => muting?.closest(`#tracks .track-${name}`));
+    if (host) {
+      const from = frameAt(view, fraction(event));
+      const on = muting?.closest<HTMLElement>("button.muted")?.dataset.id;
+      drag = { host, from, to: from, moved: false, x: event.clientX, on };
+      bar.setPointerCapture(event.pointerId);
+      return;
+    }
     const button = event.target instanceof Element && event.target.closest("button");
     if (button) {
-      if (button.matches(".block")) pressed = event;
+      if (button.matches(".block, .muted")) pressed = event;
       return;
     }
     bar.setPointerCapture(event.pointerId);
     jump(event);
   };
-  bar.onpointerup = bar.onpointercancel = () => {
+  bar.onpointerup = bar.onpointercancel = (event) => {
     pressed = undefined;
+    const done = drag;
+    drag = undefined;
+    showDrag();
+    if (!done || event.type !== "pointerup") return;
+    if (done.moved) mutes.mute(done.host, spanOf(done));
+    else if (done.on !== undefined) mutes.unmute(done.on);
   };
   bar.onpointermove = (event) => {
+    if (drag) {
+      drag.to = frameAt(view, fraction(event));
+      drag.moved ||= Math.abs(event.clientX - drag.x) > 3;
+      return showDrag();
+    }
     // Leave clicks to the block. Capture a drag on the bar so its release cannot select it.
     if (
       pressed?.pointerId === event.pointerId &&
@@ -234,6 +294,8 @@ export function upcoming(state: State, out: number) {
   let next: Decision | undefined,
     at = Infinity;
   for (const m of state.timeline.markers) {
+    // There can be a mute every few seconds: none of them is announced.
+    if (m.kind === "mute") continue;
     if (m.out > out && m.out < at) {
       next = state.decisions.find((d) => d.id === m.decision);
       at = m.out;

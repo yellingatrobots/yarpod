@@ -70,6 +70,7 @@ const find = (decisions: readonly RawDecision[], id: string): RawDecision | unde
 
 const KIND_NAMES: Readonly<Record<string, string>> = {
   coldOpen: "cold open",
+  mute: "mute",
   picture: "picture override",
 };
 const FIELD_NAMES: Readonly<Record<string, string>> = {
@@ -298,7 +299,7 @@ function swapEdit(
 /**
  * The decisions of before a proposal, or of after it again. What is in the
  * slots now goes along, a slot that something was made for since stays, and
- * the art is as it is now.
+ * the art and the mutes are as they are now: no proposal holds either.
  */
 function swapProposal(
   current: readonly RawDecision[],
@@ -308,7 +309,8 @@ function swapProposal(
   used: ReadonlySet<string>,
   keep: Keep,
 ): Swap {
-  const isArt = (decision: RawDecision) => fieldsOf(decision).kind === "art";
+  const isOwners = (decision: RawDecision) =>
+    ["art", "mute"].includes(String(fieldsOf(decision).kind));
   const slotOf = (decision: RawDecision | undefined) => decision && fieldsOf(decision).slot;
   // What stayed at the last Undo went to no decision of this side: it stays again.
   const moves = Object.fromEntries(
@@ -316,7 +318,7 @@ function swapProposal(
   );
   const source = new Map(Object.entries(moves).map(([left, right]) => [right, left]));
   let next: readonly RawDecision[] = to
-    .filter((decision) => !isArt(decision))
+    .filter((decision) => !isOwners(decision))
     .map((decision) => {
       const left = source.get(decision.id);
       const slot = left === undefined ? undefined : slotOf(find(current, left));
@@ -334,7 +336,7 @@ function swapProposal(
     carried[decision.id] = stays.id;
     kept.push(nameOf(decision));
   }
-  const puts = [...next, ...current.filter(isArt)];
+  const puts = [...next, ...current.filter(isOwners)];
   return {
     ops: [
       ...current.map(({ id }): DecisionOp => ({ op: "remove", id })),

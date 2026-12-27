@@ -534,7 +534,7 @@ function decisionOf(value: unknown, where: string, fail: Fail): Decision {
   };
   const kind = oneOf(
     fields["kind"],
-    ["show", "coldOpen", "segment", "cut", "picture", "closing", "art"] as const,
+    ["show", "coldOpen", "segment", "cut", "picture", "mute", "closing", "art"] as const,
     `${where}.kind`,
     fail,
   );
@@ -561,6 +561,13 @@ function decisionOf(value: unknown, where: string, fail: Fail): Decision {
         kind,
         range: rangeOf(fields["range"], `${where}.range`, fail),
         layout: layoutOf(fields["layout"], `${where}.layout`, fail),
+      };
+    case "mute":
+      return {
+        ...base,
+        kind,
+        host: oneOf(fields["host"], HOSTS, `${where}.host`, fail),
+        range: rangeOf(fields["range"], `${where}.range`, fail),
       };
     case "closing":
       return { ...base, kind, slot: slotOf(fields["slot"], `${where}.slot`, fail) };
@@ -680,6 +687,7 @@ function decisionProblem(decision: Decision, episode: Episode): string | null {
     case "coldOpen":
       return rangeProblem(decision.range, episode);
     case "cut":
+    case "mute":
       return rangeProblem(decision.range, episode);
     case "picture":
       return (

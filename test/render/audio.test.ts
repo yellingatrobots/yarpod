@@ -129,6 +129,42 @@ async function compareChunks(dir: string, media: Media) {
   return whole;
 }
 
+it(
+  "mutes a stretch to silence with 5 ms fades, and leaves every other sample",
+  { timeout },
+  async () => {
+    const dir = await scratch();
+    const media = marker(dir, "mov", "pcm_s16le", 48000);
+    const plain = recording(media);
+    // The impulse is on frame 60. One mute ends where a chunk below does.
+    const silent = [range(20, 23), range(58, 62)];
+    const muted = { ...plain, sounds: plain.sounds.map((sound) => ({ ...sound, silent })) };
+    async function pcm(timeline: Timeline, start: number, end: number) {
+      const request = { kind: "audio", quality: "preview", range: range(start, end) } as const;
+      const { path } = await renderChunk(episode, timeline, request, dir);
+      return ffmpeg(["-i", path, "-f", "s16le", "pipe:1"]);
+    }
+    const [before, after] = [await pcm(plain, 0, 120), await pcm(muted, 0, 120)];
+    const joined = [await pcm(muted, 0, 23), await pcm(muted, 23, 60), await pcm(muted, 60, 120)];
+    expect(Buffer.concat(joined).equals(after), "the same in chunks").toBe(true);
+    const fade = 240;
+    for (let sample = 0; sample < 120 * SAMPLES_PER_FRAME; sample += 1) {
+      const at = sample * 4;
+      const [was, is] = [before.readInt16LE(at), after.readInt16LE(at)];
+      const inside = silent.some(
+        ({ start, end }) => sample >= start * SAMPLES_PER_FRAME && sample < end * SAMPLES_PER_FRAME,
+      );
+      const near = silent.some(
+        ({ start, end }) =>
+          sample >= start * SAMPLES_PER_FRAME - fade && sample < end * SAMPLES_PER_FRAME + fade,
+      );
+      if (inside ? is !== 0 : near ? Math.abs(is) > Math.abs(was) + 1 : is !== was)
+        throw new Error(`sample ${sample}: ${was} became ${is}`);
+    }
+    expect(peakSample(before)).toBe(120_000);
+  },
+);
+
 function peakSample(pcm: Buffer) {
   let peak = 0;
   for (let i = 0; i < pcm.length; i += 4) {

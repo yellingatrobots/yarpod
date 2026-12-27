@@ -146,6 +146,19 @@ owner then watches the show down and changes what he disagrees with.
   episode 31 the words around the join agree with it to a fraction of a
   second; it was not measured to the frame.
 
+### Mutes (2026-12-27)
+
+- Shift and a drag over a host's sound mutes him there, or `Q` (Josh) and `W`
+  (Ian) in the marked range. It is saved at once; what is selected and what
+  plays stay. Those that meet become one. Shift and a click unmutes, and a
+  click selects it, to set its In and Out.
+- This is the one edit that is made on a track. Tracks are otherwise for
+  seeing (`docs/design/bumper-audio.md`, 12).
+- They are seen on the host's track and are not in the list of decisions, but
+  for the one that is selected: there can be many.
+- They are the owner's, as the art's prompts are: no proposer makes one, and
+  a proposal that is applied or undone leaves them as they are.
+
 ## Assumed during the build, reviewed with the owner on 2026-12-17
 
 1. A nix flake devshell pins the toolchain; `pnpm check` is the one check.
@@ -242,6 +255,11 @@ bumpers inserted, closing.
 - **Picture**: two-up by default; a share's layout while a share has been
   active for at least 96 frames; a picture override wins over both, and over
   a cover.
+- **Mute** (the owner, 2026-12-27: "a way to quickly silence breaths noises
+  farts, etc on each hosts track. won't change the timing"): one host is not
+  heard in the range, on the source clock, with 5 ms fades outside it. The
+  picture, the other host and every timing stay. A host's sound stays one
+  sound, with `silent` stretches in it, so a cut's audio finds the same edges.
 - **Closing** [13]: starts on the frame after the show ends: the slot's
   video, or the stock closing picture when the slot is empty, for 295
   frames, black after a shorter video ends; the stock closing sound.
