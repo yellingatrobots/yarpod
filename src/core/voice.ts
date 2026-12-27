@@ -11,18 +11,14 @@ export interface Speech {
 
 /**
  * The longest each step of Stop may take on the server, in the order they
- * run: podio closes the recording, podio prepares it, ffprobe measures it,
- * podio finds its speech. The server gives each step this long, and the
- * browser waits for the answer for as long as all of them together.
+ * run: podio closes the recording, ffprobe measures it. The server gives each
+ * step this long, and the browser waits for the answer for as long as all of
+ * them together.
  */
 export const STOP_STEP_DEADLINES_MS = {
   /** After `q`, ffmpeg closes the file at once; this long means it is stuck. */
   close: 15_000,
-  /** Cleaning and levelling five minutes of sound takes seconds; no words are transcribed. */
-  prepare: 10 * 60 * 1000,
   measure: 30_000,
-  /** `podio speech` measures levels and takes under a second. This is for a podio that hangs. */
-  speech: 60_000,
 } as const;
 
 /** The longest the server takes to answer Stop: every step at its deadline. */

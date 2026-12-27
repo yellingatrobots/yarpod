@@ -1,11 +1,13 @@
 // Goal: the voice-over routes of `docs/design/api.md`: a recording starts,
-// stops, is prepared and lands in its slot as a new, logged revision; one
+// stops and lands in its slot as the microphone gave it, in a new, logged
+// revision; one
 // recording at a time; a recording left running is stopped at the limit and
 // not placed; a voice-over is removed.
 // Method: real HTTP over the real `openVoice`, with a stand-in for podio that
-// records its arguments, writes a short WAV when it reads `q`, and "prepares"
-// by copying. The prepared file is measured by the real ffprobe. Asked for
-// the speech of a file, it finds none, as podio does in a WAV of silence.
+// records its arguments and writes a short WAV when it reads `q`. The
+// recording is measured by the real ffprobe. Asked for the speech of a file,
+// it finds none, as podio does in a WAV of silence, or some when a file named
+// `speaks` is beside it.
 //
 // Finalize, on the same stand-in: a `prep` with bleeping writes the second
 // file and a manifest, as podio does. A file named `hold` beside the stand-in
@@ -35,6 +37,7 @@ import {
   openVoice,
   preppedPathOf,
   rawPathOf,
+  recordingNameOf,
   soundOfProbe,
 } from "../../src/server/voice.ts";
 import {
@@ -87,9 +90,8 @@ if (command === "devices") {
     process.exit(0);
   });
 } else if (command === "speech") {
-  console.log(JSON.stringify({ version: 1, file: args[0], speech: null }));
-} else if (command === "prep" && args.includes("--no-bleep")) {
-  copyFileSync(args[0], args[0].replace(/\\.wav$/, "_prepped.wav"));
+  const speech = existsSync(beside("speaks")) ? { start: 0.1, end: 0.3 } : null;
+  console.log(JSON.stringify({ version: 1, file: args[0], speech }));
 } else if (command === "prep") {
   const prepped = args[0].replace(/\\.wav$/, "_prepped.wav");
   const name = basename(args[0], ".wav");
@@ -123,7 +125,7 @@ interface Rig {
   /** The argument lists the stand-in podio was run with. */
   readonly calls: () => Promise<string[][]>;
   /** Put or take away a file beside the stand-in podio. */
-  readonly flag: (name: "hold" | "fail" | "short", on: boolean) => Promise<void>;
+  readonly flag: (name: "hold" | "fail" | "short" | "speaks", on: boolean) => Promise<void>;
 }
 
 /** A server with one segment, over a stand-in podio. */
@@ -183,9 +185,7 @@ async function putVoiceOver(harness: Harness, state: any, voiceOver: unknown, id
 /** Wait until the stand-in podio has been started `count` times for a prep with bleeping. */
 async function finalizesStarted(calls: Rig["calls"], count: number): Promise<void> {
   for (let attempt = 0; attempt < 300; attempt += 1) {
-    const started = (await calls()).filter(
-      ([command, ...args]) => command === "prep" && !args.includes("--no-bleep"),
-    );
+    const started = (await calls()).filter(([command]) => command === "prep");
     if (started.length >= count) return;
     await new Promise((done) => setTimeout(done, 10));
   }
@@ -254,9 +254,9 @@ describe("voice-over", () => {
     ]);
   });
 
-  it("records, stops, prepares and places the voice-over as a new revision", async () => {
+  it("places what the microphone gave, untouched, as a new revision", async () => {
     const { harness, calls } = await rig();
-    const started = await postJson(`${slotUrl(harness)}/start`, { device: "1" });
+    const started = await postJson(`${slotUrl(harness)}/start`, { device: "Desk Microphone" });
     expect(started).toEqual({ status: 200, body: { job: "voice-over-1" } });
 
     const second = await postJson(`${slotUrl(harness)}/start`, {});
@@ -271,7 +271,7 @@ describe("voice-over", () => {
     // The recording, whole, 8 frames into its slot, not finalized.
     expect(voiceOver).toEqual({
       recorded: {
-        path: expect.stringMatching(/the_tax_audit_prepped\.wav$/),
+        path: expect.stringMatching(/the_tax_audit\.wav$/),
         frames: 12,
         width: 0,
         height: 0,
@@ -286,12 +286,11 @@ describe("voice-over", () => {
     expect(dirname(dirname(recorded.path))).toBe(folder);
     expect((await stat(recorded.path)).size).toBe(44 + SAMPLES * 2);
 
-    const raw = join(dirname(recorded.path), "the_tax_audit.wav");
-    expect(await calls()).toEqual([
-      ["bumper", raw, "--device", "1"],
-      ["prep", raw, "--rig", "josh", "--no-bleep"],
-      ["speech", recorded.path],
-    ]);
+    // By the name, not a number; and podio is asked for nothing but the recording.
+    expect(await calls()).toEqual([["bumper", recorded.path, "--device", "Desk Microphone"]]);
+    expect(await logLines(harness)).toContainEqual(
+      expect.objectContaining({ type: "voice-over-requested", device: "Desk Microphone" }),
+    );
     const job = await jobEnd(harness, "voice-over-1");
     expect(job).toMatchObject({ kind: "voice-over", state: "done", result: { media: recorded } });
 
@@ -302,12 +301,12 @@ describe("voice-over", () => {
       revision: 2,
       ops: [{ op: "put", decision: { id: "seg-1", slot: { voiceOver } } }],
     });
-    // And after it, the line that says which file was placed where, and why it is whole.
+    // And after it, the line that says which file was placed where.
     expect(JSON.parse(log.at(-1)!)).toEqual({
       time: expect.any(String),
       type: "voice-over-ended",
       job: "voice-over-1",
-      result: { media: recorded, untrimmed: "podio found no speech in the recording" },
+      result: { media: recorded },
     });
     expect((await getJson(`${harness.url}/api/state`)).body).toEqual(stopped.body);
 
@@ -374,6 +373,28 @@ describe("voice-over", () => {
     expect((await remove(slotUrl(harness))).status).toBe(404);
     expect((await remove(slotUrl(harness, "nope"))).status).toBe(404);
     expect((await getJson(`${harness.url}/api/state`)).body).toEqual(removed.body);
+  });
+
+  it("trims to speech only when it is asked to, and says when there is none", async () => {
+    const { harness, calls, flag } = await rig();
+    await flag("speaks", true);
+    const whole = await recorded(harness);
+    expect(voiceOverOf(whole).range).toEqual({ start: 0, end: 12 });
+    expect((await calls()).map(([command]) => command)).toEqual(["bumper"]);
+
+    // 0.1 to 0.3 s is frames 2.4 to 7.2.
+    const trimmed = await postJson(`${slotUrl(harness)}/trim`, {});
+    expect(trimmed.status).toBe(200);
+    expect(voiceOverOf(trimmed.body)).toEqual({
+      ...voiceOverOf(whole),
+      range: { start: 2, end: 8 },
+    });
+
+    await flag("speaks", false);
+    const none = await postJson(`${slotUrl(harness)}/trim`, {});
+    expect(none.status).toBe(409);
+    expect(none.body.error).toContain("podio found no speech");
+    expect((await getJson(`${harness.url}/api/state`)).body).toEqual(trimmed.body);
   });
 
   it("lands a slot recorded again 8 frames in, whole, whatever the last recording's position was", async () => {
@@ -551,10 +572,10 @@ describe("finalize", () => {
     const empty = await postJson(`${slotUrl(harness)}/finalize`, {});
     expect(empty).toEqual({ status: 404, body: { error: '"seg-1" has no voice-over' } });
 
-    // A recording the browser put, not named as podio names a prepared one.
+    // A file the browser put that no microphone gave.
     const state = await recorded(harness);
     const placed = voiceOverOf(state);
-    const odd = join(harness.stateDir, "generated", "line.wav");
+    const odd = join(harness.stateDir, "generated", "line.mp3");
     await writeFile(odd, await readFile(placed.recorded.path));
     const put = await putVoiceOver(harness, state, {
       ...placed,
@@ -562,9 +583,9 @@ describe("finalize", () => {
     });
     const untraced = await postJson(`${slotUrl(harness)}/finalize`, {});
     expect(untraced.status).toBe(409);
-    expect(untraced.body.error).toContain(`${odd} is not named NAME_prepped.wav`);
+    expect(untraced.body.error).toContain(`${odd} is not a .wav file`);
 
-    // The prepared file is there and the microphone's own is gone.
+    // The microphone's file is gone.
     const back = await putVoiceOver(harness, put, placed);
     const raw = join(dirname(placed.recorded.path), "the_tax_audit.wav");
     await rm(raw);
@@ -649,7 +670,7 @@ describe("finalize", () => {
     expect(kept.body.error).toContain(`${keep}, is outside the episode's state folder`);
     expect(kept.body.error).toContain(`it leads to ${outside}`);
     await untouched(outside, ["the_tax_audit_final_1"]);
-    await untouched(folder, ["kept", "the_tax_audit.wav", "the_tax_audit_prepped.wav"]);
+    await untouched(folder, ["kept", "the_tax_audit.wav"]);
     await rm(keep);
 
     // The file the microphone gave is a link to one elsewhere.
@@ -662,7 +683,7 @@ describe("finalize", () => {
     expect(linked.body.error).toContain(`${raw}, is outside the episode's state folder`);
     expect(linked.body.error).toContain(`it leads to ${elsewhere}`);
     await untouched(outside, ["line.wav", "the_tax_audit_final_1"]);
-    await untouched(folder, ["the_tax_audit.wav", "the_tax_audit_prepped.wav"]);
+    await untouched(folder, ["the_tax_audit.wav"]);
 
     // The recording is in the library, where the browser may put a slot's media.
     const shelf = join(harness.libraryDir, "ASSETS");
@@ -834,12 +855,16 @@ describe("what podio and ffprobe print", () => {
     expect(devicesOf("capture devices (openal):\n\n")).toEqual([]);
   });
 
-  it("names the prepared file as podio does, and finds the file it was made from", () => {
+  it("names the prepared file as podio does, and finds the file the microphone gave", () => {
     expect(preppedPathOf("/a/b/line.wav")).toBe("/a/b/line_prepped.wav");
     expect(rawPathOf("/a/b/line_prepped.wav")).toBe("/a/b/line.wav");
     expect(rawPathOf("/a/b/x_prepped_prepped.wav")).toBe("/a/b/x_prepped.wav");
-    expect(rawPathOf("/a/b/line.wav")).toBeNull();
-    expect(rawPathOf("/a/b/_prepped.wav")).toBeNull();
+    expect(rawPathOf("/a/b/line.wav")).toBe("/a/b/line.wav");
+    // A new recording is never taken for podio's work on another.
+    for (const stem of ["line", "line_prepped", "_prepped"]) {
+      const file = `/a/b/${recordingNameOf(stem)}`;
+      expect(rawPathOf(file)).toBe(file);
+    }
     expect(rawPathOf("/a/b/line_prepped.mov")).toBeNull();
   });
 

@@ -1,7 +1,7 @@
 /**
  * Voice-over through podio: the microphones it lists, a recording that runs
- * until it is told to stop, the recording prepared with Josh's rig, and the
- * prepared file measured into a `Media`.
+ * until it is told to stop, the recording measured into a `Media`, and, when
+ * the owner asks for it, finalized with Josh's rig.
  */
 import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
@@ -16,13 +16,10 @@ import { bleepsOfManifest } from "../ingest/index.ts";
 /** A transition's line is a few seconds; at five minutes the microphone was left on. */
 export const RECORDING_LIMIT_MS = 5 * 60 * 1000;
 const DEVICES_DEADLINE_MS = 30_000;
+/** `podio speech` measures levels and takes under a second. This is for a podio that hangs. */
+const SPEECH_DEADLINE_MS = 60_000;
 /** What Stop does has its deadlines in core: the browser waits for their sum. */
-const {
-  close: STOP_DEADLINE_MS,
-  prepare: PREP_DEADLINE_MS,
-  measure: PROBE_DEADLINE_MS,
-  speech: SPEECH_DEADLINE_MS,
-} = STOP_STEP_DEADLINES_MS;
+const { close: STOP_DEADLINE_MS, measure: PROBE_DEADLINE_MS } = STOP_STEP_DEADLINES_MS;
 /**
  * Finalize transcribes: measured at 8 s for 14 s of speech, so three minutes
  * for the longest recording there is. This is for a podio that hangs.
@@ -50,7 +47,10 @@ export function finalizeKeepDirOf(raw: string): string {
 const STDERR_TAIL_CHARS = 2000;
 
 export interface Device {
-  /** The number `podio bumper --device` takes. It shifts when a device connects. */
+  /**
+   * podio's number for it. It shifts when a device comes or goes, so it is
+   * never what a recording is asked for with: the name is.
+   */
   readonly id: string;
   readonly name: string;
 }
@@ -65,10 +65,11 @@ export interface Recording {
 
 export interface Voice {
   devices(): Promise<Device[]>;
-  /** Start recording to `out`, which does not exist yet. */
+  /**
+   * Start recording to `out`, which does not exist yet, from the device of
+   * that name, or from the system's own when there is none.
+   */
   record(out: string, device: string | undefined): Recording;
-  /** Prepare a recording; resolves to the prepared file beside it. */
-  prepare(wav: string): Promise<string>;
   measure(path: string): Promise<Media>;
   /**
    * Finish a recording as the microphone gave it: the whole of podio's prep,
@@ -108,12 +109,21 @@ export function preppedPathOf(wav: string): string {
 }
 
 /**
- * `preppedPathOf` the other way: the file a prepared one was made from, or
- * null when the prepared file is not named as podio names one.
+ * The file the microphone gave, for a voice-over's `recorded`: that file
+ * itself, or null when it is no WAV. Until 2026-12-27 Stop cleaned and
+ * levelled a recording and placed `NAME_prepped.wav`; for one of those it is
+ * `NAME.wav` beside it.
  */
-export function rawPathOf(prepped: string): string | null {
-  const match = /^(.+)_prepped\.wav$/.exec(basename(prepped));
-  return match === null ? null : join(dirname(prepped), `${match[1]!}.wav`);
+export function rawPathOf(recorded: string): string | null {
+  const name = basename(recorded);
+  if (!/^.+\.wav$/.test(name)) return null;
+  const match = /^(.+)_prepped\.wav$/.exec(name);
+  return match === null ? recorded : join(dirname(recorded), `${match[1]!}.wav`);
+}
+
+/** The name of a new recording's file: never one that `rawPathOf` reads as podio's. */
+export function recordingNameOf(stem: string): string {
+  return stem.endsWith("_prepped") ? `${stem}_take.wav` : `${stem}.wav`;
 }
 
 /**
@@ -398,22 +408,6 @@ export function openVoice(options: VoiceOptions = {}): Voice {
           return stopping;
         },
       };
-    },
-
-    async prepare(wav) {
-      const prepped = preppedPathOf(wav);
-      await run(
-        "podio prep",
-        program,
-        [...before, "prep", wav, "--rig", "josh", "--no-bleep"],
-        PREP_DEADLINE_MS,
-      );
-      try {
-        await stat(prepped);
-      } catch {
-        throw new Error(`podio prep ended well but wrote no ${prepped}`);
-      }
-      return prepped;
     },
 
     async finalize(raw) {

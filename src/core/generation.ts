@@ -625,29 +625,6 @@ export function recordingChanged(
 }
 
 /**
- * Why a recording's In and Out are not at its speech, by the recording's
- * path: how its latest trim to speech went. A recording is in here when the
- * change that placed it says that podio gave no speech for it, and is out of
- * it again when a later change set its In and Out from its speech.
- */
-export function projectUntrimmed(events: readonly StoredEvent[]): Record<string, string> {
-  const why = new Map<string, string>();
-  for (const { type, fields } of events) {
-    const { ops, trimmed, untrimmed } = fields;
-    if (type !== "change" || !Array.isArray(ops)) continue;
-    if (typeof untrimmed !== "string" && !isRecord(trimmed)) continue;
-    for (const op of ops) {
-      const slot = isRecord(op) && op.op === "put" && isRecord(op.decision) && op.decision.slot;
-      const recorded = isRecord(slot) && isRecord(slot.voiceOver) && slot.voiceOver.recorded;
-      if (!isRecord(recorded) || typeof recorded.path !== "string") continue;
-      if (typeof untrimmed === "string") why.set(recorded.path, untrimmed);
-      else why.delete(recorded.path);
-    }
-  }
-  return Object.fromEntries(why);
-}
-
-/**
  * Whether a video may go into its slot, now that the slot holds `present` (a
  * path, or null). It may not when a change of its own already put it there,
  * whatever the owner did since; nor when what is there came after it was asked

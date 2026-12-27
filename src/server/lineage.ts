@@ -178,6 +178,8 @@ export type LogLine =
       readonly job: string;
       readonly slot: string;
       readonly raw: string;
+      /** The microphone's name, or null for the system's own. */
+      readonly device: string | null;
     }
   | { readonly type: "voice-over-stopped"; readonly job: string }
   | {

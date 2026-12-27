@@ -84,16 +84,18 @@ function session(failure?: Error) {
   return { mic, requests, finishes, applied, notices, devices };
 }
 
-it("resolves the selected name again on each Record and announces a missing microphone", async () => {
+it("asks for the microphone by its name, and records nothing when it is not there", async () => {
   const { mic, devices, notices, requests } = session();
   devices[0]!.id = "9";
   await mic.start(segment, "Studio");
-  expect(requests[0]?.body).toEqual({ device: "9" });
+  expect(requests[0]?.body).toEqual({ device: "Studio" });
   await mic.stop();
+  const asked = requests.length;
   devices.splice(0, 1);
   await mic.start(segment, "Studio");
-  expect(requests.at(-1)?.body).toEqual({});
-  expect(notices).toEqual([expect.stringMatching(/Studio.*default/i)]);
+  expect(requests).toHaveLength(asked);
+  expect(mic.operation).toBeUndefined();
+  expect(notices).toEqual([expect.stringMatching(/Nothing was recorded.*Studio is not connected/)]);
 });
 
 test.prop([fc.integer({ min: 0, max: 300000 })])(
@@ -120,7 +122,7 @@ it("closes over the original slot, excludes concurrent requests and applies Stop
   expect(applied).toEqual([saved, removed]);
   const route = "/api/slots/part%20%232/voice-over";
   expect(requests).toEqual([
-    { method: "POST", url: `${route}/start`, body: { device: "0" } },
+    { method: "POST", url: `${route}/start`, body: { device: "Studio" } },
     { method: "POST", url: `${route}/stop` },
     { method: "DELETE", url: route },
   ]);

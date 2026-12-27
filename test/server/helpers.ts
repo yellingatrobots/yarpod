@@ -433,7 +433,6 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
       limitMs: 1000,
       devices: notStoodIn("voice.devices"),
       record: notStoodIn("voice.record"),
-      prepare: notStoodIn("voice.prepare"),
       measure: notStoodIn("voice.measure"),
       finalize: notStoodIn("voice.finalize"),
       speech: notStoodIn("voice.speech"),

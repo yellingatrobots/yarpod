@@ -336,32 +336,30 @@ describe("a voice-over that a stopped server left", () => {
       record: () => {
         throw new Error("nothing is recorded");
       },
-      prepare: async (raw) => {
-        asked.push(`prepare ${raw.split("/").at(-1)}`);
-        return raw.replace(/\.wav$/, "_prepped.wav");
-      },
       measure: async (path) => sound(path),
       finalize: async (raw) => {
         asked.push(`finalize ${raw.split("/").at(-1)}`);
         return { file: raw.replace(/\.wav$/, "_final_1_prepped.wav"), bleeps: 2 };
       },
-      speech: async () => null,
+      speech: async () => {
+        throw new Error("nobody asked for the speech");
+      },
     };
     return { asked, voice };
   }
   const slotNow = async (harness: Harness) =>
     ((await getJson(`${harness.url}/api/state`)).body as any).decisions[1].slot;
 
-  it("is prepared and placed when its recording was whole", async () => {
+  it("is placed as the microphone gave it when its recording was whole", async () => {
     const dir = await left(start, requested, { type: "voice-over-stopped", job });
     const { asked, voice } = podio();
     const harness = await started(dir, { voice });
-    const path = join(dir, "generated/take/audit_prepped.wav");
+    const path = join(dir, "generated/take/audit.wav");
     expect(await jobEnd(harness, job)).toMatchObject({
       state: "done",
       result: { media: { path } },
     });
-    expect(asked).toEqual(["prepare audit.wav"]);
+    expect(asked).toEqual([]);
     expect(await slotNow(harness)).toMatchObject({ voiceOver: recorded(path) });
     await settled(harness, dir, { voice });
   });
@@ -370,7 +368,7 @@ describe("a voice-over that a stopped server left", () => {
     ["one recorded after it", [recorded("/lib/newer_prepped.wav")]],
     ["one recorded after it and removed", [recorded("/lib/newer_prepped.wav"), null]],
   ])("does not take the place of %s, over any number of starts", async (_what, later) => {
-    // Placed, and removed, while an earlier start was still preparing this one.
+    // Placed, and removed, while an earlier start was still placing this one.
     const changes = later.map((voiceOver, index) => ({
       type: "change",
       revision: index + 1,

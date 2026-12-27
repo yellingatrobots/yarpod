@@ -16,7 +16,6 @@ import {
   projectBakeoffs,
   projectStills,
   type StillsSet,
-  projectUntrimmed,
   projectVideos,
   recordingChanged,
   slotCarried,
@@ -51,7 +50,7 @@ import { VARIETY_RANDOM } from "../core/variety.ts";
 import { projectHistory, swapOf, type Keep } from "../core/history.ts";
 import { projectPlace, projectUndo, type Place, type PromptName } from "../core/editor.ts";
 import { projectDecisionsAt } from "../core/events.ts";
-import { sameTiming, speechRange, wholeVoiceOver, type Speech } from "../core/index.ts";
+import { sameTiming, speechRange, wholeVoiceOver } from "../core/index.ts";
 import { projectSetups, setupContext, type Setup } from "../core/setups.ts";
 import { projectWork, STALLED_NEXT, type Work } from "../core/work.ts";
 import {
@@ -135,8 +134,8 @@ import type { ChangeBy, Store } from "./store.ts";
 import {
   finalizeKeepDirOf,
   notFinalized,
-  preppedPathOf,
   rawPathOf,
+  recordingNameOf,
   type Recording,
   type Voice,
 } from "./voice.ts";
@@ -471,7 +470,6 @@ export function createApp(deps: AppDeps): App {
         undo: history.undo.at(-1)?.label ?? null,
         redo: history.redo.at(-1)?.label ?? null,
       },
-      untrimmed: projectUntrimmed(store.events()),
     };
   }
 
@@ -1735,10 +1733,9 @@ export function createApp(deps: AppDeps): App {
   // when idle. `stop`, the limit, podio ending by itself and the server
   // closing are taken only while recording; each ends the job.
 
-  /** A recording in its slot, and why its In and Out are not from its speech, when they are not. */
+  /** A recording in its slot. */
   interface Placed {
     readonly media: Media;
-    readonly untrimmed?: string;
   }
 
   interface Take {
@@ -1788,8 +1785,15 @@ export function createApp(deps: AppDeps): App {
       raw = await askFor(decisionId, async (write) => {
         const folder = join(deps.dirs.generated, "voice-over");
         await mkdir(folder, { recursive: true });
-        const file = join(await mkdtemp(join(folder, `${stem}-`)), `${stem}.wav`);
-        await write((slot) => ({ type: "voice-over-requested", job, slot, raw: inLog(file) }));
+        const file = join(await mkdtemp(join(folder, `${stem}-`)), recordingNameOf(stem));
+        const device = request.device ?? null;
+        await write((slot) => ({
+          type: "voice-over-requested",
+          job,
+          slot,
+          raw: inLog(file),
+          device,
+        }));
         return file;
       });
       asked = true;
@@ -1853,53 +1857,20 @@ export function createApp(deps: AppDeps): App {
   }
 
   /**
-   * Where podio finds the speech of a recording, as the In and Out that hold
-   * it. When podio cannot say, or finds none, the recording is not lost for
-   * that: `untrimmed` says why, for the log and the page.
-   */
-  async function speechTrim(
-    media: Media,
-  ): Promise<{ range: Range; speech: Speech } | { untrimmed: string }> {
-    let speech: Speech | null;
-    try {
-      speech = await deps.voice.speech(media.path);
-    } catch (error) {
-      const untrimmed = error instanceof Error ? error.message : String(error);
-      deps.log(`yarpod: ${media.path} is not trimmed to its speech: ${untrimmed}`);
-      return { untrimmed };
-    }
-    if (speech === null) return { untrimmed: "podio found no speech in the recording" };
-    return { range: speechRange(media, speech), speech };
-  }
-
-  /**
-   * Prepare a recording that was stopped, and put it in its slot, its In and
-   * Out at its speech. `still` throws when the slot is no longer to have it.
+   * Put a recording that was stopped in its slot, whole and as the microphone
+   * gave it. Its speech is looked for only when the owner asks for that, and
+   * nothing is done to its sound before Finalize. `still` throws when the slot
+   * is no longer to have it.
    */
   async function placeRecording(job: string, slot: string, raw: string, still?: () => void) {
-    const media = await deps.voice.measure(await deps.voice.prepare(raw));
-    const trim = await speechTrim(media);
+    const media = await deps.voice.measure(raw);
     // Every recording lands at the measured offset: a retake is timed anew.
     const put = (): VoiceOver => {
       still?.();
-      const whole = wholeVoiceOver(media);
-      return "range" in trim ? { ...whole, range: trim.range } : whole;
+      return wholeVoiceOver(media);
     };
-    // The change says how the trim went, so that a server that stops after it knows.
-    const by = "range" in trim ? { job, trimmed: trim.speech } : { job, untrimmed: trim.untrimmed };
-    const state = await putVoiceOver(() => slotOfJob(job) ?? slot, put, by);
-    const placed: Placed = "range" in trim ? { media } : { media, untrimmed: trim.untrimmed };
-    return { state, placed };
-  }
-
-  /** A recording that a job put in its slot in an earlier run, as the change that put it says. */
-  function placedBefore(job: string, media: Media): Placed {
-    const change = store
-      .events()
-      .find(({ type, fields }) => type === "change" && fields.job === job);
-    assert(change !== undefined, `${job} changed the decisions`);
-    const { untrimmed } = change.fields;
-    return typeof untrimmed === "string" ? { media, untrimmed } : { media };
+    const state = await putVoiceOver(() => slotOfJob(job) ?? slot, put, { job });
+    return { state, placed: { media } };
   }
 
   async function voiceStop(decisionId: string): Promise<State> {
@@ -1921,7 +1892,7 @@ export function createApp(deps: AppDeps): App {
     return voicePlace(take);
   }
 
-  /** Stop the take, prepare it and put it in its slot; its job ends with it, and the microphone is free. */
+  /** Stop the take and put it in its slot; its job ends with it, and the microphone is free. */
   async function voicePlace(take: Take): Promise<State> {
     try {
       await take.recording.stop();
@@ -2016,7 +1987,7 @@ export function createApp(deps: AppDeps): App {
     if (raw === null) {
       throw new RequestError(
         409,
-        `${recorded} is not named NAME_prepped.wav, so the file the microphone gave cannot be told`,
+        `${recorded} is not a .wav file, so it is no recording a microphone gave`,
       );
     }
     // Two slots can hold one recording; one podio at a time works on it.
@@ -2449,13 +2420,13 @@ export function createApp(deps: AppDeps): App {
           const work = async (): Promise<Placed> => {
             // Placed already: only the end was not written.
             if (changedBy(job)) {
-              return placedBefore(job, await deps.voice.measure(preppedPathOf(raw)));
+              return { media: await deps.voice.measure(raw) };
             }
             const still = (): void => {
               if (recordingChanged(store.events(), slot, line)) {
                 throw new Error(
                   "the slot got another recording meanwhile, or its recording was removed; " +
-                    `this one is at ${preppedPathOf(raw)}`,
+                    `this one is at ${raw}`,
                 );
               }
             };

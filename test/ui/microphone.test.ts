@@ -98,7 +98,7 @@ it("selects the saved name and writes a new name then null in order, never using
   expect(storage).not.toHaveBeenCalled();
 });
 
-it("reports a failed save but keeps the new pick on redraw and resolves it afresh on Record", async () => {
+it("reports a failed save but keeps the new pick on redraw and records from it by name", async () => {
   const failed = async () => Response.json({ error: "Disk full" }, { status: 500 });
   const { voice, root, pick, notices, devices, record, starts } = await picker(undefined, failed);
   pick("Webcam");
@@ -109,7 +109,7 @@ it("reports a failed save but keeps the new pick on redraw and resolves it afres
   expect(root.innerHTML).toContain('value="Webcam" selected');
   devices[0]!.id = "9";
   await record.onclick!();
-  expect(starts).toEqual([{ device: "9" }]);
+  expect(starts).toEqual([{ device: "Webcam" }]);
 });
 
 it("reports unreadable settings and leaves the default available without overwriting the file", async () => {
@@ -149,10 +149,11 @@ it.each([true, false])(
   },
 );
 
-it("warns when the saved name is absent and does not erase it on fallback", async () => {
+it("says when the saved name is absent, records from no other microphone and keeps the name", async () => {
   const { notices, record, starts, writes } = await picker(Response.json({ microphone: "USB" }));
-  expect(notices).toEqual([expect.stringMatching(/USB.*default/i)]);
+  expect(notices).toEqual([expect.stringMatching(/USB is not connected/)]);
   await record.onclick!();
-  expect(starts).toEqual([{}]);
+  expect(starts).toEqual([]);
+  expect(notices.at(-1)).toMatch(/Nothing was recorded: USB is not connected/);
   expect(writes).toEqual([]);
 });

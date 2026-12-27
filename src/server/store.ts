@@ -50,12 +50,7 @@ export interface Change {
 
 /** A job that filled a slot, a proposal that was applied, Enhance, Trim to speech, or Undo and Redo. */
 export type ChangeBy =
-  /**
-   * A recording that a job put has one of two: `trimmed`, where podio found
-   * its speech, which its In and Out are set from; or `untrimmed`, why it
-   * lies whole.
-   */
-  | { readonly job: string; readonly trimmed?: Speech; readonly untrimmed?: string }
+  | { readonly job: string }
   /** `carried`: for each slot whose contents were kept, the decision they are in now. */
   | { readonly proposal: number; readonly carried: Readonly<Record<string, string>> }
   | { readonly enhanced: true }

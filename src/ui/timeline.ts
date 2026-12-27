@@ -31,8 +31,6 @@ export interface State {
   undo: Undo;
   /** What the next Undo and Redo are about. Not there while an older server still runs. */
   history?: { undo: string | null; redo: string | null };
-  /** Why a recording was not trimmed to its speech, by its path. Not there while an older server still runs. */
-  untrimmed?: Record<string, string>;
 }
 export type Op = { op: "put"; decision: Decision } | { op: "remove"; id: string };
 export type Track = ChunkRequest["kind"];

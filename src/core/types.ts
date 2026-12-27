@@ -135,7 +135,7 @@ export interface Cover {
  * never its length, so In, Out and the offset hold for both files.
  */
 export interface VoiceOver {
-  /** The recording, cleaned and levelled. It plays until the voice-over is finalized. */
+  /** The recording as the microphone gave it. It plays until the voice-over is finalized. */
   readonly recorded: Media;
   /** The recording as podio finished it, bleeps and all. It then plays in place of `recorded`. */
   readonly finalized: Media | null;

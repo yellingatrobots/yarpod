@@ -62,7 +62,7 @@ function detail(event: Job) {
     case "starting-point":
       return `Proposal ${event.result.proposal}`;
     case "voice-over":
-      return "Take prepared";
+      return "Take placed";
     case "finalize":
       return `${bleepCount(event.result.bleeps)}${line(event.result.media.path)}`;
     case "learn":

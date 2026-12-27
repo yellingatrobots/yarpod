@@ -98,14 +98,14 @@ export function finalizer(jobs: Pick<Jobs, "start" | "subscribe">, changed: (id:
 
 /**
  * Trim to speech: In and Out go to where podio finds the speech of the take.
- * The position stays, and nothing plays. When podio cannot find the speech,
- * the take says why until a trim of it finds it. The state has why a take
- * landed whole, from the log, so a page that was loaded again says it too.
+ * The position stays, and nothing plays. It runs only when the owner presses
+ * its button: a take lands whole. When podio cannot find the speech, the
+ * take says why until the next press.
  * While a trim runs no slot's button can be pressed, so `changed` is for
  * whichever slot is selected by then, not for the one the trim is of.
  */
 export function speechTrimmer(
-  actions: Pick<Actions, "apply"> & { state: () => Pick<State, "untrimmed"> },
+  actions: Pick<Actions, "apply">,
   changed: () => void,
   change = changeVoice,
 ) {
@@ -132,7 +132,7 @@ export function speechTrimmer(
     const take = d.slot.voiceOver;
     if (!take) return "";
     const recording = take.recorded.path;
-    const why = failed.get(recording) ?? actions.state().untrimmed?.[recording];
+    const why = failed.get(recording);
     const label = running === recording ? "Trimming…" : "Trim to speech";
     const title = "Set In and Out to where the speech starts and ends";
     return `<button id="trim-speech" title="${title}" ${running === undefined ? "" : "disabled"}>${icon("cut")}${label}</button>${
@@ -153,10 +153,11 @@ export function elapsed(ms: number) {
   return `${clock(Math.floor((ms * FRAME_RATE) / 1000))}.${Math.floor(ms / 100) % 10}`;
 }
 
-function resolveDevice(devices: Device[], name: string | null, notify: Actions["notify"]) {
-  const id = deviceId(devices, name);
-  if (name && !id) notify(`${name} is unavailable. Using the default microphone.`);
-  return id;
+/** Why a picked microphone cannot be recorded from, or null when it can. */
+function missing(devices: Device[], name: string | null) {
+  return name && !deviceId(devices, name)
+    ? `${name} is not connected. Connect it or pick another microphone.`
+    : null;
 }
 
 function microphone(devices: Devices, name: string | null, busy: boolean) {
@@ -295,8 +296,11 @@ export function recorder(
     operation = { owner, phase: "starting" };
     actions.draw();
     try {
-      const device = resolveDevice(await actions.devices(), name, actions.notify);
-      await jobs.start("voice-over", `${route(d.id)}/start`, device ? { device } : {}, {
+      // Never another microphone than the one that was picked, and never by its
+      // number: podio lists anew when it records, and the numbers may have moved.
+      const why = missing(await actions.devices(), name);
+      if (why !== null) throw new Error(`Nothing was recorded: ${why}`);
+      await jobs.start("voice-over", `${route(d.id)}/start`, name ? { device: name } : {}, {
         slot: d.id,
         finish: () => ended(owner),
       });
@@ -418,7 +422,8 @@ export function voiceOver(
     draw();
     try {
       await settingsReady;
-      resolveDevice(await listDevices(), selected, actions.notify);
+      const why = missing(await listDevices(), selected);
+      if (why !== null) actions.notify(why);
     } catch (error) {
       devices = { error: errorText(error) };
     }

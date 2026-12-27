@@ -35,8 +35,7 @@ export interface Lesson {
 }
 interface Results {
   "starting-point": { proposal: number };
-  /** `untrimmed`: why the recording's In and Out are not at its speech, when they are not. */
-  "voice-over": { media: Pick<Media, "path">; untrimmed?: string };
+  "voice-over": { media: Pick<Media, "path"> };
   finalize: { media: Pick<Media, "path">; bleeps: number };
   learn: Lesson;
   stills: { candidates: readonly (Candidate | null)[] };
@@ -103,7 +102,7 @@ const STOP_ANSWER_MS = 15_000;
 export async function request(url: string, options: RequestInit = {}) {
   // The short-form runners have a two-minute deadline. Allow time to return their error.
   const assist = url.startsWith("/api/setup/") || url === "/api/enhance";
-  // Stop also prepares the WAV, measures it and finds its speech. Allow time to return the last one's error.
+  // Stop also closes the WAV and measures it. Allow time to return the last one's error.
   const stop = url.endsWith("/voice-over/stop");
   const deadline = AbortSignal.timeout(
     stop ? STOP_DEADLINE_MS + STOP_ANSWER_MS : assist ? 130000 : 90000,
