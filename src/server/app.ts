@@ -1130,7 +1130,8 @@ export function createApp(deps: AppDeps): App {
    * Ask for a set of stills: alternates of one kind, each made by its own
    * agent and ending as a picture, a refusal or a failure. Any number of sets
    * can be asked for, also for one slot: they wait for their turn, and none
-   * takes the place of another.
+   * takes the place of another. With `from` each is that still, altered as the
+   * prompt says: a set like any other, and the still it is from stays.
    */
   async function askStills(
     name: string,
@@ -1139,22 +1140,28 @@ export function createApp(deps: AppDeps): App {
   ): Promise<{ job: string }> {
     const { prompt, count = STILLS_COUNT_DEFAULT, variety = VARIETY_RANDOM } = request;
     const kind = stillKindOf(target, Infinity);
+    if (request.from !== undefined) await stillOf(request.from);
+    const altered = request.from === undefined ? {} : { alters: request.from };
     const job = jobs.name("stills");
     async function asked() {
       const references = await referencesFor(deps.dirs.library, kind, prompt);
-      if (references.length > STILL_REFERENCES_MAX) {
+      const most = STILL_REFERENCES_MAX - (request.from === undefined ? 0 : 1);
+      if (references.length > most) {
         throw new RequestError(
           422,
           `the prompt names ${references.length} characters, and the image model takes the ` +
-            `pictures of ${STILL_REFERENCES_MAX}: name fewer`,
+            `pictures of ${most}${request.from === undefined ? "" : " beside the still"}: name fewer`,
         );
       }
       // The owner's prompt goes out inside a scaffold; the log keeps both, and what makes each differ.
-      const sent = deps.generate.sent({ kind, prompt, references });
+      const sent = deps.generate.sent({ kind, prompt, references, ...altered });
       const earlier = directionsBefore(target);
-      const directions = stillDirections({ kind, count, variety, earlier });
+      // Variety is for other pictures of a scene: here all but the change is to stay.
+      const directions =
+        request.from === undefined ? stillDirections({ kind, count, variety, earlier }) : [];
       const dir = inLog(await scratch("stills"));
-      const what = { job, prompt, sent, directions, references, count, dir, name };
+      const from = request.from === undefined ? {} : { from: inLog(request.from) };
+      const what = { job, prompt, sent, directions, references, ...from, count, dir, name };
       return { type: "stills-requested" as const, ...what };
     }
     if ("art" in target) await record({ ...(await asked()), for: target });
@@ -1203,6 +1210,7 @@ export function createApp(deps: AppDeps): App {
             only,
             directions,
             references,
+            ...(set!.from === undefined ? {} : { alters: pathFromLog(store.dir, set!.from) }),
             outDir,
             name: files!.name,
           },

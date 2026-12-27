@@ -43,17 +43,16 @@ export function pathFromLog(dir: string, path: string): string {
   return resolve(dir, path);
 }
 
-/** Where each candidate that was filed as the art went, by the path its event has. */
+/** The candidates that are the cover and the thumbnail now, by the path each event has, and where each is filed. */
 function filedArt(store: Pick<Store, "dir" | "events">): Map<string, string> {
-  const filed = new Map<string, string>();
+  // The one that is picked takes the place of the one before, wherever that was filed.
+  const last = new Map<unknown, readonly [string, string]>();
   for (const { type, fields } of store.events()) {
     if (type !== "art-filed" || typeof fields.still !== "string") continue;
     if (typeof fields.file !== "string") continue;
-    // The one that is picked takes the name of the one before, which is in the archive then.
-    for (const [still, file] of filed) if (file === fields.file) filed.delete(still);
-    filed.set(pathFromLog(store.dir, fields.still), fields.file);
+    last.set(fields.kind, [pathFromLog(store.dir, fields.still), fields.file]);
   }
-  return filed;
+  return new Map(last.values());
 }
 
 /** A picture that was since removed is said to be gone, not shown as a broken image. */
@@ -85,6 +84,7 @@ export async function stillsViews(store: Pick<Store, "dir" | "events">): Promise
       ...set
     }): Promise<StillsView> => ({
       ...set,
+      ...(set.from === undefined ? {} : { from: pathFromLog(store.dir, set.from) }),
       styles: directions.map(varietyIn),
       characters: references.map((path) => calledName(characterName(stemOf(path)))),
       for: "slot" in set.for ? { slot: now(set.for.slot, line) } : set.for,

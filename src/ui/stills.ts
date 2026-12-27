@@ -78,7 +78,8 @@ export function pictureTile(
   const { label, pressed = false, disabled = false } = take;
   return `<div class="still"><button data-large data-style="${esc(JSON.stringify(set.styles?.[index] ?? {}))}" aria-label="Show still ${index + 1} large" title="Show large">
       <img src="${fileUrl(picture.file)}" alt="Still ${index + 1}"></button>
-      <button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="${pressed}" ${disabled ? "disabled " : ""}title="${esc(picture.reply)}"><b>${label}</b></button></div>`;
+      <button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="${pressed}" ${disabled ? "disabled " : ""}title="${esc(picture.reply)}"><b>${label}</b></button>
+      <button data-alter title="Change something in this still">Alter</button></div>`;
 }
 
 /** The place that an arrow key goes to from a place among `count`, round the ends; null for another key. */
@@ -93,13 +94,17 @@ interface LargeActions {
   like: (style: Style) => void;
   /** Something plays large: the show stops. */
   plays: () => void;
+  /** How many a box asks for before it is changed. */
+  count: () => number;
+  /** Ask for a still with something changed in it. False when it was not asked for; why has been said. */
+  alter: (still: { job: string; index: number; prompt: string; count: number }) => Promise<boolean>;
 }
 
 /**
  * Show a picture, or play a video, over the whole page when it is clicked,
  * until the next click or Escape. The arrow keys go round all of its gallery.
  */
-export function largeView({ like, plays }: LargeActions) {
+export function largeView({ like, plays, count: countNow, alter }: LargeActions) {
   const dialog = el<HTMLDialogElement>("#large");
   const picture = el<HTMLImageElement>("#large img");
   const film = el<HTMLVideoElement>("#large video");
@@ -107,6 +112,12 @@ export function largeView({ like, plays }: LargeActions) {
   const take = el<HTMLButtonElement>("#large .use");
   const about = el("#large .style");
   const more = el<HTMLButtonElement>("#large .like");
+  const form = el<HTMLFormElement>("#large form");
+  const box = el<HTMLTextAreaElement>("#large textarea");
+  const many = el<HTMLInputElement>("#large form input");
+  const ask = el<HTMLButtonElement>("#large form button");
+  /** What was typed for each picture and not asked for yet. */
+  const drafts = new Map<string, string>();
   const styleOf = (button: HTMLElement) => JSON.parse(button.dataset.style ?? "{}") as Style;
   let gallery: Element | null = null;
   let shown: HTMLElement | undefined;
@@ -126,6 +137,8 @@ export function largeView({ like, plays }: LargeActions) {
     const media = mediaOf(button);
     shown = button;
     source = media.src;
+    form.hidden = !button.parentElement?.querySelector("[data-alter]");
+    box.value = drafts.get(source) ?? "";
     rest();
     const moves = media instanceof HTMLVideoElement;
     film.hidden = !moves;
@@ -152,22 +165,53 @@ export function largeView({ like, plays }: LargeActions) {
     count.textContent = `${buttons.indexOf(button) + 1} / ${buttons.length}`;
   }
   const open = (event: Event) => {
-    const button =
-      event.target instanceof Element ? event.target.closest<HTMLElement>("[data-large]") : null;
-    if (!button) return;
+    const clicked =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-large], [data-alter]")
+        : null;
+    const button = clicked?.closest(".still")?.querySelector<HTMLElement>("[data-large]");
+    if (!clicked || !button) return;
     // It is no action of the panel the picture is in.
     event.stopPropagation();
     gallery = button.closest("#candidates, .candidates, #videos");
+    many.value = String(countNow());
     dialog.showModal();
     show(button);
+    if (clicked.matches("[data-alter]")) box.focus();
   };
   document.addEventListener("click", open, { capture: true });
+  box.oninput = () => drafts.set(source, box.value);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const { job, candidate } = shown ? takeOf(shown).dataset : {};
+    const prompt = box.value.trim();
+    if (job === undefined || candidate === undefined || prompt === "" || ask.disabled) return;
+    const from = source;
+    ask.disabled = true;
+    try {
+      const asked = { job, index: Number(candidate), prompt, count: many.valueAsNumber };
+      if (!(await alter(asked))) return;
+      drafts.delete(from);
+      dialog.close();
+    } finally {
+      ask.disabled = false;
+    }
+  };
   dialog.onclick = (event) => {
+    if (event.target instanceof Element && event.target.closest("form")) return;
     dialog.close();
     if (event.target === take && shown) takeOf(shown).click();
     if (event.target === more && shown) like(styleOf(shown));
   };
   dialog.onkeydown = (event) => {
+    if (event.target instanceof Element && event.target.closest("form")) {
+      // Enter asks for it, as in a chat; with Shift it is a new line.
+      if (event.key === "Enter" && event.target === box && !event.shiftKey) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+      return;
+    }
     const buttons = all();
     const at = buttons.findIndex((button) => mediaOf(button).src === source);
     const next = arrowTo(event.key, at, buttons.length);
@@ -229,8 +273,14 @@ export function galleryDrawer() {
     const section = document.createElement("section");
     section.className = "still-set";
     section.dataset.job = set.job;
+    const { from } = set;
+    const prompt = `<p>${esc(set.prompt)}</p>`;
     section.innerHTML = `<p class="stills-status" role="status"></p>
-      <details><summary>Prompt${madeWith(set)}</summary><p>${esc(set.prompt)}</p></details>
+      ${
+        from === undefined
+          ? `<details><summary>Prompt${madeWith(set)}</summary>${prompt}</details>`
+          : `<details class="altered"><summary><b>Altered</b> · ${esc(set.prompt)}</summary>${prompt}<img src="${fileUrl(from)}" alt="The still before" loading="lazy"></details>`
+      }
       <div class="tiles"></div>`;
     return section;
   }
@@ -287,6 +337,8 @@ export function stillSets(notify: (message: string) => void, preference: CountPr
       const key = keyOf(target);
       return sets.list.filter((set) => keyOf(set.for) === key);
     },
+    /** The set of a job, when it is there. */
+    set: (job: string) => sets.list.find((set) => set.job === job),
     /** The number of stills the owner last chose: what a box shows before it is changed. */
     get count() {
       return preference.count;

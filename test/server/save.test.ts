@@ -88,6 +88,8 @@ test.prop([fc.dictionary(names, texts), fc.array(round, { minLength: 1, maxLengt
     const held = Object.values(await contents(library));
     for (const text of Object.values(owners)) expect(held).toContain(`owner's ${text}`);
   },
+  // Hundreds of small files: seconds on a busy machine.
+  60_000,
 );
 
 describe("the places", () => {

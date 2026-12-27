@@ -245,6 +245,9 @@ header {
 header small {
   font-size: 15px;
 }
+header :is(strong, small, button) {
+  white-space: nowrap;
+}
 header button {
   color: var(--muted);
 }
@@ -1508,6 +1511,49 @@ dt {
 }
 dd {
   margin-left: 20px;
+}
+/* The name of the show makes room for what he does with it. */
+@media (max-width: 1760px) {
+  header strong {
+    display: none;
+  }
+}
+@media (max-width: 1580px) {
+  header {
+    gap: 7px;
+    padding-inline: 14px;
+  }
+  header button {
+    padding-inline: 8px;
+  }
+  header > i {
+    display: none;
+  }
+}
+@media (max-width: 1390px) {
+  header small {
+    display: none;
+  }
+}
+@media (max-width: 1290px) {
+  header {
+    gap: 3px;
+  }
+  header button {
+    padding-inline: 6px;
+    font-size: 13px;
+  }
+  header #ledger {
+    display: none;
+  }
+}
+@media (max-width: 1090px) {
+  header button svg:not(:only-child) {
+    display: none;
+  }
+  .logo {
+    font-size: 0;
+  }
 }
 @media (max-width: 1300px) {
   .board footer kbd,

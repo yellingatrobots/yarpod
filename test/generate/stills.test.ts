@@ -24,7 +24,10 @@ describe("scaffold", () => {
     const text = scaffold({ kind, prompt: OWNER_PROMPT });
     expect(text).toContain(`Primary request: ${OWNER_PROMPT}`);
     expect(text).toContain(SATIRE_FRAMING);
-    expect(text).toContain("Text (verbatim): none");
+    // A seed has no text; the art has what he asks for.
+    const isArt = kind === "cover" || kind === "thumbnail";
+    const line = isArt ? "only what the primary request asks for" : "none";
+    expect(text).toContain(`Text (verbatim): ${line}`);
     expect(text).toContain("watermark");
   });
 
@@ -44,6 +47,24 @@ describe("scaffold", () => {
     const directed = scaffold({ kind: "bumper", prompt: OWNER_PROMPT, direction: "From above." });
     const added = directed.split("\n").filter((line) => !plain.split("\n").includes(line));
     expect(added).toEqual([expect.stringMatching(/^Direction for this version, .* From above\.$/)]);
+  });
+
+  it.each(STILL_KINDS)("asks for one change to a %s and for all the rest to stay", (kind) => {
+    const change = "Add the title YELLING AT ROBOTS.";
+    const text = scaffold({
+      kind,
+      prompt: change,
+      alters: "/g/hand_1.png",
+      references: ["/r/carl.png"],
+    });
+    expect(text).toContain("Picture to edit: hand_1.png, the first input image");
+    expect(text).toContain(`Change: ${change}`);
+    expect(text).toMatch(/Keep: everything that the change does not name/);
+    expect(text).toContain("carl.png is Carl. They are only for a character that the change adds");
+    expect(text).toContain(SATIRE_FRAMING);
+    // Nothing that asks for another picture, or for none of the text that he asks for.
+    expect(text).not.toMatch(/Primary request|Text \(verbatim\)|Direction/);
+    expect(text).not.toMatch(/consent|verified|authori[sz]ed|permission|agreed/i);
   });
 
   it("lists each reference by file name", () => {
@@ -73,6 +94,34 @@ describe("codex command", () => {
       "/work/last.md",
       "do it",
     ]);
+  });
+
+  it("hands over the still to alter first, before any character", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "yarpod-alter-"));
+    const [still, carl] = [join(dir, "hand_1.png"), join(dir, "carl.png")];
+    for (const file of [still, carl]) await writeFile(file, "png");
+    const program = join(dir, "codex.mjs");
+    // Stands in for Codex: keeps what it is told, and makes nothing.
+    await writeFile(
+      program,
+      `#!${process.execPath}\nimport { writeFileSync } from "node:fs";\n` +
+        `writeFileSync(${JSON.stringify(join(dir, "told"))}, process.argv.at(-1));\n`,
+      { mode: 0o755 },
+    );
+    await generateStills(
+      {
+        kind: "cover",
+        prompt: "Add Carl.",
+        alters: still,
+        references: [carl],
+        count: 1,
+        outDir: join(dir, "out"),
+        name: "a",
+      },
+      { codex: program, environment: { PATH: process.env.PATH, HOME: dir } },
+    );
+    const told = await readFile(join(dir, "told"), "utf8");
+    expect(told).toContain(`(inspect them with view_image first):\n- ${still}\n- ${carl}\n`);
   });
 
   it("names the references to pass to the image tool", () => {

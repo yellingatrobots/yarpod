@@ -146,6 +146,16 @@ owner then watches the show down and changes what he disagrees with.
   episode 31 the words around the join agree with it to a fraction of a
   second; it was not measured to the frame.
 
+### Altering a still (2026-12-27)
+
+- The owner: "I need a way to alter an existing image. i.e. use that as a seed
+  and provide a text prompt." Every still has Alter: he says what to change,
+  and the image model is given the still to edit and told to keep the rest.
+- What comes of it is a set of its own in the same gallery. The still it is
+  from stays, and any of them can be altered again.
+- A cover or a thumbnail has the text that its prompt asks for. Until then the
+  scaffold said "none" whatever the prompt said.
+
 ### Save (2026-12-27)
 
 - The owner: "save all assets in to the base episode directory during assembly

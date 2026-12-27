@@ -45,7 +45,7 @@ export interface GenerateDeps {
   models(): ModelView[];
   ledger(): LedgerView;
   /** The whole text the image model is handed for a stills request: the owner's prompt in its scaffold. */
-  sent(request: Pick<StillsRequest, "kind" | "prompt" | "references" | "title">): string;
+  sent(request: Pick<StillsRequest, "kind" | "prompt" | "references" | "title" | "alters">): string;
   /** `watch` is told when the set's turn comes and as each alternate ends. */
   stills(request: StillsRequest, watch?: StillsWatch): Promise<StillAlternate[]>;
   /** A CeilingError when it does not fit under the ceiling; nothing is sent. */

@@ -79,6 +79,8 @@ export type LogLine =
       readonly directions?: readonly string[];
       /** The pictures of the characters it names, as whole paths in the library. */
       readonly references?: readonly string[];
+      /** The still to alter; the prompt is what to change in it. */
+      readonly from?: string;
       readonly count: number;
       readonly dir: string;
       readonly name: string;

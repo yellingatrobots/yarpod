@@ -107,6 +107,8 @@ export interface StillPrompt {
   readonly references?: readonly string[];
   /** Text to render in the picture, verbatim. Seeds for video carry none. */
   readonly title?: string;
+  /** A still to alter, as a path: the prompt is then what to change in it, and the rest stays. */
+  readonly alters?: string;
   /** How this alternate sees the scene; the prompt as it is written when empty or left out. */
   readonly direction?: string;
 }
@@ -124,10 +126,53 @@ const REFERENCE_GUIDANCE =
   "head guides only the head: face, hair, facial hair, eyewear and skin; build the body, the " +
   "clothing and the pose from the scene, and copy neither its framing nor its background";
 
+/** The request to alter a still: what the owner wants changed, and all the rest as it is. */
+function alteration(request: StillPrompt & { readonly alters: string }): string {
+  const { alters, references = [], prompt } = request;
+  const kind = SCAFFOLDS[request.kind];
+  const isArt = request.kind === "cover" || request.kind === "thumbnail";
+  const others = references.map((path) => `${basename(path)} is ${characterOf(path)}`).join("; ");
+  return [
+    `Context: ${SATIRE_FRAMING}`,
+    `Task: edit an existing picture, a ${kind.assetType}. Do not make a new one.`,
+    `Picture to edit: ${basename(alters)}, the first input image`,
+    `Change: ${prompt.trim()}`,
+    "Keep: everything that the change does not name, exactly as it is in that picture: the " +
+      "composition and the crop, the camera, who is in it, their faces, bodies, clothing and " +
+      "poses, the setting, the light, the colours, the style, and any text that is there",
+    `Other input images: ${
+      others === ""
+        ? "none"
+        : `${others}. They are only for a character that the change adds or draws again; ` +
+          "whoever is in the picture already keeps the looks he has there"
+    }`,
+    "Text: what the change asks for, spelled exactly as it is written there" +
+      (isArt
+        ? "; large, legible at a small size, part of the picture, away from the edges and the " +
+          "lower-right corner, and over no face"
+        : ""),
+    `Constraints: the same shape as that picture; ${kind.sizePolicy}; never upscale`,
+    "Avoid: a new scene, moved or added people, changed faces, misspelled text, text that was " +
+      "not asked for, logos, watermark, borders",
+  ].join("\n");
+}
+
+/**
+ * What the picture says. A cover and a thumbnail can have a title, and the
+ * owner asks for it in his prompt; a seed for a video has no text of its own.
+ */
+function textLine(kind: StillKind, title: string): string {
+  if (title !== "") return title;
+  if (kind !== "cover" && kind !== "thumbnail") return "none";
+  return "only what the primary request asks for, spelled exactly as it is written there; else none";
+}
+
 /** The image request: the owner's prompt inside the show's scaffold for this kind. */
 export function scaffold(request: StillPrompt): string {
   const prompt = request.prompt.trim();
   assert(prompt !== "", "the still prompt is not empty");
+  const { alters } = request;
+  if (alters !== undefined) return alteration({ ...request, alters });
   const kind = SCAFFOLDS[request.kind];
   const references = request.references ?? [];
   const inputs =
@@ -149,7 +194,7 @@ export function scaffold(request: StillPrompt): string {
     `Input images: ${inputs}`,
     `Style/medium: ${kind.style}`,
     `Composition/framing: ${kind.framing}`,
-    `Text (verbatim): ${title === "" ? "none" : title}`,
+    `Text (verbatim): ${textLine(request.kind, title)}`,
     "Constraints: prioritize natural anatomy, coherent composition and scene quality over " +
       `likeness; headshots give broad facial cues only; never upscale; ${kind.sizePolicy}`,
     "Avoid: oversized heads, portrait-collage composition, pasted faces, forced front-facing " +
@@ -388,9 +433,11 @@ async function generateOne(
   }
 }
 
-/** The request's reference images as absolute paths, each one a file that is there. */
-async function referencesOf(request: StillPrompt): Promise<string[]> {
-  const references = (request.references ?? []).map((path) => resolve(path));
+/** The images that go with a request as absolute paths, each one a file that is there; one to alter is the first. */
+async function inputsOf(request: StillPrompt): Promise<string[]> {
+  const { alters, references: characters = [] } = request;
+  const all = [...(alters === undefined ? [] : [alters]), ...characters];
+  const references = all.map((path) => resolve(path));
   if (references.length > STILL_REFERENCES_MAX) {
     throw new Error(`Codex takes at most ${STILL_REFERENCES_MAX} reference images`);
   }
@@ -425,7 +472,7 @@ export async function generateStills(
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(request.name)) {
     throw new Error(`a name is letters, digits, _ and -: "${request.name}"`);
   }
-  const references = await referencesOf(request);
+  const inputs = await inputsOf(request);
   const environment = options.environment ?? process.env;
   const key = await apiKeyIfAny(environment);
   const redact: Redact = key === null ? (text) => text : redactorOf(key);
@@ -440,7 +487,7 @@ export async function generateStills(
   await mkdir(outDir, { recursive: true });
   const instructionsFor = (index: number) => {
     const direction = request.directions?.[index] ?? "";
-    return codexInstructions(scaffold({ ...request, references, direction }), references);
+    return codexInstructions(scaffold({ ...request, direction }), inputs);
   };
   watch.started?.();
   const places = request.only ?? Array.from({ length: count }, (_, index) => index);

@@ -108,6 +108,8 @@ export interface StillsAsked {
   readonly prompt: string;
   readonly count?: number;
   readonly variety?: Variety;
+  /** A still to alter: the prompt is what to change in it. */
+  readonly from?: string;
 }
 
 export function parseStills(value: unknown): StillsAsked {
@@ -126,8 +128,10 @@ export function parseStills(value: unknown): StillsAsked {
       "variety does not say off, random or an entry of its list for each part",
     );
   }
+  const from = optionalTextOf(fields, "from");
   return {
     prompt: textOf(fields, "prompt"),
+    ...(from === undefined ? {} : { from }),
     ...(count === undefined ? {} : { count }),
     ...(variety === undefined ? {} : { variety }),
   };

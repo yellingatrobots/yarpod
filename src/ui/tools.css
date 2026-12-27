@@ -539,6 +539,16 @@ meter::-moz-meter-bar {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.still-set .altered summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.still-set .altered img {
+  display: block;
+  width: 60%;
+  margin: 6px 0;
+}
 .still-set .tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -601,6 +611,35 @@ meter::-moz-meter-bar {
 }
 #large small {
   flex: none;
+}
+#large:has(form:not([hidden])) div {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  width: min(820px, 94vw);
+}
+#large .style {
+  flex: 1;
+}
+#large form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 0 100%;
+}
+#large form[hidden] {
+  display: none;
+}
+#large textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+}
+#large label {
+  color: var(--muted);
+  font-size: 13px;
+}
+#large form input {
+  width: 48px;
 }
 #large .use {
   padding: 8px 14px;

@@ -32,7 +32,7 @@ import { review } from "./review.ts";
 import { script } from "./script.ts";
 import { moveSting, stingTiming } from "./sting.ts";
 import { coverFor, outAtOrAfter, sourceAt, type Op, type State } from "./timeline.ts";
-import { largeView, stillSets } from "./stills.ts";
+import { COUNT_HELP, largeView, stillSets, validCount } from "./stills.ts";
 import { trimming } from "./trim.ts";
 import { forgetTyped } from "./typed.ts";
 import { varietyControls, varietyLike } from "./variety.ts";
@@ -323,6 +323,39 @@ async function start() {
       notify("Variety is set to this still's style: Generate makes more like it.");
     },
     plays: () => preview.pause(),
+    count: () => at.preferences.stillsCount,
+    async alter({ job, index, prompt, count }) {
+      const set = stills.set(job);
+      const result = set?.candidates[index];
+      if (!set || !result || !("file" in result)) {
+        notify("That picture is no longer there.");
+        return false;
+      }
+      if (!validCount(count)) {
+        notify(COUNT_HELP);
+        return false;
+      }
+      const target = set.for;
+      const url =
+        "slot" in target
+          ? `/api/slots/${encodeURIComponent(target.slot)}/stills`
+          : `/api/art/${target.art}/stills`;
+      const slot = "slot" in target ? target.slot : undefined;
+      try {
+        await work.start(
+          "stills",
+          url,
+          { prompt, count, from: result.file },
+          { ...(slot === undefined ? {} : { slot }), finish: () => void stills.refresh() },
+        );
+      } catch (error) {
+        notify(errorText(error));
+        return false;
+      }
+      void stills.refresh();
+      notify("Altering the still. What comes of it is at the top of the list.");
+      return true;
+    },
   });
   const artwork = art(work, {
     notify,

@@ -316,6 +316,11 @@ interface ModelView {
   `video_thumbnail.jpg`. The one that has the name goes to `archive/` there, as
   `podcast_cover_1.png` and so on. `still` must be a picture inside the
   episode's `yarpod/generated` folder: 403 for a file elsewhere, 404 for none.
+  A set's body can have `from`, a still of the episode: each alternate is then
+  that still with what `prompt` says changed, and all the rest as it is. It is
+  a set like any other, for the same slot or art; the still it is from stays.
+  Variety is not used. `from` is in the set and in its event. It holds for
+  `POST /api/slots/:decisionId/stills` as well.
 - `GET /api/art`: `{ cover: string | null; thumbnail: string | null }`, the
   filed file of each kind that was written last.
 - `GET /api/file?path=P`: a generated file, for showing candidates and

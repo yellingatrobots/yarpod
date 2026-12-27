@@ -6,7 +6,7 @@
 // one at a time; a restart is a second server on the same state folder,
 // also after the folder was moved.
 import { chmod, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { VARIETY_OFF } from "../../src/core/variety.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STILLS_COUNT_MAX } from "../../src/core/rules.ts";
@@ -106,6 +106,13 @@ async function listed(harness: Harness): Promise<StillsView[]> {
   expect(status).toBe(200);
   return body as StillsView[];
 }
+async function logged(harness: Harness): Promise<any[]> {
+  const text = await readFile(join(harness.stateDir, "events.jsonl"), "utf8");
+  return text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
 const ask = (harness: Harness, prompt: string, count?: number, target = "slots/seg-1") =>
   postJson(`${harness.url}/api/${target}/stills`, {
     prompt,
@@ -120,6 +127,52 @@ const image = (file: string): Alternate => ({
 const refused: Alternate = { kind: "refused", words: "No." };
 
 describe("sets of stills", () => {
+  it("alter a still: a set like any other, from that still, which stays as it is", async () => {
+    const { sets, handed, generate } = byHand();
+    const harness = await withSlots({
+      ...generate,
+      sent: ({ prompt, alters }) => `${prompt} in ${alters === undefined ? "nothing" : alters}`,
+    });
+    await ask(harness, "A hand lifts a robot.", 1);
+    await handed(1);
+    const still = join(sets[0]!.request.outDir, "the_tax_audit_1.png");
+    await writeFile(still, "the first");
+    sets[0]!.end(0, image(still));
+    await jobEnd(harness, "stills-r1-1");
+
+    const change = (body: object, target = "slots/seg-1") =>
+      postJson(`${harness.url}/api/${target}/stills`, { prompt: "Make it night.", ...body });
+    // Variety is on unless it is said: not for this, where all but the change is to stay.
+    expect((await change({ from: still, count: 2 })).status).toBe(200);
+    await handed(2);
+    const { request } = sets[1]!;
+    expect(request).toMatchObject({ prompt: "Make it night.", alters: still, count: 2 });
+    expect(request.directions).toEqual([]);
+    expect(request.outDir).not.toBe(sets[0]!.request.outDir);
+    const [altered, first] = await listed(harness);
+    expect(altered).toMatchObject({ from: still, for: { slot: "seg-1" }, styles: [] });
+    expect(first).not.toHaveProperty("from");
+    expect(await readFile(still, "utf8")).toBe("the first");
+    const asked = (await logged(harness)).findLast(({ type }) => type === "stills-requested");
+    expect(asked).toMatchObject({
+      from: relative(harness.stateDir, still),
+      sent: `Make it night. in ${still}`,
+      directions: [],
+    });
+
+    // The art is altered the same way. A file that is no picture of the episode's is not.
+    expect((await change({ from: still, count: 1 }, "art/thumbnail")).status).toBe(200);
+    await handed(3);
+    expect(sets[2]!.request).toMatchObject({ kind: "thumbnail", alters: still });
+    expect((await change({ from: "/etc/hostname" })).status).toBe(403);
+    expect((await change({ from: join(harness.stateDir, "generated", "no.png") })).status).toBe(
+      404,
+    );
+    expect((await change({ from: 7 })).status).toBe(400);
+    expect(sets).toHaveLength(3);
+    for (const set of sets.slice(1)) set.finish();
+  });
+
   it("are in the log before they are answered, and each alternate when its agent ends", async () => {
     const { sets, handed, generate } = byHand();
     const harness = await withSlots(generate);
