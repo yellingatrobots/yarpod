@@ -5,7 +5,7 @@
  * the hosts, so it follows the pointer and the render comes after.
  */
 import { assert } from "../core/assert.ts";
-import { OUTPUT_HEIGHT, OUTPUT_WIDTH } from "../core/rules.ts";
+import { OUTPUT_HEIGHT, OUTPUT_WIDTH, SHARE_ZOOM_MAX } from "../core/rules.ts";
 import {
   hostsArea,
   movedView,
@@ -30,10 +30,12 @@ type Share = State["episode"]["parts"][number]["shares"][number];
 const isSharePicture = (d: Decision): d is SharePicture =>
   d.kind === "picture" && d.layout.kind === "share";
 
+const partOf = (state: State, { range: { start } }: PictureDecision) =>
+  state.episode.parts.find((p) => p.offset <= start && start < p.offset + p.frames);
+
 /** The share that a picture decision shows, with the size of its recording. */
 export function shareOf(state: State, d: SharePicture): Share {
-  const { start } = d.range;
-  const part = state.episode.parts.find((p) => p.offset <= start && start < p.offset + p.frames);
+  const part = partOf(state, d);
   const share = part?.shares.find(({ id }) => id === d.layout.share);
   assert(share, "a picture decision shows a share of its part");
   return share;
@@ -55,9 +57,6 @@ function slider(name: string, label: string, at: { value: number; min: number; m
     <output>${name === "zoom" ? percent(2 ** at.value) : percent(at.value)}%</output></label>`;
 }
 
-/** The furthest in that the slider goes; the wheel goes further. */
-const SLIDER_ZOOM_MAX = 5;
-
 /** The inspector's part of it. Zoom is on a scale where each step doubles. */
 export function framingRows(state: State, d: PictureDecision): string {
   if (!isSharePicture(d)) return "";
@@ -66,7 +65,7 @@ export function framingRows(state: State, d: PictureDecision): string {
   const zoom = {
     value: Math.log2(view.zoom),
     min: Math.log2(whole),
-    max: Math.log2(SLIDER_ZOOM_MAX),
+    max: Math.log2(SHARE_ZOOM_MAX),
   };
   return `<section class="framing" aria-label="Where the share is in the frame">
     ${slider("zoom", "Zoom", zoom)}
@@ -100,8 +99,14 @@ export function framingMoves(actions: Omit<FramingEdits, "preview"> & { changed:
       const now = actions.state().decisions.find((d) => d.id === base.id);
       if (!now || !isSharePicture(now) || !isSharePicture(base))
         throw Error("The share is not shown there any more. The move was given up.");
-      if (!sameView(viewOfShare(now.layout), viewOfShare(base.layout)))
-        throw Error("The share was moved meanwhile. This move was given up.");
+      const [is, was] = [now.layout, base.layout];
+      const isSame =
+        is.share === was.share &&
+        is.preset === was.preset &&
+        partOf(actions.state(), now) === partOf(actions.state(), base) &&
+        sameView(viewOfShare(is), viewOfShare(was));
+      if (!isSame)
+        throw Error("The share was placed another way meanwhile. This move was given up.");
       if (sameView(viewOfShare(now.layout), view)) return;
       return actions.save({ ...now, layout: withView(now.layout, view) });
     },
@@ -113,11 +118,14 @@ export function framingMoves(actions: Omit<FramingEdits, "preview"> & { changed:
   }
   return {
     view,
-    to(d: SharePicture, next: ShareView) {
+    /** `isHeld`: the pointer still has it, and nothing is saved until it is let go. */
+    to(d: SharePicture, next: ShareView, isHeld = false) {
       const { draft } = batch;
       if (draft && draft.base.id !== d.id) return actions.notify("Still saving another share.");
-      if (!sameView(next, view(d))) batch.set({ base: draft?.base ?? d, view: next });
+      if (sameView(next, view(d))) return;
+      batch.set({ base: draft?.base ?? d, view: next }, isHeld ? "pointer" : undefined);
     },
+    letGo: () => batch.release("pointer"),
     drain: batch.drain,
     pending: () => batch.draft !== undefined,
   };
@@ -155,8 +163,10 @@ export function framing(actions: FramingEdits) {
   const image = el<HTMLImageElement>("#framing img");
   const moves = framingMoves({ ...actions, changed: draw });
   let drag: { x: number; y: number; from: ShareView; moved: boolean } | undefined;
-  /** The frame of the show whose share is laid over the video, and the view it had last. */
-  let laid: { out: Frame; id: string; view: ShareView } | undefined;
+  /** What is laid over the video: which frame of which share, and all of its layout. */
+  let laid: string | undefined;
+  const nameOf = ({ d, at }: NonNullable<ReturnType<typeof target>>) =>
+    JSON.stringify([d.id, at, withView(d.layout, moves.view(d))]);
 
   /** What the monitor shows, when that is a share that the selected decision places. */
   function target() {
@@ -164,7 +174,7 @@ export function framing(actions: FramingEdits) {
     if (!isSharePicture(d) || preview.state.without) return null;
     const out = preview.frame();
     const at = shareFrameAt(preview.state, d, out);
-    return at && { d, out, at, size: shareOf(actions.state(), d) };
+    return at && { d, at, size: shareOf(actions.state(), d) };
   }
   function load({ at }: NonNullable<ReturnType<typeof target>>) {
     const query = new URLSearchParams({ ...at, frame: String(at.frame) });
@@ -176,18 +186,12 @@ export function framing(actions: FramingEdits) {
     const now = target();
     const isAimed = now !== null && preview.rate === 0;
     monitor.classList.toggle("aimed", now !== null);
-    if (laid) {
-      const stays =
-        isAimed &&
-        now.out === laid.out &&
-        now.d.id === laid.id &&
-        sameView(moves.view(now.d), laid.view);
-      if (!stays) laid = undefined;
-    }
-    cover.hidden = !laid;
+    if (laid !== undefined && !(isAimed && nameOf(now) === laid)) laid = undefined;
+    cover.hidden = laid === undefined;
   }
-  function show(now: NonNullable<ReturnType<typeof target>>, view: ShareView) {
+  function show(now: NonNullable<ReturnType<typeof target>>) {
     const { layout } = now.d;
+    const view = moves.view(now.d);
     const area = shareArea(layout.preset);
     const at = placeShare(now.size, layout.preset, view);
     load(now);
@@ -204,14 +208,14 @@ export function framing(actions: FramingEdits) {
       width: `${(at.width / area.width) * 100}%`,
       height: `${(at.height / area.height) * 100}%`,
     });
-    laid = { out: now.out, id: now.d.id, view };
+    laid = nameOf(now);
     cover.hidden = false;
   }
-  function move(d: SharePicture, view: ShareView) {
+  function move(d: SharePicture, view: ShareView, isHeld = false) {
     preview.pause();
-    moves.to(d, view);
+    moves.to(d, view, isHeld);
     const now = target();
-    if (now) show(now, moves.view(d));
+    if (now) show(now);
   }
   /** The pointer in pixels of the finished picture. */
   function point(event: MouseEvent) {
@@ -236,21 +240,26 @@ export function framing(actions: FramingEdits) {
   monitor.addEventListener("pointermove", (event) => {
     if (!drag) return;
     const now = target();
-    if (!now) return void (drag = undefined);
+    // The button can have come up outside the monitor, before the drag held the pointer.
+    if (!now || !(event.buttons & 1)) return letGo();
     const to = point(event);
     const by = { x: to.x - drag.x, y: to.y - drag.y };
     const scale = monitor.clientWidth / OUTPUT_WIDTH;
     if (!drag.moved && Math.hypot(by.x, by.y) * scale <= CLICK_PIXELS) return;
     if (!drag.moved) monitor.setPointerCapture(event.pointerId);
     drag.moved = true;
-    move(now.d, movedView(now.size, now.d.layout.preset, drag.from, by));
+    move(now.d, movedView(now.size, now.d.layout.preset, drag.from, by), true);
   });
+  function letGo() {
+    drag = undefined;
+    moves.letGo();
+  }
   /** The click that ends a drag does not play the show. */
   let dragged = false;
   for (const type of ["pointerup", "pointercancel"] as const)
     monitor.addEventListener(type, () => {
       dragged = drag?.moved ?? false;
-      drag = undefined;
+      letGo();
       // The click comes at once after the release, or not at all.
       if (dragged) setTimeout(() => (dragged = false), 0);
     });
@@ -278,8 +287,8 @@ export function framing(actions: FramingEdits) {
   function slide(d: SharePicture, name: string, value: number) {
     const view = moves.view(d);
     const size = shareOf(actions.state(), d);
-    if (name === "zoom") move(d, zoomedView(size, d.layout.preset, view, 2 ** value));
-    else move(d, { ...view, [name]: Math.round(value * 1e4) / 1e4 });
+    if (name === "zoom") move(d, zoomedView(size, d.layout.preset, view, 2 ** value), true);
+    else move(d, { ...view, [name]: Math.round(value * 1e4) / 1e4 }, true);
   }
   /** The inspector's rows: bound when they are new, and moved along with a drag. */
   function draw() {
@@ -302,8 +311,11 @@ export function framing(actions: FramingEdits) {
       if (event.target instanceof HTMLInputElement)
         slide(d, event.target.name, event.target.valueAsNumber);
     };
-    // Its own, and not a field of the inspector's to save.
-    section.onchange = (event) => event.stopPropagation();
+    // Let go of. It is not a field of the inspector's to save.
+    section.onchange = (event) => {
+      event.stopPropagation();
+      moves.letGo();
+    };
     section.onclick = (event) => {
       event.stopPropagation();
       const button = event.target instanceof Element && event.target.closest("button");

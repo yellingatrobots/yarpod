@@ -122,8 +122,12 @@ export const cut = (
 export const picture = (id: string, start: Frame, end: Frame, layout: Layout): PictureDecision => {
   return { ...base, id, kind: "picture", range: { start, end }, layout };
 };
-export const opening = (credits: "show" | "coding", title = ""): OpeningDecision => {
-  return { ...base, id: "opening", kind: "opening", credits, title };
+export const opening = (
+  credits: "show" | "coding",
+  title = "",
+  id = "opening",
+): OpeningDecision => {
+  return { ...base, id, kind: "opening", credits, title };
 };
 /** How long the picture of the opening is that these decisions play, as measured. */
 export const openingFrames = (decisions: readonly Decision[]): Frame =>

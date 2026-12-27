@@ -33,6 +33,8 @@ import { enhanceLabel, esc, hostName, icon } from "./view.ts";
 type Prompt = "stillPrompt" | "motionPrompt";
 interface Actions {
   put: (decision: Decision) => Promise<Decision | undefined>;
+  /** The decision once a move of its share is saved, while one waits to be; else null. */
+  placing: () => Promise<Decision | undefined> | null;
   jump: (source: number) => void;
   source: () => number | null;
   trim: (edge: Edge, control: HTMLElement) => void;
@@ -310,6 +312,12 @@ export function bindInspector(
   actions: Actions,
 ) {
   let fieldSave: Promise<Decision | undefined> | undefined;
+  /** An edit of the decision as it is, after a move of its share that waits to be saved. */
+  async function settled(edit: (d: Decision) => Promise<Decision | undefined>) {
+    const placing = actions.placing();
+    const d = placing ? await placing : selected;
+    return d?.id === selected.id ? edit(d) : undefined;
+  }
   root.onchange = (event) => {
     const input = event.target;
     if (!(
@@ -320,7 +328,7 @@ export function bindInspector(
       return;
     if (!input.reportValidity()) return;
     if (input instanceof HTMLInputElement && input.matches(".tc")) return typed(input);
-    fieldSave = actions.put(change(state, selected, input));
+    fieldSave = settled((d) => actions.put(change(state, d, input)));
   };
   root.onclick = async (event) => {
     if (!(event.target instanceof Element)) return;
@@ -331,7 +339,7 @@ export function bindInspector(
       button.select();
     // Read at the click: a box can be changed while the save before it is awaited.
     const count = root.querySelector<HTMLInputElement>('.slot [name="stillCount"]')?.valueAsNumber;
-    const d = fieldSave ? await fieldSave : selected;
+    const d = await (fieldSave ?? actions.placing() ?? selected);
     if (!d) return;
     if (
       button instanceof HTMLButtonElement &&
@@ -365,7 +373,7 @@ export function bindInspector(
     const now = endpoint(field);
     if (now === null) throw Error(`Unexpected decision endpoint: ${field}`);
     const to = takeTyped(input, now, actions.notify);
-    if (to !== null && to !== now) fieldSave = place(selected, field, to);
+    if (to !== null && to !== now) fieldSave = settled((d) => place(d, field, to));
   }
   async function place(d: Decision, field: string, to: number) {
     if (to < 0 || to > state.episode.frames) {

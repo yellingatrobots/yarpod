@@ -66,11 +66,15 @@ export function zoomsOf(size: Size, preset: SharePreset): { whole: number; fills
   return fills ? { whole: ratio, fills: 1 } : { whole: 1, fills: 1 / ratio };
 }
 
-/** Where all of the share lies: past the edges of its area where that crops it. */
+/**
+ * Where all of the share lies: past the edges of its area where that crops it. One that a
+ * view would make smaller than whole is whole: its recording had another shape before.
+ */
 export function placeShare(size: Size, preset: SharePreset, view: ShareView): Rect {
   const { area, fills } = AREAS[preset];
   const [across, down] = [area.width / size.width, area.height / size.height];
-  const scale = (fills ? Math.max(across, down) : Math.min(across, down)) * view.zoom;
+  const zoom = Math.max(view.zoom, zoomsOf(size, preset).whole);
+  const scale = (fills ? Math.max(across, down) : Math.min(across, down)) * zoom;
   const [width, height] = [size.width * scale, size.height * scale];
   return {
     x: area.x + (area.width - width) * view.x,

@@ -46,12 +46,17 @@ describe("the opening", () => {
   });
 
   it.each([
-    ["another id", { ...opening("show"), id: "other" }, /must have the id "opening"/],
     ["other credits", { ...opening("show"), credits: "none" }, /credits is not one of/],
     ["a name of two lines", opening("coding", "a\nb"), /title has a control character/],
     ["a name past the sign", opening("coding", "x".repeat(81)), /longer than 80 characters/],
   ])("refuses %s", (_name, chosen, message) => {
     expect(() => parseDecisions([show(0, 3000), chosen], episode)).toThrow(message);
+  });
+
+  it("is there once, under any name that is free", () => {
+    const two = [show(0, 3000), opening("show", "", "one"), opening("coding", "", "two")];
+    expect(() => parseDecisions(two, episode)).toThrow(/more than one opening/);
+    expect(parseDecisions(two.slice(0, 2), episode)).toHaveLength(2);
   });
 
   it("is refused where the library has no coding credits, and only then", () => {

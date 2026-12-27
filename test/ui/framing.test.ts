@@ -7,7 +7,7 @@ import { plainShare, withView } from "../../src/core/share.ts";
 import type { Decision, PictureDecision } from "../../src/core/types.ts";
 import { framingMoves, framingRows, shareFrameAt, shareOf } from "../../src/ui/framing.ts";
 import { inspector } from "../../src/ui/inspector.ts";
-import { reposition, type State } from "../../src/ui/timeline.ts";
+import { chunkKey, reposition, type State } from "../../src/ui/timeline.ts";
 import { openingPlace } from "../../src/ui/watch.ts";
 import { ordered } from "../../src/ui/view.ts";
 import { coldOpen, episodeOf, opening, picture, show } from "../core/scenario.ts";
@@ -78,7 +78,36 @@ it("gives a move up when the share was moved meanwhile, and says so", async () =
   world.state = screen(show(0, 3000), other);
   await vi.advanceTimersByTimeAsync(1000);
   expect(world.saves).toEqual([]);
-  expect(notes).toEqual(["The share was moved meanwhile. This move was given up."]);
+  expect(notes).toEqual(["The share was placed another way meanwhile. This move was given up."]);
+});
+
+it("does not carry a move over to another preset, whose zoom means something else", async () => {
+  const { world, notes, moves, now } = desk();
+  moves.to(now(), { zoom: 0.9, x: 0.5, y: 0.5 });
+  world.state = screen(show(0, 3000), { ...placed, layout: { ...share, preset: "rail" } });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(world.saves).toEqual([]);
+  expect(notes).toHaveLength(1);
+});
+
+it("saves nothing while the pointer has the share, however long it rests", async () => {
+  const { world, moves, now } = desk();
+  moves.to(now(), { zoom: 1, x: 0.4, y: 0.5 }, true);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(world.saves).toEqual([]);
+  moves.to(now(), { zoom: 1, x: 0.3, y: 0.5 }, true);
+  moves.letGo();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(world.saves).toHaveLength(1);
+});
+
+it("fetches only the chunks with the sign when the name changes", () => {
+  const named = (title: string) => screen(show(0, 3000), opening("coding", title)).timeline;
+  const changed = Array.from({ length: 20 }, (_, n) => n).filter(
+    (n) => chunkKey(named("One"), "video", n) !== chunkKey(named("Two"), "video", n),
+  );
+  // Frames 466 to 636, in chunks of 48.
+  expect(changed).toEqual([9, 10, 11, 12, 13]);
 });
 
 it("keeps what else was changed of the decision before the move was saved", async () => {

@@ -2,7 +2,7 @@ import type { Undo } from "../core/editor.ts";
 import { playedStart } from "../core/clock.ts";
 import { audibleRanges } from "../core/mute.ts";
 import { CHUNK_FRAMES, COVER_LEG_FRAMES_DEFAULT } from "../core/rules.ts";
-import { contains, intersect, lengthOf, type Frame, type Range } from "../core/time.ts";
+import { contains, intersect, lengthOf, overlaps, type Frame, type Range } from "../core/time.ts";
 import type {
   ChunkRequest,
   Cover,
@@ -10,6 +10,7 @@ import type {
   HostId,
   Part,
   Shot,
+  Sound,
   Timeline,
   Turn,
 } from "../core/types.ts";
@@ -123,6 +124,16 @@ export function chunkRange(timeline: Timeline, n: number): Range {
   return { start, end: Math.min(start + CHUNK_FRAMES, timeline.frames) };
 }
 
+/** What is read for a stretch of a shot or a sound; a sign's text only where it shows. */
+function sourceIn({ source, out: whole }: Shot | Sound, out: Range) {
+  if (source.kind === "black") return source;
+  const start = source.start + out.start - whole.start;
+  if (source.kind !== "clip" || source.sign === undefined) return { ...source, start };
+  const { sign, ...clip } = source;
+  const isSeen = overlaps({ start, end: start + lengthOf(out) }, sign.range);
+  return { ...clip, start, ...(isSeen ? { sign } : {}) };
+}
+
 /** Compare only what is rendered inside the chunk, not the ids or the surrounding shot bounds. */
 export function chunkKey(timeline: Timeline, track: Track, n: number): string {
   const window = chunkRange(timeline, n);
@@ -130,10 +141,7 @@ export function chunkKey(timeline: Timeline, track: Track, n: number): string {
   for (const item of track === "video" ? timeline.shots : timeline.sounds) {
     const out = intersect(item.out, window);
     if (!out) continue;
-    const source =
-      item.source.kind === "black"
-        ? item.source
-        : { ...item.source, start: item.source.start + out.start - item.out.start };
+    const source = sourceIn(item, out);
     const heard = "gainDb" in item ? [item.gainDb, audibleRanges(item, window)] : null;
     spans.push([out, source, heard]);
   }

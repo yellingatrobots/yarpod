@@ -2,7 +2,7 @@
  * The boundary of the core: untrusted JSON becomes an Episode or a set of
  * Decisions that `derive` can rely on, or an error that names what is wrong.
  */
-import { ART_ID, defaultCutAudio, OPENING_ID } from "./defaults.ts";
+import { ART_ID, defaultCutAudio } from "./defaults.ts";
 import {
   CODING_OPENING_PICTURE_FRAMES,
   EPISODE_TITLE_CHARS_MAX,
@@ -743,8 +743,7 @@ function artIdProblem(decision: Decision): string | null {
   return decision.id === ART_ID ? `has the id kept for the art decision` : null;
 }
 
-function openingProblem({ id, credits }: OpeningDecision, episode: Episode): string | null {
-  if (id !== OPENING_ID) return `must have the id "${OPENING_ID}"`;
+function openingProblem({ credits }: OpeningDecision, episode: Episode): string | null {
   if (credits === "show" || episode.assets.codingOpening !== null) return null;
   return "asks for the coding credits, and the library has no hackers_opening_sequence.mp4";
 }
@@ -836,6 +835,7 @@ function rulesProblem(episode: Episode, decisions: readonly Decision[]): string 
   const shows = decisions.filter((decision) => decision.kind === "show");
   const coldOpens = decisions.filter((decision) => decision.kind === "coldOpen");
   const closings = decisions.filter((decision) => decision.kind === "closing");
+  const openings = decisions.filter((decision) => decision.kind === "opening");
   const cuts = decisions.filter((decision) => decision.kind === "cut");
   const segments = decisions.filter((decision) => decision.kind === "segment");
   const pictures = decisions.filter((decision) => decision.kind === "picture");
@@ -845,6 +845,7 @@ function rulesProblem(episode: Episode, decisions: readonly Decision[]): string 
   if (shows.length > 1) return "there is more than one show decision";
   if (coldOpens.length > 1) return "there is more than one cold open";
   if (closings.length > 1) return "there is more than one closing";
+  if (openings.length > 1) return "there is more than one opening";
   const coldOpen = coldOpens[0];
   if (coldOpen !== undefined && overlaps(show.range, coldOpen.range)) {
     return "the cold open overlaps the show";

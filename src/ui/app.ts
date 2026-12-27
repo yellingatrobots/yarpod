@@ -451,6 +451,10 @@ async function start() {
       typed: trim.typed,
       sting: stingRow,
       put,
+      placing: () =>
+        frames.pending()
+          ? frames.drain().then(() => state.decisions.find(({ id }) => id === current.id))
+          : null,
       slot: slot.action,
     });
   }
@@ -720,20 +724,31 @@ async function start() {
     ];
     void commit(ops, picture.id);
   }
-  /** The share that shows at a source frame, as it is laid out there; null where none does. */
-  function shareShown(at: number) {
-    const placed = state.decisions.find(
+  const pictureAt = (at: number) =>
+    state.decisions.find(
       (d): d is PictureDecision => d.kind === "picture" && contains(d.range, at),
     );
-    if (placed) return placed.layout.kind === "share" ? placed.layout : null;
-    return shareStretch(state.episode, state.decisions, at)?.layout ?? null;
+  /**
+   * The share that shows at a source frame, as it is laid out there, and whether the covers
+   * of cuts are on; null where none does.
+   */
+  function shareShown(at: number) {
+    const placed = pictureAt(at);
+    const shown = placed ?? {
+      ...shareStretch(state.episode, state.decisions, at),
+      covers: true as const,
+    };
+    const { layout, covers } = shown;
+    return layout?.kind === "share" ? { layout, ...(covers ? { covers } : {}) } : null;
   }
   /** Over the marks: the share that is there, to be placed anew, or else one host alone. */
-  function pictureOver(range: Range) {
+  async function pictureOver(range: Range) {
+    // A share that was only just moved is taken as it is now.
+    await frames.drain();
     const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
-    const share = shareShown(range.start);
-    if (share !== null && shareShown(range.end - 1)?.share === share.share)
-      return putPicture({ ...base, kind: "picture", range, layout: share, covers: true });
+    const shown = shareShown(range.start);
+    if (shown && shareShown(range.end - 1)?.layout.share === shown.layout.share)
+      return putPicture({ ...base, kind: "picture", range, ...shown });
     const { host } = coverFor(turns, range.start).before;
     putPicture({ ...base, kind: "picture", range, layout: { kind: "single", host } });
   }
@@ -741,7 +756,7 @@ async function start() {
   function adjustShare() {
     const at = atPlayhead();
     if (at === null) return;
-    const placed = state.decisions.find((d) => d.kind === "picture" && contains(d.range, at));
+    const placed = pictureAt(at);
     if (placed) return select(placed.id, false);
     const stretch = shareStretch(state.episode, state.decisions, at);
     if (stretch === null)
@@ -778,10 +793,14 @@ async function start() {
     } else if (kind === "opening") {
       const existing = state.decisions.find((d) => d.kind === "opening");
       if (existing) return select(existing.id, true);
-      decision = defaultOpening();
+      decision = defaultOpening(base.id);
     } else {
       const range = marked();
-      if (kind === "picture") return range ? pictureOver(range) : adjustShare();
+      if (kind === "picture" && range) {
+        pictureOver(range).catch((error: unknown) => notify(errorText(error)));
+        return;
+      }
+      if (kind === "picture") return adjustShare();
       if (!range) return notify("Mark a range with I and O, or drag across words in the script.");
       const cover = coverFor(turns, range.start);
       if (kind === "cut") {

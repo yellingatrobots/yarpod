@@ -45,6 +45,9 @@ describe("the place of a share", () => {
         expect(covers || isInside).toBe(true);
       }
       expect(at.width / at.height).toBeCloseTo(size.width / size.height, 6);
+      // Never smaller than whole, whatever the view says.
+      const isWhole = at.width >= area.width - 1e-6 || at.height >= area.height - 1e-6;
+      expect(isWhole).toBe(true);
     },
   );
 

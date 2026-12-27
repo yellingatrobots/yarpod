@@ -24,13 +24,10 @@ export function emptyArt(): ArtDecision {
   };
 }
 
-/** The id of the opening decision, so that there is never a second one. */
-export const OPENING_ID = "opening";
-
 /** The opening as it is while nobody has decided it. */
-export function defaultOpening(): OpeningDecision {
+export function defaultOpening(id: string): OpeningDecision {
   return {
-    id: OPENING_ID,
+    id,
     kind: "opening",
     origin: "user",
     reason: "",
