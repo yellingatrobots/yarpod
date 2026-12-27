@@ -201,6 +201,16 @@ export type LogLine =
       readonly master: boolean;
     }
   | { readonly type: "render-made"; readonly job: string; readonly mov: string }
+  | { readonly type: "save-requested"; readonly job: string }
+  /** A video of a bake-off that was picked, filed in the episode's folder. */
+  | {
+      readonly type: "take-filed";
+      readonly job: string;
+      readonly model: string;
+      readonly still: string;
+      readonly made: string;
+      readonly file: string;
+    }
   | ({ readonly type: `${PlainKind}-ended`; readonly job: string } & (
       { readonly result: unknown } | Failed
     ))

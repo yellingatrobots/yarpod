@@ -564,7 +564,7 @@ export function projectCredits(events: readonly StoredEvent[]): CreditEntry[] {
   return entries;
 }
 
-/** The library's copy of a still that was filed, from the events; null when it was not. */
+/** The filed copy of a still, from the events; null when it was not filed. */
 export function filedStill(events: readonly StoredEvent[], stills: ReadonlySet<string>) {
   const event = events.findLast(
     ({ type, fields }) =>

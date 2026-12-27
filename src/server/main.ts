@@ -72,6 +72,15 @@ Opens the editor for one episode of Yelling at Robots in the browser.
 Needs YELLING_AT_ROBOTS_LIBRARY (the folder with the show's assets) and, to
 prepare a recording, podio on PATH.`;
 
+/**
+ * Where what is picked and finished is filed: the episode's own folder, or the
+ * state folder when that is elsewhere because the episode's cannot be written.
+ */
+export function assetsFolderOf(episodeDir: string, stateDir: string): string {
+  const folder = resolve(episodeDir);
+  return dirname(resolve(stateDir)) === folder ? folder : join(stateDir, "assets");
+}
+
 /** What the command line asks for: the help text, or an episode to serve. */
 export type Command =
   | { readonly help: true }
@@ -265,6 +274,7 @@ export async function serve(
         cache: cacheDir,
         final: join(stateDir, "final"),
         generated: join(stateDir, "generated"),
+        assets: assetsFolderOf(episodeDir, stateDir),
         library: resolve(library),
       },
       log: (message) => console.error(message),

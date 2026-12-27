@@ -8,6 +8,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function desk() {
   const render = { disabled: false, onclick: async () => {} };
+  const save = { disabled: false, textContent: "", onclick: async () => {} };
   const refusal = { hidden: true };
   const text = { textContent: "" };
   const close = { onclick() {} };
@@ -19,6 +20,7 @@ function desk() {
     "#track-menu summary": summary,
     "#tray": tray,
     "#render": render,
+    "#save": save,
     "#render-error": refusal,
     "#render-error span": text,
     "#render-error button": close,
@@ -38,6 +40,7 @@ function desk() {
   vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
     if (url === "/api/ledger")
       return Response.json({ reservedCredits: 0, creditsPerUsd: 200, ceilingCredits: 6000 });
+    if (url === "/api/save") return Response.json({ job: "saved" });
     if (url !== "/api/render" || options.method !== "POST") throw Error(`Unexpected ${url}`);
     expect(options.body).toBe(JSON.stringify({ master: true }));
     return accept
@@ -52,6 +55,7 @@ function desk() {
   );
   return {
     render,
+    save,
     refusal,
     text,
     close,
@@ -120,4 +124,32 @@ it("clears the refusal on a live render start, not on unrelated jobs", async () 
   expect(refusal.hidden).toBe(false);
   work.receive({ type: "job", job: "2", kind: "render", state: "running" });
   expect(refusal.hidden).toBe(true);
+});
+
+it("Save says what it did, and neither Save nor a render starts while the other runs", async () => {
+  const { render, save, work, notify, tray } = desk();
+  await save.onclick();
+  expect(tray.hidden).toBe(false);
+  expect([save.disabled, render.disabled]).toEqual([true, true]);
+  work.receive({
+    type: "job",
+    job: "saved",
+    kind: "save",
+    state: "done",
+    result: {
+      revision: 3,
+      files: [
+        { kind: "bumper", file: "/l/a.mp4", was: "copied" },
+        { kind: "cover", file: "/l/c.png", was: "there" },
+      ],
+      archived: [],
+      note: "There is no master yet.",
+    },
+  });
+  expect(notify).toHaveBeenLastCalledWith(
+    "1 file copied, 1 there already. There is no master yet.",
+  );
+  expect([save.disabled, render.disabled]).toEqual([false, false]);
+  work.receive({ type: "job", job: "r", kind: "render", state: "running" });
+  expect(save.disabled).toBe(true);
 });

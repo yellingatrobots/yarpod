@@ -3,10 +3,11 @@
  * from the other modules arrives in `deps`, so tests pass stand-ins.
  */
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, stat } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { RunnerChoice } from "../assist/index.ts";
 import type { FilePeaks, FinePeaks } from "../ingest/index.ts";
 import { assert } from "../core/assert.ts";
@@ -67,7 +68,7 @@ import {
   type VideosView,
   type VideoView,
 } from "./api.ts";
-import { ART, fileArt, newestArt, type ArtKind } from "./art.ts";
+import { ART, ART_KINDS, fileArt, newestArt, type ArtKind } from "./art.ts";
 import { CASTS, readCast, referencesFor } from "./characters.ts";
 import type { Enhance, SetupFor } from "./deps.ts";
 import {
@@ -120,6 +121,14 @@ import {
   parseVoiceStart,
   revisionOf,
 } from "./requests.ts";
+import {
+  finalNameOf,
+  saveAssets,
+  savedBefore,
+  withTargets,
+  type Asset,
+  type SaveResult,
+} from "./save.ts";
 import { readSettings, saveSettings } from "./settings.ts";
 import { createStatic } from "./static.ts";
 import {
@@ -140,6 +149,19 @@ import {
   type Voice,
 } from "./voice.ts";
 import { createWithout } from "./without.ts";
+
+/** The result of a render that was mastered. One from before 2026-12-27 has no `final`. */
+interface Mastered {
+  readonly revision: number;
+  readonly mastered: string;
+  readonly final?: string;
+}
+function isMastered(result: unknown): result is Mastered {
+  if (typeof result !== "object" || result === null) return false;
+  const { revision, mastered, final } = result as Record<string, unknown>;
+  const named = final === undefined || typeof final === "string";
+  return typeof revision === "number" && typeof mastered === "string" && named;
+}
 
 /** A video is made, and its slot has one the owner picked since: no failure of the video. */
 class NotPlacedError extends Error {
@@ -211,7 +233,9 @@ export interface AppDeps {
     readonly final: string;
     /** `<state>/generated`: candidates and results, before any is filed. */
     readonly generated: string;
-    /** `$YELLING_AT_ROBOTS_LIBRARY`, where chosen stills and finished videos are filed. */
+    /** The episode's own folder, where all that is picked or finished is filed. */
+    readonly assets: string;
+    /** `$YELLING_AT_ROBOTS_LIBRARY`, which only Save writes to. */
     readonly library: string;
   };
   /** Where a failure the browser only sees as a 500 is written in full. */
@@ -477,7 +501,7 @@ export function createApp(deps: AppDeps): App {
   let changeLast: Promise<unknown> = Promise.resolve();
 
   /** Where a slot's media may lie when the browser names it. */
-  const slotMediaRoots: readonly string[] = [store.dir, deps.dirs.library];
+  const slotMediaRoots: readonly string[] = [store.dir, deps.dirs.assets, deps.dirs.library];
 
   function slotMediaPathsOf(decisions: readonly Decision[]): string[] {
     const paths: string[] = [];
@@ -917,7 +941,11 @@ export function createApp(deps: AppDeps): App {
   }
 
   /** The folders a path from the browser may lie in. */
-  const fileRoots: readonly string[] = [store.dir, assetsDirOf(deps.dirs.library, episode.number)];
+  const fileRoots: readonly string[] = [
+    store.dir,
+    deps.dirs.assets,
+    assetsDirOf(deps.dirs.library, episode.number),
+  ];
 
   async function stillOf(path: string): Promise<string> {
     const real = await mediaFileInside(path, fileRoots);
@@ -1252,7 +1280,7 @@ export function createApp(deps: AppDeps): App {
       record,
       work: () =>
         fileArt({
-          assetsDir,
+          folder: deps.dirs.assets,
           kind,
           source: real,
           generatedDir: deps.dirs.generated,
@@ -1270,10 +1298,10 @@ export function createApp(deps: AppDeps): App {
   }
 
   async function art(): Promise<{ cover: string | null; thumbnail: string | null }> {
-    return {
-      cover: await newestArt(assetsDir, "cover"),
-      thumbnail: await newestArt(assetsDir, "thumbnail"),
-    };
+    // Before 2026-12-27 they were filed in the library and nowhere else.
+    const newest = async (kind: ArtKind) =>
+      (await newestArt(deps.dirs.assets, kind)) ?? (await newestArt(assetsDir, kind));
+    return { cover: await newest("cover"), thumbnail: await newest("thumbnail") };
   }
 
   function requireModel(id: string, seconds: VideoSeconds): void {
@@ -1285,9 +1313,9 @@ export function createApp(deps: AppDeps): App {
   }
 
   /**
-   * File a slot's chosen still, once, unless it is in the library already,
-   * and write the line that says where the candidate went: the library gives
-   * a name that is taken a number, so the name alone does not say.
+   * File a slot's chosen still, once, unless it is filed already, and write
+   * the line that says where the candidate went: a name that is taken gets a
+   * number, so the name alone does not say.
    */
   async function fileChosenStill(chosen: {
     readonly slot: string;
@@ -1304,8 +1332,7 @@ export function createApp(deps: AppDeps): App {
       record,
       work: () =>
         deps.generate.fileStill({
-          library: deps.dirs.library,
-          episode: episode.number,
+          folder: deps.dirs.assets,
           source: still,
           name: chosen.name,
         }),
@@ -1396,13 +1423,7 @@ export function createApp(deps: AppDeps): App {
         credits = outcome.credits;
         await record({ type: "video-made", job, file: inLog(made) });
       }
-      const { library } = deps.dirs;
-      filed = await deps.generate.fileVideo({
-        library,
-        episode: episode.number,
-        source: made,
-        name,
-      });
+      filed = await deps.generate.fileVideo({ folder: deps.dirs.assets, source: made, name });
       await record({ type: "video-filed", job, file: inLog(filed) });
     }
     const media = await placeVideo(work, filed);
@@ -1424,7 +1445,7 @@ export function createApp(deps: AppDeps): App {
   /**
    * Whether a video that could not be gone on with is lost. Before Comfy took
    * it nothing was made. After that it is paid for, and only Comfy or the slot
-   * can say that it is over; a full disk, a missing key or a library that is
+   * can say that it is over; a full disk, a missing key or a folder that is
    * not there cannot.
    */
   function isOver(job: string, error: unknown): boolean {
@@ -1658,6 +1679,29 @@ export function createApp(deps: AppDeps): App {
     return { job };
   }
 
+  /**
+   * File a video of a bake-off that was picked, once, with the still it was
+   * made from, as a video of its own is filed when it is made.
+   */
+  async function fileTake(
+    slotId: string,
+    take: { readonly job: string; readonly model: string | null; readonly made: string },
+  ): Promise<string> {
+    const { job, model, made } = take;
+    assert(model !== null, "a video of a bake-off has a model");
+    if (!(await isInside(made, deps.dirs.generated))) return made;
+    const name = stemOf(requireSlotted(slotId));
+    const still = pathFromLog(store.dir, bakeoffWork(job).still);
+    const file = await deps.generate.fileVideo({ folder: deps.dirs.assets, source: made, name });
+    const from = { still: inLog(still), made: inLog(made) };
+    await record({ type: "take-filed", job, model, ...from, file: inLog(file) });
+    // The video is what he picked: a still that is gone is no reason not to have it.
+    if (await isFile(still)) {
+      await fileChosenStill({ slot: slotId, asked: still, still: await stillOf(still), name });
+    }
+    return file;
+  }
+
   /** Put a video that was made in a slot: the owner picked it, from a job of its own or from a bake-off. */
   async function pickVideo(slotId: string, body: unknown): Promise<State> {
     const { job, model } = pickOf(body);
@@ -1666,9 +1710,10 @@ export function createApp(deps: AppDeps): App {
     const result = bakeoffs
       .find((bakeoff) => bakeoff.job === job)
       ?.results.find((each) => each.model === model);
-    const file = made ?? (result !== undefined && "media" in result ? result.media.path : null);
-    if (file === null) throw new RequestError(404, `${job} has no such video`);
-    if (!(await isFile(file))) throw new RequestError(404, `the video is no longer at ${file}`);
+    const picked = made ?? (result !== undefined && "media" in result ? result.media.path : null);
+    if (picked === null) throw new RequestError(404, `${job} has no such video`);
+    if (!(await isFile(picked))) throw new RequestError(404, `the video is no longer at ${picked}`);
+    const file = made ?? (await fileTake(slotId, { job, model, made: picked }));
     const media = await deps.probe(file);
     return mutate("server", (before) => {
       const decision = slottedOf(before.decisions, slotId);
@@ -1686,6 +1731,19 @@ export function createApp(deps: AppDeps): App {
     const events = store.events();
     const now = slotNow(events);
     const path = (inside: string) => pathFromLog(store.dir, inside);
+    const taken = new Map(
+      events.flatMap(({ type, fields: { made, file } }) =>
+        type === "take-filed" && typeof made === "string" && typeof file === "string"
+          ? [[path(made), path(file)]]
+          : [],
+      ),
+    );
+    /** One that was picked is where it was filed, which is what its slot names. */
+    const whereFiled = (result: BakeoffResult): BakeoffResult => {
+      if (!("media" in result)) return result;
+      const file = taken.get(result.media.path);
+      return file === undefined ? result : { ...result, media: { ...result.media, path: file } };
+    };
     const videos = videosNow().map((work): VideoView => {
       const { job, slot, model, seconds, prompt, time, outcome, stalled } = work;
       const still = path(work.still);
@@ -1714,7 +1772,7 @@ export function createApp(deps: AppDeps): App {
         slot: work.slot === null ? null : now(work.slot, line),
         still: path(work.still),
         models: entries.map(({ model }) => model),
-        results: entries.flatMap(({ result }) => (result === null ? [] : [result])),
+        results: entries.flatMap(({ result }) => (result === null ? [] : [whereFiled(result)])),
       };
     });
     return { videos: videos.toReversed(), bakeoffs: bakeoffs.toReversed() };
@@ -2339,6 +2397,9 @@ export function createApp(deps: AppDeps): App {
           "Finalize each, or remove it, and render again",
       );
     }
+    // Save copies the master: it is not to change under it.
+    const saving = jobs.running("save") ?? asking.get("save");
+    if (saving !== undefined) throw new RequestError(409, `${saving} is still running`);
     return askAlone("render", async (job) => {
       await record({ type: "render-requested", job, revision, master });
       runRender(job, { revision, master });
@@ -2369,16 +2430,161 @@ export function createApp(deps: AppDeps): App {
       }
       if (!master) return rendered;
       report.message("mastering");
+      let mastered: string;
       try {
-        return { ...rendered, mastered: await deps.master(mov) };
+        mastered = await deps.master(mov);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(`the render is at ${mov}, but it was not mastered: ${message}`, {
           cause: error,
         });
       }
+      return { ...rendered, mastered, final: await fileFinal(mastered) };
     }
     runWork({ kind: "render", job, measured: true, work, made: () => `the render is at ${mov}` });
+  }
+
+  /**
+   * The master in the episode's folder, under the name it is published by, in
+   * place of the one before it. Every revision's own stays where it was made.
+   */
+  async function fileFinal(mastered: string): Promise<string> {
+    const target = join(deps.dirs.assets, finalNameOf(episode.number));
+    await mkdir(deps.dirs.assets, { recursive: true });
+    const partial = `${target}.${deps.jobRun ?? "run"}.partial`;
+    await rm(partial, { force: true });
+    try {
+      // A second name for the same gigabyte, where the file system has them.
+      await link(mastered, partial).catch(() => copyFile(mastered, partial));
+      await rename(partial, target);
+    } finally {
+      await rm(partial, { force: true });
+    }
+    return target;
+  }
+
+  // Save: the finished episode to its places in the library
+
+  /** The last master there is, and why it is not the show as it is now, when it is not. */
+  async function finalNow(): Promise<{ mastered: string } | { note: string }> {
+    const last = projectWork(store.events())
+      .filter(({ kind, state }) => kind === "render" && state === "done")
+      .map(({ result }) => result)
+      .findLast(isMastered);
+    if (last === undefined) {
+      return { note: "There is no master yet. Render & master, then save again." };
+    }
+    const { mastered, revision } = last;
+    const then =
+      revision === current.revision
+        ? current.timeline
+        : deps.derive(episode, decisionsAt(revision));
+    if (!isDeepStrictEqual(then, current.timeline)) {
+      return {
+        note:
+          `The master is of revision ${revision}, and the show has changed since. ` +
+          "It was not saved. Render & master, then save again.",
+      };
+    }
+    if (last.final !== undefined && (await isFile(last.final))) return { mastered: last.final };
+    if (!(await isFile(mastered))) {
+      return { note: `The master is no longer at ${mastered}. Render & master, then save again.` };
+    }
+    return { mastered: await fileFinal(mastered) };
+  }
+
+  /** The still that a video was made from, where it is filed, or as it was made; null when nobody knows. */
+  function seedOf(video: string): string | null {
+    const events = store.events();
+    const path = (inside: string) => pathFromLog(store.dir, inside);
+    const made = projectVideos(events).findLast(
+      ({ filed }) => filed !== null && path(filed) === video,
+    );
+    const take = events.findLast(
+      ({ type, fields }) =>
+        type === "take-filed" && typeof fields.file === "string" && path(fields.file) === video,
+    );
+    const still = made?.still ?? take?.fields.still;
+    if (typeof still !== "string") return null;
+    const filed = filedStill(events, new Set([still, path(still), inLog(path(still))]));
+    return path(filed ?? still);
+  }
+
+  /** What the episode uses as it is decided now, each with its folder in the library. */
+  async function assetsNow(
+    final: { mastered: string } | { note: string },
+  ): Promise<{ assets: Asset[]; notes: string[] }> {
+    const notes = "note" in final ? [final.note] : [];
+    const { library, assets } = deps.dirs;
+    const videos = new Set(
+      current.decisions.flatMap((decision) =>
+        "slot" in decision && decision.slot.video !== null ? [decision.slot.video.path] : [],
+      ),
+    );
+    const stills = new Set<string>();
+    for (const video of videos) {
+      const still = seedOf(video);
+      if (still === null) continue;
+      // It is not in the show: the rest is saved without it.
+      if (await isFile(still)) stills.add(still);
+      else notes.push(`The still at ${still} is gone and was not saved.`);
+    }
+    const wanted = [
+      ...[...videos].map((source) => ({
+        kind: "bumper" as const,
+        source,
+        folder: join(assetsDir, "BUMPERS"),
+      })),
+      ...[...stills].map((source) => ({
+        kind: "still" as const,
+        source,
+        folder: join(assetsDir, "GFX"),
+      })),
+    ];
+    const art: Asset[] = [];
+    for (const kind of ART_KINDS) {
+      const { stem, extension } = ART[kind];
+      const source = join(assets, `${stem}${extension}`);
+      // One that is not in the episode's folder was filed in the library before there was a Save.
+      if (await isFile(source)) {
+        art.push({ kind, source, target: join(assetsDir, `${stem}${extension}`) });
+      }
+    }
+    const target = join(library, "FINAL_CUTS", finalNameOf(episode.number));
+    const master =
+      "mastered" in final ? [{ kind: "final" as const, source: final.mastered, target }] : [];
+    return { assets: [...withTargets(wanted), ...art, ...master], notes };
+  }
+
+  function save(): Promise<{ job: string }> {
+    const rendering = jobs.running("render") ?? asking.get("render");
+    if (rendering !== undefined) {
+      throw new RequestError(409, `${rendering} is still running: save when it is done`);
+    }
+    return askAlone("save", async (job) => {
+      await record({ type: "save-requested", job });
+      runSave(job);
+    });
+  }
+
+  /** Save the episode as it is when this runs. A Save that was stopped is run again from its start. */
+  function runSave(job: string): void {
+    async function work() {
+      const { revision } = current;
+      const final = await finalNow();
+      const { assets, notes } = await assetsNow(final);
+      const before = projectWork(store.events()).filter(
+        ({ kind, state }) => kind === "save" && state === "done",
+      );
+      const saved = savedBefore(before.map(({ result }) => result));
+      // A master that is out of date is no reason to take the one that is published away.
+      const keep = new Set([join(deps.dirs.library, "FINAL_CUTS", finalNameOf(episode.number))]);
+      const result = await saveAssets(assets, { saved, keep });
+      return { revision, ...result, ...(notes.length > 0 ? { note: notes.join(" ") } : {}) };
+    }
+    const made = ({ files }: SaveResult) =>
+      `${files.length} files of the episode are in the library`;
+    runWork({ kind: "save", job, work, made });
   }
 
   // What an earlier run of the server left
@@ -2406,6 +2612,8 @@ export function createApp(deps: AppDeps): App {
           throw new Error(`${job} was asked for without a revision`);
         return runRender(job, { revision, master: request.master === true });
       }
+      case "save":
+        return runSave(job);
       case "finalize": {
         const recorded = pathFromLog(store.dir, text("recorded"));
         const raw = rawPathOf(recorded);
@@ -2504,6 +2712,7 @@ export function createApp(deps: AppDeps): App {
     "/api/models": "GET",
     "/api/ledger": "GET",
     "/api/bakeoff": "POST",
+    "/api/save": "POST",
     "/api/file": "GET",
     "/api/art": "GET",
     "/api/devices": "GET",
@@ -2653,6 +2862,8 @@ export function createApp(deps: AppDeps): App {
         return sendJson(response, 200, await finePeaks(query, response));
       case "/api/peaks/file":
         return sendJson(response, 200, await filePeaksAsked(query));
+      case "/api/save":
+        return sendJson(response, 200, await save());
       case "/api/render":
         return sendJson(response, 200, await render(await readJson(request, {})));
       case "/api/events":

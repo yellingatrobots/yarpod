@@ -1,8 +1,8 @@
 /**
- * Filing results in the show's library, the way the show's own scripts do:
- * a still under `ASSETS/episodeNN/GFX/<name>.<ext>`, a video under
- * `ASSETS/episodeNN/BUMPERS/<name>.<ext>`. Nothing is ever overwritten: a
- * taken name gets `_2`, `_3` and so on.
+ * Filing results in the episode's folder, laid out as the show's library is:
+ * a still under `GFX/<name>.<ext>`, a video under `BUMPERS/<name>.<ext>`.
+ * Nothing is ever overwritten: a taken name gets `_2`, `_3` and so on. Save
+ * (`src/server/save.ts`) takes what the episode uses on to the library.
  */
 import { constants } from "node:fs";
 import { copyFile, mkdir, readdir } from "node:fs/promises";
@@ -36,13 +36,6 @@ export function nextFreeStem(fileNames: readonly string[], stem: string, from = 
   throw new Error(`no free name for ${stem} within ${TRIES_MAX} tries`);
 }
 
-export function episodeDir(library: string, episode: number): string {
-  if (!Number.isInteger(episode) || episode <= 0) {
-    throw new Error(`episode must be a positive whole number: ${episode}`);
-  }
-  return join(library, "ASSETS", `episode${String(episode).padStart(2, "0")}`);
-}
-
 async function fileInto(directory: string, source: string, name: string): Promise<string> {
   if (!STEM.test(name)) throw new Error(`a name is letters, digits, _ and -: "${name}"`);
   const extension = extname(source).toLowerCase();
@@ -64,9 +57,8 @@ async function fileInto(directory: string, source: string, name: string): Promis
 }
 
 export interface Filing {
-  /** `$YELLING_AT_ROBOTS_LIBRARY`. */
-  readonly library: string;
-  readonly episode: number;
+  /** The episode's folder. */
+  readonly folder: string;
   /** The file to keep; its extension is kept, lowercased. */
   readonly source: string;
   /** A bare stem, such as `octoclop_tax_audit`. */
@@ -75,12 +67,10 @@ export interface Filing {
 
 /** Keep a chosen still. Returns where it went; the stem may carry `_2`. */
 export function fileStill(filing: Filing): Promise<string> {
-  const directory = join(episodeDir(filing.library, filing.episode), "GFX");
-  return fileInto(directory, filing.source, filing.name);
+  return fileInto(join(filing.folder, "GFX"), filing.source, filing.name);
 }
 
 /** Keep a generated video. Returns where it went; the stem may carry `_2`. */
 export function fileVideo(filing: Filing): Promise<string> {
-  const directory = join(episodeDir(filing.library, filing.episode), "BUMPERS");
-  return fileInto(directory, filing.source, filing.name);
+  return fileInto(join(filing.folder, "BUMPERS"), filing.source, filing.name);
 }

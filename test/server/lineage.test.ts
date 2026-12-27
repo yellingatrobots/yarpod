@@ -93,7 +93,7 @@ describe("the event log", () => {
     });
     const done = await jobEnd(harness, "video-1");
     expect(done.state).toBe("done");
-    const filed = join(harness.libraryDir, "ASSETS", "episode99", "GFX", "the_tax_audit.png");
+    const filed = join(harness.assetsDir, "GFX", "the_tax_audit.png");
     expect(harness.calls.filed).toContain(filed);
     const request = harness.calls.videos[0]!;
     const job = "video-1";
@@ -115,7 +115,7 @@ describe("the event log", () => {
       { type: "video-submitted", job, comfyJob: "comfy-1", credits: 560.8 },
       { type: "video-made", job, file: made },
       { type: "video-filed", job, file: done.result.media.path },
-      // The still the video was made from went to the library, under a name of its own.
+      // The still the video was made from is filed beside it, under a name of its own.
       { type: "still-filed", slot: "seg-1", still: relative(harness.stateDir, still), file: filed },
       {
         type: "video-ended",
@@ -177,7 +177,7 @@ describe("the event log", () => {
           fileStill: async (filing) => {
             filings += 1;
             if (filings === 1) throw new Error("the library is read-only");
-            return `${filing.library}/GFX/${filing.name}_2.png`;
+            return `${filing.folder}/GFX/${filing.name}_2.png`;
           },
         },
       },
@@ -195,7 +195,7 @@ describe("the event log", () => {
         type: "still-filed",
         slot: "seg-1",
         still: named,
-        file: `${harness.libraryDir}/GFX/the_tax_audit_2.png`,
+        file: `${harness.assetsDir}/GFX/the_tax_audit_2.png`,
       },
     ]);
   });
@@ -344,6 +344,7 @@ describe("the event log", () => {
         master: async (mov) => {
           masters += 1;
           if (masters > 1) throw new Error("podio master failed (1)");
+          await writeFile(`${mov}.mastered.mp4`, "mp4");
           return `${mov}.mastered.mp4`;
         },
       },
@@ -367,7 +368,13 @@ describe("the event log", () => {
       {
         type: "render-ended",
         job: "render-2",
-        result: { mov, path: mov, revision: 0, mastered: `${mov}.mastered.mp4` },
+        result: {
+          mov,
+          path: mov,
+          revision: 0,
+          mastered: `${mov}.mastered.mp4`,
+          final: join(harness.assetsDir, "yelling_at_robots_s01_e99.mp4"),
+        },
       },
       { type: "render-requested", job: "render-3", revision: 0, master: true },
       { type: "render-made", job: "render-3", mov: inside },

@@ -10,6 +10,7 @@ const labels: Record<Kind, string> = {
   bakeoff: "Bake-off",
   video: "Slot video",
   render: "Render & master",
+  save: "Save episode",
 };
 
 type Finish = (event: Job) => void;
@@ -56,8 +57,15 @@ function detail(event: Job) {
   const line = (value: string) => `<code>${esc(value)}</code>`;
   switch (event.kind) {
     case "render": {
-      const { revision, mov, mastered } = event.result;
-      return `Revision ${revision}${line(mov)}${mastered ? line(mastered) : ""}`;
+      const { revision, mov, mastered, final } = event.result;
+      return `Revision ${revision}${line(mov)}${mastered ? line(final ?? mastered) : ""}`;
+    }
+    case "save": {
+      const { files, archived, note } = event.result;
+      const copied = files.filter(({ was }) => was === "copied");
+      return `${esc(savedWords(event.result))}${copied.map(({ file }) => line(file)).join("")}${archived
+        .map(({ from, to }) => `<small>Archived ${esc(from)}</small>${line(to)}`)
+        .join("")}${note === undefined ? "" : `<p role="alert">${esc(note)}</p>`}`;
     }
     case "starting-point":
       return `Proposal ${event.result.proposal}`;
@@ -78,6 +86,19 @@ function detail(event: Job) {
   }
 }
 
+/** How a Save went, in one line. */
+export function savedWords({
+  files,
+  archived,
+}: Extract<Job, { kind: "save"; state: "done" }>["result"]) {
+  const copied = files.filter(({ was }) => was === "copied").length;
+  const there = files.length - copied;
+  const moved = archived.length ? `, ${archived.length} archived` : "";
+  if (!copied)
+    return files.length ? `All ${there} files were there already${moved}` : "Nothing to save";
+  return `${copied} ${copied === 1 ? "file" : "files"} copied, ${there} there already${moved}`;
+}
+
 export function bleepCount(count: number) {
   return `${count} ${count === 1 ? "word" : "words"} bleeped`;
 }
@@ -96,6 +117,7 @@ export function jobs(
   const book = jobBook();
   const tray = el("#tray");
   const render = el<HTMLButtonElement>("#render");
+  const save = el<HTMLButtonElement>("#save");
   const refusal = el("#render-error");
   const propose = el<HTMLButtonElement>("#propose");
   let ledger: Ledger | undefined;
@@ -144,6 +166,10 @@ export function jobs(
       refusal.hidden = true;
       render.textContent = final.message ?? `Rendering ${Math.round((final.progress ?? 0) * 100)}%`;
     } else render.textContent = "Render & master";
+    const saving = active.some((job) => job.kind === "save");
+    save.disabled = saving || !!final;
+    save.textContent = saving ? "Saving…" : "Save episode";
+    render.disabled ||= saving;
     propose.disabled = active.some((job) => job.kind === "starting-point");
     propose.textContent = propose.disabled ? "Running…" : "Run again";
     el("#starting").classList.toggle("busy", propose.disabled);
@@ -162,6 +188,10 @@ export function jobs(
       reservationTimer = window.setTimeout(balance, event.state === "running" ? 1000 : 0);
     }
     if (event.state === "done" && event.kind === "starting-point") proposed();
+    if (event.state === "done" && event.kind === "save") {
+      const { note } = event.result;
+      return notify(`${savedWords(event.result)}.${note === undefined ? "" : ` ${note}`}`);
+    }
     if (event.state === "failed") notify(`${labels[event.kind]}: ${event.message ?? "failed"}`);
     if (
       event.state === "done" &&
@@ -201,6 +231,16 @@ export function jobs(
     } catch (error) {
       el("#render-error span").textContent = errorText(error);
       refusal.hidden = false;
+      draw();
+    }
+  };
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      await start("save", "/api/save", {});
+      panel("tray");
+    } catch (error) {
+      notify(errorText(error));
       draw();
     }
   };

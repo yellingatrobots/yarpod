@@ -1,27 +1,18 @@
 // Goal: the cover and the thumbnail are asked for as their own kinds of
-// still, a pick is filed under the show's name for its kind and never
-// replaces a file, the cover at the size the candidate was made and the
+// still, a pick is filed under the show's name for its kind, with the one
+// before it in the archive, the cover at the size the candidate was made and the
 // thumbnail at 1280x720, only this episode's generated stills are taken, and
 // the real scaler makes exactly the size it is asked for.
 // Method: real HTTP with stand-ins for generate (the stand-in scaler writes
-// the size it was asked for); a property on the naming; the real scaler on a
+// the size it was asked for); the real scaler on a
 // picture ffmpeg makes.
 import { execFile } from "node:child_process";
-import { mkdir, readFile, readdir, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
-import { fc, test } from "@fast-check/vitest";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  ART,
-  ART_KINDS,
-  artNumberOf,
-  newestArt,
-  nextArtName,
-  scaleArguments,
-  scaleStill,
-} from "../../src/server/art.ts";
+import { ART, artNumberOf, newestArt, scaleArguments, scaleStill } from "../../src/server/art.ts";
 import { getJson, jobEnd, postJson, startServer, tempDir, type Harness } from "./helpers.ts";
 
 const run = promisify(execFile);
@@ -37,7 +28,7 @@ afterEach(async () => {
   open = [];
 });
 
-const assetsOf = (harness: Harness) => join(harness.libraryDir, "ASSETS", "episode99");
+const assetsOf = (harness: Harness) => harness.assetsDir;
 
 /** A candidate as a stills job leaves it. */
 async function candidate(harness: Harness, name: string, bytes: string): Promise<string> {
@@ -87,7 +78,7 @@ describe("the cover and the thumbnail", () => {
     expect(harness.calls.stillSets).toHaveLength(2);
   });
 
-  it("files a cover at its own size and a thumbnail at 1280x720, and never replaces a file", async () => {
+  it("files a cover at its own size and a thumbnail at 1280x720, and archives the one before", async () => {
     const harness = await server();
     const assets = assetsOf(harness);
     expect((await getJson(`${harness.url}/api/art`)).body).toEqual({
@@ -106,19 +97,20 @@ describe("the cover and the thumbnail", () => {
     });
     expect(await pick("cover", second)).toEqual({
       status: 200,
-      body: { file: join(assets, "podcast_cover_2.png") },
+      body: { file: join(assets, "podcast_cover.png") },
     });
     expect(await pick("thumbnail", first)).toEqual({
       status: 200,
       body: { file: join(assets, "video_thumbnail.jpg") },
     });
-    // The first filing is what it was; a cover is not scaled, a thumbnail is.
-    expect(await readFile(join(assets, "podcast_cover.png"), "utf8")).toBe("own size of first");
-    expect(await readFile(join(assets, "podcast_cover_2.png"), "utf8")).toBe("own size of second");
+    // The bare name is the last one's; a cover is not scaled, a thumbnail is.
+    const archive = join(assets, "archive");
+    expect(await readFile(join(assets, "podcast_cover.png"), "utf8")).toBe("own size of second");
+    expect(await readFile(join(archive, "podcast_cover_1.png"), "utf8")).toBe("own size of first");
     expect(await readFile(join(assets, "video_thumbnail.jpg"), "utf8")).toBe("1280x720 of first");
     expect((await readdir(assets)).sort()).toEqual([
+      "archive",
       "podcast_cover.png",
-      "podcast_cover_2.png",
       "video_thumbnail.jpg",
     ]);
     expect(harness.calls.scales.map(({ size }) => size)).toEqual([
@@ -130,20 +122,21 @@ describe("the cover and the thumbnail", () => {
     const left = await readdir(join(harness.stateDir, "generated"));
     expect(left).toEqual(["stills-earlier"]);
 
-    // A name taken by a file the server did not write is stepped over, whatever its extension.
-    await writeFile(join(assets, "video_thumbnail_2.png"), "the owner's own");
+    // One of another format, which the server did not write, makes way as well.
+    await rm(join(assets, "video_thumbnail.jpg"));
+    await writeFile(join(assets, "video_thumbnail.png"), "the owner's own");
     expect((await pick("thumbnail", second)).body).toEqual({
-      file: join(assets, "video_thumbnail_3.jpg"),
+      file: join(assets, "video_thumbnail.jpg"),
     });
-    expect(await readFile(join(assets, "video_thumbnail_2.png"), "utf8")).toBe("the owner's own");
+    expect(await readFile(join(archive, "video_thumbnail_1.png"), "utf8")).toBe("the owner's own");
+    expect(await readdir(harness.libraryDir)).toEqual([]);
 
-    await utimes(join(assets, "podcast_cover.png"), new Date(1000), new Date(1000));
     expect((await getJson(`${harness.url}/api/art`)).body).toEqual({
-      cover: join(assets, "podcast_cover_2.png"),
-      thumbnail: join(assets, "video_thumbnail_3.jpg"),
+      cover: join(assets, "podcast_cover.png"),
+      thumbnail: join(assets, "video_thumbnail.jpg"),
     });
     const shown = await fetch(
-      `${harness.url}/api/file?path=${encodeURIComponent(join(assets, "podcast_cover_2.png"))}`,
+      `${harness.url}/api/file?path=${encodeURIComponent(join(assets, "podcast_cover.png"))}`,
     );
     expect(shown.status).toBe(200);
   });
@@ -178,23 +171,6 @@ describe("the cover and the thumbnail", () => {
 });
 
 describe("naming", () => {
-  test.prop([
-    fc.constantFrom(...ART_KINDS),
-    fc.uniqueArray(fc.integer({ min: 1, max: 40 }), { maxLength: 40 }),
-  ])("the next name is the lowest number no file has", (kind, numbers) => {
-    const { stem, extension } = ART[kind];
-    const names = numbers.map((n) =>
-      n === 1 ? `${stem}${extension}` : `${stem}_${n}${extension}`,
-    );
-    const next = nextArtName(names, kind);
-    const number = artNumberOf(next, kind);
-    expect(names).not.toContain(next);
-    expect(number).not.toBeNull();
-    for (let lower = 1; lower < number!; lower++) expect(numbers).toContain(lower);
-    for (const [index, name] of names.entries())
-      expect(artNumberOf(name, kind)).toBe(numbers[index]);
-  });
-
   it("tells a kind's filed pictures from every other file", () => {
     expect(artNumberOf("podcast_cover.png", "cover")).toBe(1);
     expect(artNumberOf("podcast_cover_12.png", "cover")).toBe(12);

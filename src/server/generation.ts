@@ -77,7 +77,7 @@ export interface GenerationOptions {
 /** Restated from `src/generate/catalogue.ts`, which `index.ts` does not export it from. */
 const SEED_MAX = 2147483646;
 
-/** The library's folder for one episode, as generate's filing names it. */
+/** The library's folder for one episode, where the show's own scripts file its assets. */
 export function assetsDirOf(library: string, episode: number): string {
   assert(
     Number.isInteger(episode) && episode > 0,

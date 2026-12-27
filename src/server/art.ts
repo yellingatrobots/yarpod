@@ -1,14 +1,16 @@
 /**
  * The episode's podcast cover and video thumbnail, filed as the show always
  * has: `podcast_cover.png` at the size the candidate was made and
- * `video_thumbnail.jpg` at 1280x720, straight in `ASSETS/episodeNN/`.
- * Nothing is ever replaced: a taken name gets `_2`, `_3` and so on.
+ * `video_thumbnail.jpg` at 1280x720, straight in the episode's folder. The
+ * bare name is always the one that was picked last; the one before it goes to
+ * `archive/`, as `podcast_cover_1.png` and so on. Nothing is lost.
  */
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { copyFile, mkdir, mkdtemp, open, readdir, rm, stat } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { copyFile, mkdir, mkdtemp, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { basename, extname, join } from "node:path";
 import { assert } from "../core/assert.ts";
+import { archive } from "./save.ts";
 
 export const ART_KINDS = ["cover", "thumbnail"] as const;
 export type ArtKind = (typeof ART_KINDS)[number];
@@ -39,10 +41,6 @@ export type ScaleStill = (source: string, target: string, size: ArtSize | null) 
 
 /** One picture through ffmpeg ends well inside this. */
 const SCALE_DEADLINE_MS = 60_000;
-/** How many numbered names are tried before filing gives up. */
-const NUMBER_MAX = 1000;
-/** How often filing tries again when someone else takes the name it chose. */
-const ATTEMPTS_MAX = 3;
 
 /**
  * The filter that fills `size` with the picture: scaled until both sides
@@ -162,32 +160,13 @@ export function artNumberOf(fileName: string, kind: ArtKind): number | null {
   return number >= 2 ? number : null;
 }
 
-/**
- * The first of `stem`, `stem_2`, `stem_3`, ... that no file in the folder
- * has as its name before the extension, whatever that extension is.
- */
-export function nextArtName(fileNames: readonly string[], kind: ArtKind): string {
-  const { stem, extension } = ART[kind];
-  const taken = new Set(
-    fileNames.map((name) => {
-      const ending = extname(name);
-      return ending === "" ? name : name.slice(0, -ending.length);
-    }),
-  );
-  for (let number = 1; number <= NUMBER_MAX; number++) {
-    const candidate = number === 1 ? stem : `${stem}_${number}`;
-    if (!taken.has(candidate)) return `${candidate}${extension}`;
-  }
-  throw new Error(`no free name for ${stem} within ${NUMBER_MAX} tries`);
-}
-
 function isCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
 export interface ArtFiling {
-  /** `ASSETS/episodeNN` in the library. */
-  readonly assetsDir: string;
+  /** The episode's folder. */
+  readonly folder: string;
   readonly kind: ArtKind;
   /** The chosen candidate. */
   readonly source: string;
@@ -196,34 +175,31 @@ export interface ArtFiling {
   readonly scale: ScaleStill;
 }
 
-/** Make the chosen picture in its kind's format and size and file it under the next free name. Returns where it went. */
+/**
+ * Make the chosen picture in its kind's format and size, and file it as the
+ * kind's one, with the one before it in the archive. Returns where it went.
+ */
 export async function fileArt(filing: ArtFiling): Promise<string> {
-  const art = ART[filing.kind];
+  const { folder, kind } = filing;
+  const { stem, extension, size } = ART[kind];
   await mkdir(filing.generatedDir, { recursive: true });
   const scratch = await mkdtemp(join(filing.generatedDir, "art-"));
+  const partial = join(folder, `.${basename(scratch)}${extension}`);
   try {
-    const scaled = join(scratch, `${art.stem}${art.extension}`);
-    await filing.scale(filing.source, scaled, art.size);
-    await mkdir(filing.assetsDir, { recursive: true });
-    // Someone else may take a name between the listing and the copy; the copy
-    // refuses to replace a file, and the next name is tried.
-    for (let attempt = 0; attempt < ATTEMPTS_MAX; attempt++) {
-      const target = join(
-        filing.assetsDir,
-        nextArtName(await readdir(filing.assetsDir), filing.kind),
-      );
-      try {
-        await copyFile(scaled, target, constants.COPYFILE_EXCL);
-        return target;
-      } catch (error) {
-        if (!isCode(error, "EEXIST")) throw error;
-      }
+    const scaled = join(scratch, `${stem}${extension}`);
+    await filing.scale(filing.source, scaled, size);
+    await mkdir(folder, { recursive: true });
+    // Beside its place first: the one before it stays there until this one is whole.
+    await copyFile(scaled, partial, constants.COPYFILE_EXCL);
+    for (const name of await readdir(folder)) {
+      if (basename(name, extname(name)) === stem) await archive(join(folder, name));
     }
-    throw new Error(
-      `could not file the ${filing.kind} in ${filing.assetsDir}: its names kept being taken`,
-    );
+    const target = join(folder, `${stem}${extension}`);
+    await rename(partial, target);
+    return target;
   } finally {
     await rm(scratch, { recursive: true, force: true });
+    await rm(partial, { force: true });
   }
 }
 

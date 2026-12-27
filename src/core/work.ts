@@ -18,6 +18,7 @@ export const WORK_KINDS = [
   "voice-over",
   "finalize",
   "learn",
+  "save",
 ] as const;
 export type WorkKind = (typeof WORK_KINDS)[number];
 

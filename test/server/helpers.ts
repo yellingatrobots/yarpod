@@ -225,6 +225,8 @@ export interface Harness {
   readonly stateDir: string;
   /** The stand-in library; its folder for the episode is `ASSETS/episode99`. */
   readonly libraryDir: string;
+  /** The episode's own folder. */
+  readonly assetsDir: string;
   /** Everything the harness made lies under this. */
   readonly root: string;
   readonly uiDir: string;
@@ -261,6 +263,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
   const coreDir = join(root, "core");
   const cacheDir = join(root, "cache");
   const libraryDir = join(root, "library");
+  const assetsDir = join(root, "ep99");
   for (const dir of [stateDir, uiDir, coreDir, cacheDir, libraryDir]) {
     await mkdir(dir, { recursive: true });
   }
@@ -287,7 +290,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
 
   // Files into the stand-in library as generate's filing does, without its numbering.
   const fileInto = (folder: string) => async (filing: Parameters<GenerateDeps["fileVideo"]>[0]) => {
-    const dir = join(filing.library, "ASSETS", `episode${filing.episode}`, folder);
+    const dir = join(filing.folder, folder);
     await mkdir(dir, { recursive: true });
     const target = join(dir, `${filing.name}${extname(filing.source)}`);
     await copyFile(filing.source, target);
@@ -425,7 +428,9 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
     generate,
     master: async (mov) => {
       calls.masters.push(mov);
-      return `${mov.slice(0, -extname(mov).length)}_mastered.mp4`;
+      const mastered = `${mov.slice(0, -extname(mov).length)}_mastered.mp4`;
+      await writeFile(mastered, `the master of ${basename(mov)}`);
+      return mastered;
     },
     probe: async (path) => media(path, basename(path).length),
     proposals: openProposals(join(stateDir, "proposals")),
@@ -454,6 +459,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
       cache: cacheDir,
       final: join(root, "final"),
       generated: join(stateDir, "generated"),
+      assets: assetsDir,
       library: libraryDir,
     },
     log: (message) => calls.log.push(message),
@@ -468,6 +474,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
     port,
     stateDir,
     libraryDir,
+    assetsDir,
     root,
     uiDir,
     coreDir,

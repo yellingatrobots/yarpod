@@ -48,8 +48,10 @@ function filedArt(store: Pick<Store, "dir" | "events">): Map<string, string> {
   const filed = new Map<string, string>();
   for (const { type, fields } of store.events()) {
     if (type !== "art-filed" || typeof fields.still !== "string") continue;
-    if (typeof fields.file === "string")
-      filed.set(pathFromLog(store.dir, fields.still), fields.file);
+    if (typeof fields.file !== "string") continue;
+    // The one that is picked takes the name of the one before, which is in the archive then.
+    for (const [still, file] of filed) if (file === fields.file) filed.delete(still);
+    filed.set(pathFromLog(store.dir, fields.still), fields.file);
   }
   return filed;
 }

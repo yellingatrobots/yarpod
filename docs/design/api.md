@@ -282,7 +282,7 @@ interface ModelView {
     connection comes back, and every ten seconds while a set is being made.
 - `POST /api/slots/:decisionId/video`, body
   `{ still: string; prompt: string; model: string; seconds: 8 | 12 }`:
-  `{ job }`. When it is done the video is filed in the library, the
+  `{ job }`. When it is done the video is filed in the episode's folder, the
   decision's slot gets it as a new revision, and the job's `result` is
   `{ media: Media }`, or `{ refused: string }` with the model's words.
   The video goes to its slot once. It does not take the place of a video that
@@ -309,18 +309,18 @@ interface ModelView {
   it writes through `POST /api/decisions` like any other; that decision
   places nothing in the show.
 - `POST /api/art/:kind/pick`, body `{ still: string }`: `{ file: string }`.
-  The candidate is filed in the library's `ASSETS` folder for this episode.
+  The candidate is filed in the episode's folder.
   A cover is filed as `podcast_cover.png` at the size it was made: it is
   never scaled or cropped. A thumbnail is scaled to fill 1280x720 (cropped
   about the centre when its shape differs) and filed as
-  `video_thumbnail.jpg`. A file is never replaced: when the name is taken, the next free
-  one is used (`podcast_cover_2.png`). `still` must be a picture inside the
+  `video_thumbnail.jpg`. The one that has the name goes to `archive/` there, as
+  `podcast_cover_1.png` and so on. `still` must be a picture inside the
   episode's `yarpod/generated` folder: 403 for a file elsewhere, 404 for none.
 - `GET /api/art`: `{ cover: string | null; thumbnail: string | null }`, the
   filed file of each kind that was written last.
 - `GET /api/file?path=P`: a generated file, for showing candidates and
-  results. Only paths inside the episode's `yarpod` folder or the library's
-  `ASSETS` folder for this episode are served.
+  results. Only paths inside the episode's folder, its `yarpod` folder or the
+  library's `ASSETS` folder for this episode are served.
 
 A job that would take the ledger over its ceiling fails before anything is
 sent, with a message that says so.
@@ -329,7 +329,12 @@ sent, with a message that says so.
 
 - `POST /api/render`, body `{ master?: boolean }`: render the final `.mov`;
   with `master`, run `podio master` on it afterwards. `result` is
-  `{ mov: string; mastered?: string }`.
+  `{ mov: string; mastered?: string; final?: string }`, `final` the master in
+  the episode's folder. 409 while a Save runs.
+- `POST /api/save`: `{ job }`, of kind `save`. Copies what the episode uses to
+  the library (`docs/design/save.md`). Its `result` is
+  `{ revision; files: { kind; file; sha256; was: "copied" | "there" }[]; archived: { from; to }[]; note?: string }`.
+  409 while a render or another Save runs.
 
 ## Voice-over
 
@@ -513,7 +518,7 @@ into a prompt, or quoted in an error, is `<redacted>` in both.
   - `video-submitted`: `{ job, comfyJob, credits }`: Comfy took it. The
     server waits for the job only when this is written.
   - `video-made`: `{ job, file }`, downloaded. `video-filed`:
-    `{ job, file }`, in the library.
+    `{ job, file }`, in the episode's folder.
   - `video-stalled`: `{ job, error }`: the server could not go on with a
     video that Comfy took (the download failed, the library or the key is
     not there). The job fails and says so. The video is not over: the next
@@ -529,8 +534,12 @@ into a prompt, or quoted in an error, is `<redacted>` in both.
 - `art-filed`: `{ kind, still, file }`; `error` in place of `file` when the
   filing failed.
 - `still-filed`: `{ slot, still, file }`, the candidate a slot's video was
-  made from, filed in the library when the video was placed; `file` is the
-  name the library gave it, which has a number when the name was taken.
+  made from, filed in the episode's folder when the video was placed; `file` is
+  the name it got, which has a number when the name was taken.
+- `take-filed`: `{ job, model, still, made, file }`, a video of a bake-off that
+  was picked, filed in the episode's folder.
+- `save-requested`: `{ job }`; `save-ended` with the Save's `result`, which the
+  next one reads to know what in the library is its own.
   `error` in place of `file` when the filing failed.
   The lines the server records are one type, `LogLine` in
   `src/server/lineage.ts`, a member per `type`: a line with a field missing or

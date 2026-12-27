@@ -274,7 +274,16 @@ describe("a final render that a stopped server left", () => {
 /** Folders for a server whose final renders go where a test says. */
 async function dirsOf() {
   const root = await tempDir("dirs");
-  const names = ["ui", "core", "config", "cache", "final", "generated", "library"] as const;
+  const names = [
+    "ui",
+    "core",
+    "config",
+    "cache",
+    "final",
+    "generated",
+    "assets",
+    "library",
+  ] as const;
   for (const name of names) await mkdir(join(root, name));
   const at = (name: (typeof names)[number]) => join(root, name);
   return {
@@ -285,6 +294,7 @@ async function dirsOf() {
       cache: at("cache"),
       final: at("final"),
       generated: at("generated"),
+      assets: at("assets"),
       library: at("library"),
     },
   };

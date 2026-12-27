@@ -146,6 +146,16 @@ owner then watches the show down and changes what he disagrees with.
   episode 31 the words around the join agree with it to a fraction of a
   second; it was not measured to the frame.
 
+### Save (2026-12-27)
+
+- The owner: "save all assets in to the base episode directory during assembly
+  (including the generated final master) and then have an idempotent operation
+  to 'save' the episode. This would copy the final assets to all the correct
+  locations (including the mastered episode)."
+- While an episode is assembled the library is only read. What is made for it
+  is in its own folder, laid out as the library is. Save copies what the
+  finished episode uses. `docs/design/save.md` has the places and the rules.
+
 ### Where the details are (2026-12-27)
 
 - The details of the selected decision are on the right in the watch room and
@@ -188,7 +198,7 @@ owner then watches the show down and changes what he disagrees with.
    asked for the overlay. The overlay's default corner is bottom right.
 9. Bleeps come from podio's manifest and are shown in the watch-down so the
    new stem bleeping can be checked by ear.
-10. The cover is filed at the size the image model made it (about 1254
+10. The cover is kept at the size the image model made it (about 1254
     square), not scaled up. The published covers are 1000 square; Apple asks
     for 1400 to 3000.
 11. A project `AGENTS.md` and `GLOSSARY.md` were written without a yes.
@@ -205,8 +215,8 @@ owner then watches the show down and changes what he disagrees with.
     expects, and never renames or writes beside the downloaded files.
 17. The podcast cover and the video thumbnail are asked for from an "Art"
     panel at any time and filed as `podcast_cover.png` (the candidate itself,
-    byte for byte) and `video_thumbnail.jpg` (1280x720), never replacing a
-    file. Their prompts are kept in an art decision, which places nothing in
+    byte for byte) and `video_thumbnail.jpg` (1280x720). The one before it goes
+    to `archive/` (2026-12-27; until then the new one got a number). Their prompts are kept in an art decision, which places nothing in
     the show.
 18. A time a model gives up to 5 s past an edge of the recording is clamped
     to it; farther off, its item is dropped.
@@ -227,7 +237,7 @@ owner, proposer ─────────▶ Decisions┘                     
   outputs on the right clock, claps, screen-share activity, speech activity.
 - `src/render`: a `Timeline` and a range to an `ffmpeg` command; the chunk
   cache; the final render.
-- `src/server`: HTTP, the episode's state and event log, jobs.
+- `src/server`: HTTP, the episode's state and event log, jobs, and Save.
 - `src/ui`: the watch room, the review board, the script pane, the player.
 - `src/assist`: the model runners, the proposer, Enhance, segment setups.
 - `src/generate`: stills through Codex, video through Comfy, the catalogue
@@ -365,9 +375,9 @@ Found by the reviews in `docs/research/` (26 to 34) and not fixed:
   beside another segment that stands where it was.
 - A key escaped twice survives redaction, and the event log's redaction is
   off when the key file cannot be read.
-- A video that is copied to the library when the server stops can be there
-  twice, or in part under its final name: the next start files it again
-  under the next number.
+- A video that is copied to the episode's folder when the server stops can be
+  there twice, or in part under its final name: the next start files it again
+  under the next number. Save takes only the one that is used.
 - A write to the event log that fails, whose removal fails too, is still in
   the log if the server stops before its next write. It is reported.
 - A cover leg with a picture override can show one host on both sides of a

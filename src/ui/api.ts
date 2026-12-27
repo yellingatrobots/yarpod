@@ -41,7 +41,14 @@ interface Results {
   stills: { candidates: readonly (Candidate | null)[] };
   video: { media: Pick<Media, "path"> } | { refused: string };
   bakeoff: BakeResult[];
-  render: { mov: string; mastered?: string; revision: number };
+  render: { mov: string; mastered?: string; final?: string; revision: number };
+  save: {
+    revision: number;
+    files: { kind: string; file: string; was: "copied" | "there" }[];
+    archived: { from: string; to: string }[];
+    /** What is not among them, and why: the finished episode when it has no master of the show as it is. */
+    note?: string;
+  };
 }
 export type Kind = keyof Results;
 export type Job = {

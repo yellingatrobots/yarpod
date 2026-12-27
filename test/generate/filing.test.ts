@@ -1,7 +1,7 @@
 // Goal: filing a result never overwrites anything, and puts it where the
 // show's own scripts would.
 // Method: a property on the name chosen against any folder listing; then real
-// files in a scratch library.
+// files in a scratch folder.
 import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,28 +36,28 @@ describe("nextFreeStem", () => {
   );
 });
 
-describe("filing in the library", () => {
+describe("filing in the episode's folder", () => {
   it("files a still under GFX and a video under BUMPERS of the episode", async () => {
-    const library = await mkdtemp(join(tmpdir(), "yarpod-library-"));
-    const source = join(library, "candidate_2.PNG");
+    const folder = await mkdtemp(join(tmpdir(), "yarpod-filing-"));
+    const source = join(folder, "candidate_2.PNG");
     await writeFile(source, "picture");
-    const still = await fileStill({ library, episode: 7, source, name: "chess_piece" });
-    expect(still).toBe(join(library, "ASSETS", "episode07", "GFX", "chess_piece.png"));
-    const clip = join(library, "clip.mp4");
+    const still = await fileStill({ folder, source, name: "chess_piece" });
+    expect(still).toBe(join(folder, "GFX", "chess_piece.png"));
+    const clip = join(folder, "clip.mp4");
     await writeFile(clip, "video");
-    const video = await fileVideo({ library, episode: 31, source: clip, name: "chess_piece" });
-    expect(video).toBe(join(library, "ASSETS", "episode31", "BUMPERS", "chess_piece.mp4"));
+    const video = await fileVideo({ folder, source: clip, name: "chess_piece" });
+    expect(video).toBe(join(folder, "BUMPERS", "chess_piece.mp4"));
   });
 
   it("never overwrites: a taken name gets _2, then _3", async () => {
-    const library = await mkdtemp(join(tmpdir(), "yarpod-library-"));
+    const folder = await mkdtemp(join(tmpdir(), "yarpod-filing-"));
     const filed: string[] = [];
     for (const content of ["first", "second", "third"]) {
-      const source = join(library, `${content}.png`);
+      const source = join(folder, `${content}.png`);
       await writeFile(source, content);
-      filed.push(await fileStill({ library, episode: 29, source, name: "hand" }));
+      filed.push(await fileStill({ folder, source, name: "hand" }));
     }
-    const gfx = join(library, "ASSETS", "episode29", "GFX");
+    const gfx = join(folder, "GFX");
     expect((await readdir(gfx)).sort()).toEqual(["hand.png", "hand_2.png", "hand_3.png"]);
     expect(await Promise.all(filed.map((path) => readFile(path, "utf8")))).toEqual([
       "first",
@@ -66,11 +66,10 @@ describe("filing in the library", () => {
     ]);
   });
 
-  it("rejects a name that is not a bare stem, and an episode that is not a number", async () => {
-    const library = await mkdtemp(join(tmpdir(), "yarpod-library-"));
-    const source = join(library, "a.png");
+  it("rejects a name that is not a bare stem", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "yarpod-filing-"));
+    const source = join(folder, "a.png");
     await writeFile(source, "picture");
-    await expect(fileStill({ library, episode: 1, source, name: "../up" })).rejects.toThrow(/name/);
-    expect(() => fileStill({ library, episode: 0, source, name: "a" })).toThrow(/episode/);
+    await expect(fileStill({ folder, source, name: "../up" })).rejects.toThrow(/name/);
   });
 });

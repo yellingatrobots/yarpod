@@ -46,4 +46,5 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Voice-over       | The line Josh records over a bumper or the closing. It has an In, an Out and a position in its slot.                                                  |
 | Sting            | The second part of the music under a bumper: its ending. The first part runs up to it.                                                                |
 | Trim to speech   | Setting a voice-over's In and Out to where podio finds its speech starts and ends. The recording is not changed, and the position stays.              |
+| Save             | Copying what the finished episode uses from its folder to its places in the library. Done again, it changes nothing that is there already.            |
 | Finalize         | Sending a voice-over through podio's full pass, bleeps included. Its output then plays in its place.                                                  |

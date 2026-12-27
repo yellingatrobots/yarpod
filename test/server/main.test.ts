@@ -107,6 +107,7 @@ describe("the real core folder", () => {
           cache: await tempDir("cache"),
           final: await tempDir("final"),
           generated: await tempDir("generated"),
+          assets: await tempDir("assets"),
           library: await tempDir("library"),
         },
       },

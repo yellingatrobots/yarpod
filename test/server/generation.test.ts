@@ -19,9 +19,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComfyClient } from "../../src/generate/index.ts";
 import type { StoredEvent } from "../../src/core/events.ts";
-import { fileVideo, Ledger } from "../../src/generate/index.ts";
+import { Ledger } from "../../src/generate/index.ts";
 import { openCredits } from "../../src/server/credits.ts";
-import { assetsDirOf, openGeneration } from "../../src/server/generation.ts";
+import { openGeneration } from "../../src/server/generation.ts";
 import { master, masterArguments, masteredPathOf } from "../../src/server/master.ts";
 import {
   MODELS,
@@ -209,7 +209,7 @@ describe("generation", () => {
     });
     expect(started).toEqual({ status: 200, body: { job: "video-1" } });
     const done = await jobEnd(harness, "video-1");
-    const assets = join(harness.libraryDir, "ASSETS", "episode99");
+    const assets = harness.assetsDir;
     const filed = join(assets, "BUMPERS", "the_tax_audit.mp4");
     expect(done).toMatchObject({ kind: "video", state: "done" });
     expect(done.result.media).toMatchObject({ path: filed, hasVideo: true });
@@ -233,7 +233,9 @@ describe("generation", () => {
       null,
     );
 
-    // The video and its chosen still are in the library; everything else new is in the state folder.
+    // The video and its chosen still are in the episode's folder; everything else new is in the
+    // state folder, and the library is as it was.
+    expect(await filesUnder(harness.libraryDir)).toEqual([]);
     expect(harness.calls.filed).toEqual([filed, join(assets, "GFX", "the_tax_audit.png")]);
     const made = (await filesUnder(harness.root)).filter((path) => !before.includes(path));
     expect(made).toContain(filed);
@@ -543,14 +545,6 @@ describe("/api/file", () => {
     }
     expect((await fetch(`${harness.url}/api/file`)).status).toBe(400);
   });
-
-  it("names the library's folder for an episode as generate's filing does", async () => {
-    const library = await tempDir("library");
-    const source = join(library, "clip.mp4");
-    await writeFile(source, "mp4");
-    const filed = await fileVideo({ library, episode: 7, source, name: "clip" });
-    expect(filed.startsWith(`${assetsDirOf(library, 7)}/`)).toBe(true);
-  });
 });
 
 describe("render and master", () => {
@@ -565,7 +559,12 @@ describe("render and master", () => {
       kind: "render",
       state: "done",
       progress: 1,
-      result: { mov, mastered: mov.replace(/\.mov$/, "_mastered.mp4") },
+      result: {
+        mov,
+        mastered: mov.replace(/\.mov$/, "_mastered.mp4"),
+        // And in the episode's folder, by the name it is published under.
+        final: join(harness.assetsDir, "yelling_at_robots_s01_e99.mp4"),
+      },
     });
     expect(harness.calls.masters).toEqual([mov]);
     const seen: any[] = [];
@@ -674,9 +673,16 @@ it("puts the video in the slot that the owner picks, from a job or from a bake-o
 
   // Also one that ended without its slot, under an older yarpod.
   expect(inSlot((await pick({ job: "video-x" })).body)).toBe(files[0]);
-  expect(inSlot((await pick({ job: "bake-x", model: "veo" })).body)).toBe(files[1]);
+  // One of a bake-off is filed in the episode's folder when it is picked, once, by the slot's name.
+  const filed = join(again.assetsDir, "BUMPERS", "audit.mp4");
+  expect(inSlot((await pick({ job: "bake-x", model: "veo" })).body)).toBe(filed);
+  const { bakeoffs } = (await getJson(`${again.url}/api/videos`)).body as any;
+  expect(bakeoffs[0].results.at(-1).media.path).toBe(filed);
   const { body } = await postJson(`${again.url}/api/undo`, { revision: 3 });
   expect(inSlot(body.state)).toBe(files[0]);
+
+  expect((await pick({ job: "bake-x", model: "veo" })).status).toBe(200);
+  expect(again.calls.filed).toEqual([filed]);
 
   expect((await pick({ job: "bake-x", model: "kling" })).status).toBe(404);
   expect((await pick({ job: "nobody" })).status).toBe(404);
