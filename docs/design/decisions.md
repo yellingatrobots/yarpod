@@ -146,6 +146,11 @@ owner then watches the show down and changes what he disagrees with.
   episode 31 the words around the join agree with it to a fraction of a
   second; it was not measured to the frame.
 
+### Where the details are (2026-12-27)
+
+- The details of the selected decision are on the right in the watch room and
+  on the review board. On the board the script opens on the left.
+
 ### Mutes (2026-12-27)
 
 - Shift and a drag over a host's sound mutes him there, or `Q` (Josh) and `W`

@@ -1286,15 +1286,16 @@ aside {
   background: var(--accent);
   color: var(--on);
 }
+/* The details of the decision are on the right in both views; here the script has the left. */
 .board main {
-  grid-template-columns: clamp(355px, 24vw, 480px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) clamp(355px, 24vw, 480px);
   gap: 20px;
   padding: 7px 27px 25px;
 }
 .board.script main {
-  grid-template-columns: clamp(355px, 24vw, 480px) minmax(0, 1fr) clamp(300px, 23vw, 475px);
+  grid-template-columns: clamp(300px, 23vw, 475px) minmax(0, 1fr) clamp(355px, 24vw, 480px);
 }
-.board #rail {
+.board #script {
   order: -1;
 }
 .board #stack {
@@ -1587,12 +1588,12 @@ dd {
     grid-template-columns: minmax(0, 1fr) 360px;
   }
   .board.script main {
-    grid-template-columns: 355px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) 355px;
   }
   .board.script #script {
     position: fixed;
     z-index: 6;
-    inset: 60px 10px 10px auto;
+    inset: 60px auto 10px 10px;
     width: 360px;
     box-shadow: 0 5px 50px #000a;
   }
@@ -1637,11 +1638,9 @@ dd {
   aside {
     max-height: 75vh;
   }
-  .board #rail {
-    order: 0;
-  }
   .board.script #script {
     position: static;
+    order: 0;
     width: auto;
   }
   .time {

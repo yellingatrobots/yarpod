@@ -786,10 +786,6 @@ meter::-moz-meter-bar {
 #picker {
   width: min(585px, calc(100vw - 40px));
 }
-.board #picker {
-  right: auto;
-  left: 20px;
-}
 #models {
   padding: 5px 13px;
 }
