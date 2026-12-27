@@ -93,8 +93,14 @@ const sameView = (a: ShareView, b: ShareView) => a.zoom === b.zoom && a.x === b.
 
 /** The moves of a share, saved in bursts: what is dragged in one go is one change to undo. */
 export function framingMoves(actions: Omit<FramingEdits, "preview"> & { changed: () => void }) {
+  /** Moves that were given up or refused. He has been told why. */
+  let lost = 0;
   const batch = bursts<PictureDecision, { base: PictureDecision; view: ShareView }>({
     ...actions,
+    notify(message) {
+      lost += 1;
+      actions.notify(message);
+    },
     async save({ base, view }) {
       const now = actions.state().decisions.find((d) => d.id === base.id);
       if (!now || !isSharePicture(now) || !isSharePicture(base))
@@ -108,7 +114,9 @@ export function framingMoves(actions: Omit<FramingEdits, "preview"> & { changed:
       if (!isSame)
         throw Error("The share was placed another way meanwhile. This move was given up.");
       if (sameView(viewOfShare(now.layout), view)) return;
-      return actions.save({ ...now, layout: withView(now.layout, view) });
+      const accepted = await actions.save({ ...now, layout: withView(now.layout, view) });
+      if (accepted === undefined) lost += 1;
+      return accepted;
     },
   });
   /** Where the share is, with a move that is not saved yet. */
@@ -126,8 +134,14 @@ export function framingMoves(actions: Omit<FramingEdits, "preview"> & { changed:
       batch.set({ base: draft?.base ?? d, view: next }, isHeld ? "pointer" : undefined);
     },
     letGo: () => batch.release("pointer"),
-    drain: batch.drain,
+    /** Save what waits; false when that failed, so that nothing is built on it. */
+    async drain() {
+      const before = lost;
+      await batch.drain();
+      return lost === before;
+    },
     pending: () => batch.draft !== undefined,
+    isPending: (id: string) => batch.draft?.base.id === id,
   };
 }
 
@@ -325,5 +339,10 @@ export function framing(actions: FramingEdits) {
       move(d, { ...PLAIN_VIEW, zoom: zoomedView(size, d.layout.preset, view, zoom).zoom });
     };
   }
-  return { draw, track, drain: moves.drain, pending: moves.pending };
+  // Wherever the pointer comes up, and whatever became of the slider it was on.
+  for (const type of ["pointerup", "pointercancel"] as const)
+    document.addEventListener(type, () => moves.letGo());
+  window.addEventListener("blur", letGo);
+  const { pending, isPending } = moves;
+  return { draw, track, drain: () => moves.drain(), pending, isPending };
 }

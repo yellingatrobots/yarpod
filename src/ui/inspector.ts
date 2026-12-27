@@ -33,7 +33,7 @@ import { enhanceLabel, esc, hostName, icon } from "./view.ts";
 type Prompt = "stillPrompt" | "motionPrompt";
 interface Actions {
   put: (decision: Decision) => Promise<Decision | undefined>;
-  /** The decision once a move of its share is saved, while one waits to be; else null. */
+  /** The selected decision once a move of its share is saved, while one waits to be; else null. */
   placing: () => Promise<Decision | undefined> | null;
   jump: (source: number) => void;
   source: () => number | null;
@@ -339,7 +339,9 @@ export function bindInspector(
       button.select();
     // Read at the click: a box can be changed while the save before it is awaited.
     const count = root.querySelector<HTMLInputElement>('.slot [name="stillCount"]')?.valueAsNumber;
-    const d = await (fieldSave ?? actions.placing() ?? selected);
+    // What the page does with the decision, such as to remove it, waits for no save of ours.
+    const placing = button.dataset.act === undefined ? actions.placing() : null;
+    const d = await (fieldSave ?? placing ?? selected);
     if (!d) return;
     if (
       button instanceof HTMLButtonElement &&

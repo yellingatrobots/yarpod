@@ -451,10 +451,11 @@ async function start() {
       typed: trim.typed,
       sting: stingRow,
       put,
-      placing: () =>
-        frames.pending()
-          ? frames.drain().then(() => state.decisions.find(({ id }) => id === current.id))
-          : null,
+      placing() {
+        const { id } = current;
+        if (!frames.isPending(id)) return null;
+        return frames.drain().then(() => state.decisions.find((d) => d.id === id));
+      },
       slot: slot.action,
     });
   }
@@ -743,8 +744,8 @@ async function start() {
   }
   /** Over the marks: the share that is there, to be placed anew, or else one host alone. */
   async function pictureOver(range: Range) {
-    // A share that was only just moved is taken as it is now.
-    await frames.drain();
+    // A share that was only just moved is taken as it is now; not when that move was lost.
+    if (!(await frames.drain())) return;
     const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
     const shown = shareShown(range.start);
     if (shown && shareShown(range.end - 1)?.layout.share === shown.layout.share)

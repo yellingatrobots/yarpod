@@ -101,6 +101,21 @@ it("saves nothing while the pointer has the share, however long it rests", async
   expect(world.saves).toHaveLength(1);
 });
 
+it("says whether what waited was saved", async () => {
+  const { world, moves, now } = desk();
+  moves.to(now(), { zoom: 2, x: 0.5, y: 0.5 }, true);
+  const saved = moves.drain();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await saved).toBe(true);
+  expect(world.saves).toHaveLength(1);
+  moves.to(now(), { zoom: 3, x: 0.5, y: 0.5 });
+  world.state = screen(show(0, 3000), placed);
+  const refused = moves.drain();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await refused).toBe(false);
+  expect(moves.pending()).toBe(false);
+});
+
 it("fetches only the chunks with the sign when the name changes", () => {
   const named = (title: string) => screen(show(0, 3000), opening("coding", title)).timeline;
   const changed = Array.from({ length: 20 }, (_, n) => n).filter(
