@@ -168,7 +168,9 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
   /** What was typed for each picture and not asked for yet. */
   const drafts = new Map<string, string>();
   const styleOf = (button: HTMLElement) => JSON.parse(button.dataset.style ?? "{}") as Style;
-  let gallery: Element | null = null;
+  let gallery: HTMLElement | null = null;
+  /** Whose gallery it is: a slot's, or the cover's or the thumbnail's. Videos have none. */
+  let owner: string | undefined;
   let shown: HTMLElement | undefined;
   let source = "";
   // Asked each time: one can be made, and added, while another is shown.
@@ -177,12 +179,17 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
     button.querySelector<HTMLImageElement | HTMLVideoElement>("img, video")!;
   const takeOf = (button: HTMLElement) =>
     button.closest(".still")!.querySelector<HTMLButtonElement>("button:not([data-large])")!;
-  /** A button under a still as it is in the page now: the gallery can have been made anew. */
+  /**
+   * A button under a picture as it is in the page now: its gallery can have been made anew.
+   * It is looked for in that gallery alone. The Art panel and a slot can both have the same
+   * picture, and what their buttons do with it is not the same.
+   */
   function nowOf(button: HTMLButtonElement) {
-    const { job, candidate } = button.dataset;
-    if (button.isConnected || job === undefined || candidate === undefined) return button;
-    const now = `button[data-candidate="${CSS.escape(candidate)}"][data-job="${CSS.escape(job)}"]`;
-    return document.querySelector<HTMLButtonElement>(now) ?? button;
+    if (button.isConnected) return button;
+    const has = (name: string, value: string) => `[data-${name}="${CSS.escape(value)}"]`;
+    const what = Object.entries(button.dataset).map(([name, value]) => has(name, value ?? ""));
+    const place = owner === undefined ? "#videos" : has("owner", owner);
+    return document.querySelector<HTMLButtonElement>(`${place} button${what.join("")}`) ?? button;
   }
   function rest() {
     film.pause();
@@ -231,7 +238,8 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
     if (!clicked || !button) return;
     // It is no action of the panel the picture is in.
     event.stopPropagation();
-    gallery = button.closest("#candidates, .candidates, #videos");
+    gallery = button.closest<HTMLElement>("#candidates, .candidates, #videos");
+    owner = gallery?.dataset.owner;
     many.value = String(countNow());
     dialog.showModal();
     show(button);
@@ -373,6 +381,7 @@ export function galleryDrawer() {
     let shown = sections.get(gallery);
     if (shown?.owner !== owner) {
       gallery.replaceChildren();
+      gallery.dataset.owner = owner;
       shown = { owner, of: new Map() };
       sections.set(gallery, shown);
     }
