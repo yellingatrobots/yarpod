@@ -318,9 +318,10 @@ Assumed while the owner slept, for him to confirm:
     long as its shortest take.
 13. One server per episode: a second start on the same folder stops and
     names the first.
-14. A model picker opens on Kling 4.5 Preview, then Veo 3.1. That order was
-    judged from stills of the bake-off, not its motion; the owner sets it
-    once he has watched the results.
+14. A slot's video is made by the cheapest model that makes its length, until
+    the owner picks another (the owner, 2026-12-28; until then it was the first
+    in the list, Kling 4.5 Preview). The picker's list still starts with Kling
+    4.5 Preview, then Veo 3.1: an order judged from stills of the bake-off.
 15. A generated video's length is its duration on the 24 fps clock, whatever
     its own frame rate.
 16. yarpod prepares takes in `<part>/yarpod/prep/` under the names podio

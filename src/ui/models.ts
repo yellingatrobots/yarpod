@@ -8,6 +8,17 @@ export type Seconds = VideoSeconds;
 export const fileUrl = (file: string) => `/api/file?path=${encodeURIComponent(file)}`;
 export const price = (model: Model, seconds: Seconds) => model[`credits${seconds}`] ?? null;
 
+/** The model that makes a video of this length for the least; the first of those that cost the same. */
+export function cheapest(models: readonly Model[], seconds: Seconds): Model | undefined {
+  let least: Model | undefined;
+  for (const model of models) {
+    const credits = price(model, seconds);
+    if (credits === null) continue;
+    if (least === undefined || credits < price(least, seconds)!) least = model;
+  }
+  return least;
+}
+
 export function lengths(seconds: Seconds) {
   return VIDEO_SECONDS.map(
     (n) => `<button data-seconds="${n}" aria-pressed="${seconds === n}">${n}s</button>`,

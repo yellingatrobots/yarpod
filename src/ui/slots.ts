@@ -9,6 +9,7 @@ import {
   failure,
   fileUrl,
   lengths,
+  cheapest,
   modelLabel,
   picker,
   price,
@@ -116,10 +117,10 @@ export function slots(jobs: Jobs, actions: Actions) {
   }
   const secondsOf = (d: Slotted): Seconds =>
     d.slot.seconds ?? (d.kind === "closing" ? CLOSING_SECONDS_DEFAULT : BUMPER_SECONDS_DEFAULT);
-  /** The model he picked, or the first that makes the length. */
+  /** The model he picked, or the cheapest that makes the length. */
   function modelOf(d: Slotted) {
     const picked = models.find((model) => model.id === d.slot.model);
-    return picked ?? models.find((model) => price(model, secondsOf(d)) !== null);
+    return picked ?? cheapest(models, secondsOf(d));
   }
   /** The still he picked, of whatever place in the episode, while its picture is there. */
   function stillOf({ slot: { still } }: Slotted) {
