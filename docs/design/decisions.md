@@ -195,8 +195,17 @@ owner then watches the show down and changes what he disagrees with.
   need to be able to zoom. Also how do i manually alter the setup for a stretch
   where there is a screenshare?"
 - `P` with nothing marked, or Adjust share on the monitor, makes a picture
-  decision for the whole stretch in which the share at the playhead shows, or
-  selects the one there is. With a range marked, the decision is for that
+  decision for the share in the clip at the playhead, or selects the one there
+  is. A clip goes from one cut, bumper or segment to the next, also a segment
+  without a video (the owner, 2026-12-28: "it needs to be scoped to the clip as
+  a cut clip in the timeline"; until then it was all of the share).
+- A decision can still show in more clips than one: over marks that he set, or
+  when an edit is made in its clip later. Then all of them change together, the
+  inspector says so, and `P` gives the clip at the playhead its own.
+- The edge between two clips is in the middle of what the edit removes, and
+  goes with the edit when that is moved or trimmed (`src/core/clips.ts`). So no
+  frame that comes back at a cut has the look of the clip on the other side.
+- With a range marked, the decision is for that
   range and starts from the share as it is there. So a detail is zoomed in on
   by marking it. Picture decisions that are in the way give up those frames.
 - While that decision is selected and the playhead is in it, a drag on the

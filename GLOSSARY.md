@@ -24,6 +24,7 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Cut              | A decision removing a stretch: the show stops at its Stop and starts again at its Start. Certain cuts need no review; judgment cuts are shown for it. |
 | Cover            | The two single shots that hide a cut: one host before it, the other after.                                                                            |
 | Picture override | A decision fixing the layout for a stretch, whatever the rules would choose. It can leave the covers of its cuts on.                                  |
+| Clip             | What plays without a break between one cut, bumper or segment and the next. A share is placed for one clip at a time.                                 |
 | View             | Where a screen share lies in the frame and how large it is: its zoom and its position. A picture override holds it.                                   |
 | Opening          | The credits after the cold open: the show's own, or the coding credits. A decision chooses.                                                           |
 | Coding credits   | The opening of a coding episode. They end on the sign.                                                                                                |

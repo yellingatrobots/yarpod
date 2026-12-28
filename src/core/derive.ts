@@ -32,7 +32,7 @@ import {
   SIGN_START,
 } from "./rules.ts";
 import { plainShare, viewOfShare } from "./share.ts";
-import { contains, intersect, lengthOf } from "./time.ts";
+import { intersect, lengthOf } from "./time.ts";
 import type { Frame, Range } from "./time.ts";
 import { HOSTS } from "./types.ts";
 import type {
@@ -50,7 +50,6 @@ import type {
   Part,
   PictureDecision,
   SegmentDecision,
-  ShareLayout,
   Shot,
   ShowDecision,
   Slot,
@@ -90,7 +89,7 @@ interface Stretch {
 }
 
 /** A stretch of the source clock with one layout, and the decision that chose it. */
-interface Span {
+export interface Span {
   readonly range: Range;
   readonly layout: Layout;
   readonly decision: string | null;
@@ -733,7 +732,7 @@ export interface Recording {
  * while it has been active for long enough, and two-up. Among shares the one that started
  * last is painted last, so it shows while it is active and the earlier one after.
  */
-function recordedLayouts(recording: Recording): Span[] {
+export function recordedLayouts(recording: Recording): Span[] {
   let spans: Span[] = [
     { range: { start: 0, end: recording.frames }, layout: TWO_UP, decision: null },
   ];
@@ -756,37 +755,6 @@ function recordedLayouts(recording: Recording): Span[] {
     spans = paint(spans, { range, layout: plainShare(share), decision: null });
   }
   return spans;
-}
-
-/**
- * The stretch around source frame `at` that a decision about the share there is for: as far
- * as the recording shows that share without a break, inside the show or the cold open, and
- * up to the picture decisions beside it. Null where the recording shows no share, where
- * nothing plays, and where a picture decision is already.
- */
-export function shareStretch(
-  recording: Recording,
-  decisions: readonly Decision[],
-  at: Frame,
-): { readonly layout: ShareLayout; readonly range: Range } | null {
-  const span = recordedLayouts(recording).find(({ range }) => contains(range, at));
-  const container = decisions.find(
-    (decision) =>
-      (decision.kind === "show" || decision.kind === "coldOpen") && contains(decision.range, at),
-  );
-  if (span?.layout.kind !== "share" || container === undefined) return null;
-  assert("range" in container, "what contains a frame has a range");
-  let range = intersect(span.range, container.range);
-  for (const decision of decisions) {
-    if (decision.kind !== "picture") continue;
-    if (contains(decision.range, at)) return null;
-    assert(range !== null, "the stretch holds the frame it is around");
-    range =
-      decision.range.end <= at
-        ? { ...range, start: Math.max(range.start, decision.range.end) }
-        : { ...range, end: Math.min(range.end, decision.range.start) };
-  }
-  return range === null ? null : { layout: span.layout, range };
 }
 
 /** The layout of every source frame, as spans that tile the source clock. */

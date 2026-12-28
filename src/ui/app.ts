@@ -9,7 +9,8 @@ import {
   type Range,
 } from "../core/time.ts";
 import { joinedCut, outOfCuts, segmentsAround } from "../core/around.ts";
-import { shareStretch } from "../core/derive.ts";
+import { clipsIn, partForClip, picturesAlong, recordedShare, shareClip } from "../core/clips.ts";
+import { applyOps } from "../core/events.ts";
 import { pictureMakesWay } from "../core/pictures.ts";
 import type { CutDecision, Decision, HostId, PictureDecision } from "../core/types.ts";
 import { varietyOf, VARIETY_RANDOM } from "../core/variety.ts";
@@ -222,7 +223,11 @@ async function start() {
       el("#bug").textContent = shotLabel(preview.state, out);
       const shot = shotAt(preview.state.timeline, out);
       const isShare = shot?.source.kind === "hosts" && shot.source.layout.kind === "share";
-      el("#adjust").hidden = !isShare || shot.decision === current.id;
+      const isPlaced = isShare && shot.decision === current.id;
+      const isShared =
+        isPlaced && current.kind === "picture" && clipsIn(state.decisions, current) > 1;
+      el("#adjust").hidden = !isShare || (isPlaced && !isShared);
+      el("#adjust span").textContent = isShared ? "Adjust this clip only" : "Adjust share";
       transcript.update(sourceAt(preview.state, out));
       const { next, seconds } = upcoming(preview.state, out);
       const key = `${next?.id}:${seconds}`;
@@ -616,11 +621,19 @@ async function start() {
       if (announced > state.revision) await refresh(announced);
     }
   }
-  async function commit(ops: Op[], selectId?: string) {
+  /** An edit takes along the edges of the picture decisions that are in it. */
+  function withPictures(asked: Op[]): Op[] {
+    const after = applyOps(state.decisions, asked) as Decision[];
+    const along = picturesAlong(state.episode, state.decisions, after);
+    // First: the change is named after the last.
+    return [...along.map((decision): Op => ({ op: "put", decision })), ...asked];
+  }
+  async function commit(asked: Op[], selectId?: string) {
     if (saving) {
       notify("Still saving. Try this edit again.");
       return;
     }
+    const ops = withPictures(asked);
     return changing(async (changedTo) => {
       const next = await save(state.revision, ops);
       const changed = ops.at(-1);
@@ -736,7 +749,7 @@ async function start() {
   function shareShown(at: number) {
     const placed = pictureAt(at);
     const shown = placed ?? {
-      ...shareStretch(state.episode, state.decisions, at),
+      layout: recordedShare(state.episode, at)?.layout,
       covers: true as const,
     };
     const { layout, covers } = shown;
@@ -753,19 +766,30 @@ async function start() {
     const { host } = coverFor(turns, range.start).before;
     putPicture({ ...base, kind: "picture", range, layout: { kind: "single", host } });
   }
-  /** The decision that lays out the share at the playhead: the one there is, or a new one for all of it. */
-  function adjustShare() {
+  /**
+   * The decision that lays out the share in the clip at the playhead: the one there is, or a
+   * new one. One that shows in other clips too leaves this one to a decision of its own.
+   */
+  async function adjustShare() {
     const at = atPlayhead();
-    if (at === null) return;
+    if (at === null || !(await frames.drain())) return;
+    const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
     const placed = pictureAt(at);
-    if (placed) return select(placed.id, false);
-    const stretch = shareStretch(state.episode, state.decisions, at);
-    if (stretch === null)
+    if (placed) {
+      if (placed.layout.kind !== "share" || clipsIn(state.decisions, placed) < 2)
+        return select(placed.id, false);
+      preview.pause();
+      return putPicture({ ...placed, ...base, range: partForClip(state.decisions, placed, at) });
+    }
+    const clip = shareClip(state.episode, state.decisions, at);
+    if (clip === null)
       return notify("Mark a range with I and O, or move the playhead onto a screen share.");
     preview.pause();
-    const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
-    putPicture({ ...base, kind: "picture", ...stretch, covers: true });
+    putPicture({ ...base, kind: "picture", ...clip, covers: true });
   }
+  const adjusting = () => {
+    adjustShare().catch((error: unknown) => notify(errorText(error)));
+  };
   const creations = new Set([
     "cut",
     "picture",
@@ -776,7 +800,7 @@ async function start() {
     "closing",
   ]);
   function create(kind: string) {
-    if (kind === "adjust") return adjustShare();
+    if (kind === "adjust") return adjusting();
     const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
     const slot = emptySlot();
     let decision: Decision;
@@ -801,7 +825,7 @@ async function start() {
         pictureOver(range).catch((error: unknown) => notify(errorText(error)));
         return;
       }
-      if (kind === "picture") return adjustShare();
+      if (kind === "picture") return adjusting();
       if (!range) return notify("Mark a range with I and O, or drag across words in the script.");
       const cover = coverFor(turns, range.start);
       if (kind === "cut") {

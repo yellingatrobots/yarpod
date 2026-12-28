@@ -4,7 +4,8 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect, it } from "vitest";
 import { pictureMakesWay } from "../../src/core/pictures.ts";
-import { derive, shareStretch } from "../../src/core/derive.ts";
+import { shareClip } from "../../src/core/clips.ts";
+import { derive } from "../../src/core/derive.ts";
 import { parseDecisions } from "../../src/core/parse.ts";
 import {
   movedView,
@@ -132,12 +133,12 @@ describe("the place of a share", () => {
   });
 });
 
-describe("the stretch of a share", () => {
+describe("the clip of a share", () => {
   test.prop([aScenario, fc.nat()])(
     "a decision about it is valid, shows the share there and changes nothing else",
     ({ episode, decisions }, pick) => {
       const at = pick % episode.frames;
-      const stretch = shareStretch(episode, decisions, at);
+      const stretch = shareClip(episode, decisions, at);
       if (stretch === null) return;
       expect(contains(stretch.range, at)).toBe(true);
       const before = derive(episode, decisions);
@@ -163,11 +164,11 @@ describe("the stretch of a share", () => {
   const share = plainShare("screenshare1");
   it("ends at the show and at the picture decisions beside it", () => {
     const decisions = [show(700, 2500), picture("p", 1500, 1600, { kind: "twoUp" })];
-    expect(shareStretch(episode, decisions, 800)?.range).toEqual({ start: 700, end: 1500 });
-    expect(shareStretch(episode, decisions, 1700)?.range).toEqual({ start: 1600, end: 2000 });
-    expect(shareStretch(episode, decisions, 1550)).toBeNull();
-    expect(shareStretch(episode, decisions, 2100)).toBeNull();
-    expect(shareStretch(episode, decisions, 600)).toBeNull();
+    expect(shareClip(episode, decisions, 800)?.range).toEqual({ start: 700, end: 1500 });
+    expect(shareClip(episode, decisions, 1700)?.range).toEqual({ start: 1600, end: 2000 });
+    expect(shareClip(episode, decisions, 1550)).toBeNull();
+    expect(shareClip(episode, decisions, 2100)).toBeNull();
+    expect(shareClip(episode, decisions, 600)).toBeNull();
   });
 
   it("keeps the covers of its cuts only when it says so", () => {

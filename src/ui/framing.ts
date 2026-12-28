@@ -5,6 +5,7 @@
  * the hosts, so it follows the pointer and the render comes after.
  */
 import { assert } from "../core/assert.ts";
+import { clipsIn } from "../core/clips.ts";
 import { OUTPUT_HEIGHT, OUTPUT_WIDTH, SHARE_ZOOM_MAX } from "../core/rules.ts";
 import {
   hostsArea,
@@ -62,6 +63,7 @@ export function framingRows(state: State, d: PictureDecision): string {
   if (!isSharePicture(d)) return "";
   const view = viewOfShare(d.layout);
   const { whole } = zoomsOf(shareOf(state, d), d.layout.preset);
+  const clips = clipsIn(state.decisions, d);
   const zoom = {
     value: Math.log2(view.zoom),
     min: Math.log2(whole),
@@ -73,6 +75,7 @@ export function framingRows(state: State, d: PictureDecision): string {
     ${slider("y", "Up · down", { value: view.y, min: 0, max: 1 })}
     <div class="row"><button class="soft" data-frame="fills" title="As large as it takes to leave no edge, centred">Fill the frame</button>
       <button class="soft" data-frame="whole" title="All of the share, with an edge where its shape is another">Whole share</button></div>
+    ${clips > 1 ? `<small>It shows in ${clips} clips, and all of them change. Adjust this clip only <kbd>P</kbd> gives the one at the playhead its own.</small>` : ""}
     <small>Or drag the share on the monitor, and zoom with the wheel.</small></section>`;
 }
 
