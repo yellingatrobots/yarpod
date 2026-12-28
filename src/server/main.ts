@@ -8,7 +8,6 @@
  * decisions gets a starting point from the proposer at once, applied when it
  * is done; `--no-propose` leaves it be.
  */
-import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
@@ -25,6 +24,7 @@ import {
   type SetupAndEnhance,
 } from "./deps.ts";
 import { fitSaved } from "./fit.ts";
+import { openBrowser } from "./browser.ts";
 import { openGeneration } from "./generation.ts";
 import { acquireLock, releaseOnExit, type Lock } from "./lock.ts";
 import { master } from "./master.ts";
@@ -39,7 +39,6 @@ const PORT_DEFAULT = 4930;
 /** How many ports above the first are tried when it is taken. */
 const PORT_ATTEMPTS_MAX = 20;
 const HOST = "127.0.0.1";
-const OPEN_DEADLINE_MS = 10_000;
 
 interface Arguments {
   readonly episodeDir: string;
@@ -289,10 +288,7 @@ export async function serve(
   console.log(`yarpod: episode ${episode.number} at ${url} (state in ${stateDir})`);
 
   if (open) {
-    execFile("xdg-open", [url], { timeout: OPEN_DEADLINE_MS }, (error) => {
-      if (error !== null)
-        console.error(`could not open a browser (${error.message}); go to ${url}`);
-    });
+    openBrowser(url, (why) => console.error(`could not open a browser (${why}); go to ${url}`));
   }
   return { server, app: serving, url };
 }
