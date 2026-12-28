@@ -75,7 +75,7 @@ export function framingRows(state: State, d: PictureDecision): string {
     ${slider("y", "Up · down", { value: view.y, min: 0, max: 1 })}
     <div class="row"><button class="soft" data-frame="fills" title="As large as it takes to leave no edge, centred">Fill the frame</button>
       <button class="soft" data-frame="whole" title="All of the share, with an edge where its shape is another">Whole share</button></div>
-    ${clips > 1 ? `<small>It shows in ${clips} clips, and all of them change. Adjust this clip only <kbd>P</kbd> gives the one at the playhead its own.</small>` : ""}
+    ${clips > 1 ? `<small>It shows in ${clips} clips, and all of them change. <kbd>P</kbd> with nothing marked gives the clip at the playhead its own.</small>` : ""}
     <small>Or drag the share on the monitor, and zoom with the wheel.</small></section>`;
 }
 

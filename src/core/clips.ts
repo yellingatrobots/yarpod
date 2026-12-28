@@ -31,13 +31,13 @@ const removedBy = (edit: Edit): Range =>
   edit.kind === "cut" ? edit.range : { start: edit.stop, end: edit.at };
 const middleOf = ({ start, end }: Range): Frame => start + Math.floor((end - start) / 2);
 
-/** The clips of the show and of the cold open, each in source order. */
+/** The clips of the show and of the cold open, in source order. */
 export function clipsOf(decisions: readonly Decision[]): Clip[] {
   const edits = decisions
     .filter(isEdit)
     .map(removedBy)
     .toSorted((a, b) => a.start - b.start || a.end - b.end);
-  return decisions.flatMap((container) => {
+  const clips = decisions.flatMap((container) => {
     if (container.kind !== "show" && container.kind !== "coldOpen") return [];
     const { start, end } = container.range;
     // Edits that touch are one: nothing plays between them.
@@ -66,6 +66,7 @@ export function clipsOf(decisions: readonly Decision[]): Clip[] {
     if (last !== undefined) clips[clips.length - 1] = { ...last, cell: { ...last.cell, end } };
     return clips;
   });
+  return clips.toSorted((a, b) => a.played.start - b.played.start);
 }
 
 /** The clip that plays source frame `at`; undefined where none does. */
@@ -143,17 +144,20 @@ function movesOf(before: readonly Decision[], after: readonly Decision[]) {
 }
 
 /**
- * The picture decisions that change with the edits they end at: an edge that was in what an
- * edit removes, and would be in what plays now, goes to where the edit is. A share goes no
- * further than it is recorded. None changes when they would not all fit any more.
+ * The placed shares that change with the edits they end at: an edge that was in what an
+ * edit removes, and would be in what plays now, goes to where the edit is, though no
+ * further than the share is recorded. `gone` are those whose clip has none of it left. None
+ * changes when they would not all fit any more. Other picture decisions stay where they
+ * were marked.
  */
 export function picturesAlong(
   recording: Recording,
   before: readonly Decision[],
   after: readonly Decision[],
-): PictureDecision[] {
+): { readonly changed: readonly PictureDecision[]; readonly gone: readonly string[] } {
+  const none = { changed: [], gone: [] };
   const moves = movesOf(before, after);
-  if (moves.length === 0) return [];
+  if (moves.length === 0) return none;
   const edgeOf = (edge: Frame): Frame => {
     const move = moves.find(({ was }) => was.start <= edge && edge <= was.end);
     if (move === undefined || (move.is.start <= edge && edge <= move.is.end)) return edge;
@@ -164,26 +168,30 @@ export function picturesAlong(
     .filter((decision) => decision.kind === "picture")
     .map((was) => {
       const { layout, range } = was;
-      let [start, end] = [edgeOf(range.start), edgeOf(range.end)];
-      if (layout.kind === "share") {
-        const shown = layouts.filter(
-          (span) =>
-            span.layout.kind === "share" &&
-            span.layout.share === layout.share &&
-            overlaps(span.range, range),
-        );
-        start = Math.max(start, Math.min(range.start, ...shown.map((span) => span.range.start)));
-        end = Math.min(end, Math.max(range.end, ...shown.map((span) => span.range.end)));
-      }
+      if (layout.kind !== "share") return { was, is: was };
+      const shown = layouts.filter(
+        (span) =>
+          span.layout.kind === "share" &&
+          span.layout.share === layout.share &&
+          overlaps(span.range, range),
+      );
+      const first = Math.min(range.start, ...shown.map((span) => span.range.start));
+      const last = Math.max(range.end, ...shown.map((span) => span.range.end));
+      const start = Math.max(edgeOf(range.start), first);
+      const end = Math.min(edgeOf(range.end), last);
       return { was, is: { ...was, range: { start, end } } };
     })
     .toSorted((a, b) => a.was.range.start - b.was.range.start);
-  const fits = pictures.every(({ is: { range } }, index) => {
-    const next = pictures[index + 1];
-    return range.start < range.end && (next === undefined || range.end <= next.is.range.start);
+  const left = pictures.filter(({ is: { range } }) => range.start < range.end);
+  const fits = left.every(({ is: { range } }, index) => {
+    const next = left[index + 1];
+    return next === undefined || range.end <= next.is.range.start;
   });
-  if (!fits) return [];
-  return pictures.flatMap(({ was, is }) =>
-    was.range.start === is.range.start && was.range.end === is.range.end ? [] : [is],
-  );
+  if (!fits) return none;
+  return {
+    changed: left.flatMap(({ was, is }) =>
+      was.range.start === is.range.start && was.range.end === is.range.end ? [] : [is],
+    ),
+    gone: pictures.filter((picture) => !left.includes(picture)).map(({ was }) => was.id),
+  };
 }

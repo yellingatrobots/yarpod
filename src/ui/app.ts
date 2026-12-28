@@ -9,7 +9,14 @@ import {
   type Range,
 } from "../core/time.ts";
 import { joinedCut, outOfCuts, segmentsAround } from "../core/around.ts";
-import { clipsIn, partForClip, picturesAlong, recordedShare, shareClip } from "../core/clips.ts";
+import {
+  clipAt,
+  clipsIn,
+  partForClip,
+  picturesAlong,
+  recordedShare,
+  shareClip,
+} from "../core/clips.ts";
 import { applyOps } from "../core/events.ts";
 import { pictureMakesWay } from "../core/pictures.ts";
 import type { CutDecision, Decision, HostId, PictureDecision } from "../core/types.ts";
@@ -226,7 +233,8 @@ async function start() {
       const isPlaced = isShare && shot.decision === current.id;
       const isShared =
         isPlaced && current.kind === "picture" && clipsIn(state.decisions, current) > 1;
-      el("#adjust").hidden = !isShare || (isPlaced && !isShared);
+      el("#adjust").hidden =
+        !isShare || preview.state.without !== undefined || (isPlaced && !isShared);
       el("#adjust span").textContent = isShared ? "Adjust this clip only" : "Adjust share";
       transcript.update(sourceAt(preview.state, out));
       const { next, seconds } = upcoming(preview.state, out);
@@ -624,9 +632,13 @@ async function start() {
   /** An edit takes along the edges of the picture decisions that are in it. */
   function withPictures(asked: Op[]): Op[] {
     const after = applyOps(state.decisions, asked) as Decision[];
-    const along = picturesAlong(state.episode, state.decisions, after);
+    const { changed, gone } = picturesAlong(state.episode, state.decisions, after);
     // First: the change is named after the last.
-    return [...along.map((decision): Op => ({ op: "put", decision })), ...asked];
+    return [
+      ...gone.map((id): Op => ({ op: "remove", id })),
+      ...changed.map((decision): Op => ({ op: "put", decision })),
+      ...asked,
+    ];
   }
   async function commit(asked: Op[], selectId?: string) {
     if (saving) {
@@ -761,7 +773,11 @@ async function start() {
     if (!(await frames.drain())) return;
     const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
     const shown = shareShown(range.start);
-    if (shown && shareShown(range.end - 1)?.layout.share === shown.layout.share)
+    // Shares of two parts can have one name.
+    const isOnePart = state.episode.parts.some(
+      ({ offset, frames: length }) => offset <= range.start && range.end <= offset + length,
+    );
+    if (shown && isOnePart && shareShown(range.end - 1)?.layout.share === shown.layout.share)
       return putPicture({ ...base, kind: "picture", range, ...shown });
     const { host } = coverFor(turns, range.start).before;
     putPicture({ ...base, kind: "picture", range, layout: { kind: "single", host } });
@@ -773,6 +789,7 @@ async function start() {
   async function adjustShare() {
     const at = atPlayhead();
     if (at === null || !(await frames.drain())) return;
+    if (!clipAt(state.decisions, at)) return notify("The show does not play this frame.");
     const base = { origin: "user" as const, reason: "", id: crypto.randomUUID() };
     const placed = pictureAt(at);
     if (placed) {

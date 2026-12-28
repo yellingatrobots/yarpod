@@ -16,7 +16,7 @@ import { parseDecisions } from "../../src/core/parse.ts";
 import { plainShare, withView } from "../../src/core/share.ts";
 import { contains } from "../../src/core/time.ts";
 import type { Decision, Episode, PictureDecision } from "../../src/core/types.ts";
-import { aScenario, cut, episodeOf, media, picture, segment, show } from "./scenario.ts";
+import { aScenario, coldOpen, cut, episodeOf, media, picture, segment, show } from "./scenario.ts";
 
 test.prop([aScenario])(
   "the clips are what plays, and their cells tile it",
@@ -66,8 +66,10 @@ function placed(edit: Decision): Decision[] {
 }
 function edited(decisions: readonly Decision[], edit: Decision): Decision[] {
   const after = decisions.map((decision) => (decision.id === edit.id ? edit : decision));
-  const along = picturesAlong(episode, decisions, after);
-  const next = after.map((decision) => along.find(({ id }) => id === decision.id) ?? decision);
+  const { changed, gone } = picturesAlong(episode, decisions, after);
+  const next = after
+    .filter(({ id }) => !gone.includes(id))
+    .map((decision) => changed.find(({ id }) => id === decision.id) ?? decision);
   return parseDecisions(next, episode);
 }
 
@@ -105,23 +107,35 @@ describe("two clips of one share", () => {
     },
   );
 
-  it("does not take a share past where it is recorded when a bumper leaves it", () => {
+  it("leaves one view when a bumper is moved past the end of the share", () => {
     const now = placed(segment("s", 2000));
     const after = now.map((d) => (d.id === "s" ? segment("s", 3800) : d));
-    expect(picturesAlong(episode, now, after)).toEqual([]);
-    const other = [show(0, 4000), segment("s", 2000), picture("l", 500, 2000, left)];
-    const moved = other.map((d) => (d.id === "s" ? segment("s", 3800) : d));
-    expect(picturesAlong(episode, other, moved).map(({ range }) => range)).toEqual([
-      { start: 500, end: 3500 },
-    ]);
+    const { changed, gone } = picturesAlong(episode, now, after);
+    expect(gone).toEqual(["r"]);
+    // No further than the share is recorded.
+    expect(changed.map(({ id, range }) => [id, range])).toEqual([["l", { start: 500, end: 3500 }]]);
+  });
+
+  it("leaves a picture decision that is no share where it was marked", () => {
+    const alone = picture("p", 800, 1000, { kind: "single", host: "ian" });
+    const now = [show(0, 4000), segment("s", 1000), alone];
+    const after = [show(0, 4000), segment("s", 1200), alone];
+    expect(picturesAlong(episode, now, after)).toEqual({ changed: [], gone: [] });
   });
 
   it("follows a cut that becomes part of another", () => {
     const now = placed(cut("c", 1000, 1100));
     const wide = cut("wide", 1080, 1500);
     const after = [...now.filter(({ id }) => id !== "c"), wide];
-    expect(picturesAlong(episode, now, after)[0]?.range).toEqual({ start: 500, end: 1290 });
+    expect(picturesAlong(episode, now, after).changed[0]?.range).toEqual({ start: 500, end: 1290 });
   });
+});
+
+it("has the clips in the order of the recording, whichever decision is first", () => {
+  const wide = picture("wide", 0, 2000, left);
+  const decisions = [show(1000, 2000), coldOpen(0, 1000), wide];
+  expect(partForClip(decisions, wide, 500)).toEqual({ start: 0, end: 1000 });
+  expect(partForClip(decisions, wide, 1500)).toEqual({ start: 1000, end: 2000 });
 });
 
 it("gives one clip its own part of a decision that shows in several", () => {
