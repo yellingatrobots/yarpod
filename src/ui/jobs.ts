@@ -104,23 +104,28 @@ export function bleepCount(count: number) {
 }
 
 const whole = new Intl.NumberFormat("en-US");
-/** A price in credits, rounded up; `left` rounds what there is down. */
+/** A price in credits, rounded up. */
 export const credited = (credits: number) => `${whole.format(Math.ceil(credits))} credits`;
+/** What there is, rounded down. */
+const leftOver = (credits: number) => whole.format(Math.floor(credits + CREDIT_ROUNDING));
+/** Prices are in hundredths: less than one of them is no shortage. */
+const CREDIT_ROUNDING = 0.01;
 
-/** What a generation leaves in the Comfy account; null while that is not known. */
+/**
+ * What a generation leaves in the Comfy account; null while that is not known. A price is
+ * yarpod's estimate: some models bill the time they took, or choose their own length.
+ */
 export function afterCost(cost: number | null | undefined, left: number | undefined) {
   if (left === undefined) return null;
-  if (cost == null) return { words: `${credited(left)} left in Comfy`, isShort: false };
-  const after = left - Math.ceil(cost);
-  if (after < 0)
+  const now = `${leftOver(left)} credits left in Comfy`;
+  if (cost == null) return { words: now, isShort: false };
+  const after = left - cost;
+  if (after < -CREDIT_ROUNDING)
     return {
-      words: `Not enough credits: this takes ${whole.format(Math.ceil(cost))}, and ${whole.format(left)} are left in Comfy.`,
+      words: `Not enough credits: this takes about ${whole.format(Math.ceil(cost))}, and ${leftOver(left)} are left in Comfy.`,
       isShort: true,
     };
-  return {
-    words: `${credited(left)} left in Comfy · ${whole.format(after)} after this`,
-    isShort: false,
-  };
+  return { words: `${now} · about ${leftOver(after)} after this`, isShort: false };
 }
 
 export function dollars(credits: number, ledger: Ledger) {
@@ -150,10 +155,10 @@ export function jobs(
   function drawLedger() {
     if (!ledger) return;
     const { reservedCredits, ceilingCredits } = ledger;
-    const known = left === undefined ? "Comfy credits: unknown" : `${credited(left)} left`;
+    const known = left === undefined ? "Comfy credits: unknown" : `${leftOver(left)} credits left`;
     const why = left === undefined ? whyUnknown : "What is left in your Comfy account";
     el("#ledger").innerHTML = `<b title="${esc(why)}">${known}</b>
-      <span title="What this episode has spent, and the most yarpod lets it spend">Episode ${dollars(reservedCredits, ledger)} / ${dollars(ceilingCredits, ledger)}</span>
+      <span title="What is reserved for this episode's videos, and the most that yarpod lets it come to">Episode ${dollars(reservedCredits, ledger)} / ${dollars(ceilingCredits, ledger)}</span>
       <meter aria-label="Credits reserved" min="0" max="${ceilingCredits}" value="${reservedCredits}"></meter>`;
   }
   let accountRequest = 0;
@@ -237,9 +242,11 @@ export function jobs(
       reservationTimer = window.setTimeout(balance, event.state === "running" ? 1000 : 0);
       if (event.state !== "running") {
         // Comfy can take a moment to charge for what it made.
-        void account();
         clearTimeout(chargedTimer);
-        chargedTimer = window.setTimeout(account, CHARGED_MS);
+        void account().then(() => {
+          clearTimeout(chargedTimer);
+          chargedTimer = window.setTimeout(account, CHARGED_MS);
+        });
       }
     }
     if (event.state === "done" && event.kind === "starting-point") proposed();

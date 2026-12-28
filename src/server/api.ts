@@ -135,7 +135,7 @@ export interface LedgerView {
   readonly reservedCredits: number;
 }
 
-/** What is left in the owner's Comfy account, whatever this episode may spend of it. */
+/** What is left in the owner's Comfy account, not rounded, whatever this episode may spend of it. */
 export interface BalanceView {
   readonly credits: number;
 }

@@ -24,19 +24,21 @@ interface Selection {
   models: Model[];
   ledger: Ledger;
   /** The credits left in the Comfy account; undefined while that is not known. */
-  left: number | undefined;
+  left: () => number | undefined;
   seconds: Seconds;
   model: Model;
   select: (model: Model, seconds: Seconds) => void;
   bake?: (models: Model[], seconds: Seconds) => void;
 }
 export function picker(options: Selection) {
-  const { models, ledger, left, select, bake } = options;
+  const { models, ledger, select, bake } = options;
   const list = el("#models");
   const quote = el("#quote");
   const picked = new Set<Model>();
   let seconds = options.seconds;
+  let shownLeft: number | undefined;
   function cost() {
+    const left = (shownLeft = options.left());
     if (!bake) {
       const known = afterCost(null, left);
       quote.textContent = `${known ? `${known.words} · ` : ""}Select a model · Open a gate chip to read the provider’s terms.`;
@@ -89,6 +91,10 @@ export function picker(options: Selection) {
   el("#picker h2").textContent = bake ? "Bake-off · pick 2–12 models" : "Video model";
   render();
   panel("picker");
+  /** Draw what is left again when it was read anew, while the picker is open. */
+  return () => {
+    if (!el("#picker").hidden && options.left() !== shownLeft) cost();
+  };
 }
 
 export function failure(result: { refused: string } | { failed: string }) {

@@ -61,7 +61,8 @@ it("says why none could be opened, and nothing of one that opened or stays", asy
   expect(await said("true")).toBe("nothing");
 });
 
-it("does not hand on the folder that a nix shell deletes", () => {
+it("hands on neither the folder that a nix shell deletes nor the Comfy key", () => {
   const env = { TMPDIR: "/tmp/nix-shell.y99qyW", TEMP: "/tmp/nix-shell.y99qyW/", HOME: "/home/me" };
-  expect(lastingEnv({ ...env, TMP: "/tmp" })).toEqual({ HOME: "/home/me", TMP: "/tmp" });
+  const key = { COMFY_CLOUD_API_KEY: "a-key" };
+  expect(lastingEnv({ ...env, ...key, TMP: "/tmp" })).toEqual({ HOME: "/home/me", TMP: "/tmp" });
 });

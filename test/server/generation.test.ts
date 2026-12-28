@@ -139,13 +139,12 @@ describe("generation", () => {
       },
     } as unknown as ComfyClient;
     const generate = openGeneration({ ledger: new Ledger(1), client });
-    expect(await Promise.all([generate.balance(), generate.balance()])).toEqual([
-      { credits: 2190 },
-      { credits: 2190 },
-    ]);
+    const [one, other] = await Promise.all([generate.balance(), generate.balance()]);
+    expect(one.credits).toBeCloseTo(2190.09, 2);
+    expect(other).toBe(one);
     expect(asked).toBe(1);
     await expect(generate.balance()).rejects.toThrow("no answer");
-    expect(await generate.balance()).toEqual({ credits: 2190 });
+    expect((await generate.balance()).credits).toBeCloseTo(2190.09, 2);
   });
 
   it("lists the models and the ledger as generate gives them", async () => {

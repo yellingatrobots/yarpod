@@ -111,13 +111,17 @@ it("preserves live progress over snapshots, and lets a job that failed be gone o
 });
 it("says what a video costs in credits, and what it leaves", () => {
   expect(credited(592.02)).toBe("593 credits");
-  expect(afterCost(592.02, 2190)).toEqual({
-    words: "2,190 credits left in Comfy · 1,597 after this",
+  expect(afterCost(592.02, 2190.09)).toEqual({
+    words: "2,190 credits left in Comfy · about 1,598 after this",
     isShort: false,
   });
-  expect(afterCost(592.02, 593)?.isShort).toBe(false);
+  // $1.60 is exactly what a video of 337.60 takes, whatever either is rounded to on the screen.
+  expect(afterCost(337.6, 160 * 2.11)).toEqual({
+    words: "337 credits left in Comfy · about 0 after this",
+    isShort: false,
+  });
   expect(afterCost(592.02, 592)).toEqual({
-    words: "Not enough credits: this takes 593, and 592 are left in Comfy.",
+    words: "Not enough credits: this takes about 593, and 592 are left in Comfy.",
     isShort: true,
   });
   expect(afterCost(null, 2190)?.words).toBe("2,190 credits left in Comfy");

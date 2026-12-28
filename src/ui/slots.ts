@@ -105,6 +105,7 @@ export function slots(jobs: Jobs, actions: Actions) {
   const drawVideos = tileDrawer();
   let models: Model[] = [];
   let catalogueError = "";
+  let drawPicker = () => {};
   function workFor(d: Slotted) {
     let work = drafts.get(d.id);
     if (!work) {
@@ -274,12 +275,15 @@ export function slots(jobs: Jobs, actions: Actions) {
         ? ` · ${credited(credits)} · ${dollars(credits, jobs.ledger)}`
         : "";
     const after = afterCost(credits, jobs.left);
+    drawPicker();
     const line = el(".slot .cost");
     line.textContent = after?.words ?? "";
     line.className = after?.isShort ? "cost short" : "cost";
     button("video").textContent = work.pending.has("video")
       ? "Asking…"
       : `${making ? "Generate another" : "Generate video"}${cost}`;
+    button("video").title =
+      "An estimate from the model’s price list. Some models bill the time they took, or choose their own length.";
     button("bakeoff").textContent = work.pending.has("bakeoff") ? "Asking…" : "Bake-off…";
     const now = Date.now();
     const modelName = (id: string) => models.find((each) => each.id === id)?.name ?? id;
@@ -446,10 +450,10 @@ export function slots(jobs: Jobs, actions: Actions) {
         if (!jobs.ledger) return;
       }
       void jobs.account();
-      picker({
+      drawPicker = picker({
         models,
         ledger: jobs.ledger,
-        left: jobs.left,
+        left: () => jobs.left,
         seconds: secondsOf(d),
         model,
         select: (model, seconds) =>

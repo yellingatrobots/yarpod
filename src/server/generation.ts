@@ -187,7 +187,7 @@ export function openGeneration(options: GenerationOptions): GenerateDeps {
     balance() {
       asking ??= comfy()
         .then((account) => account.balanceCents())
-        .then((cents) => ({ credits: Math.floor((cents / 100) * CREDITS_PER_USD) }))
+        .then((cents) => ({ credits: (cents / 100) * CREDITS_PER_USD }))
         .finally(() => (asking = null));
       return asking;
     },

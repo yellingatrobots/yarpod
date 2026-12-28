@@ -1106,6 +1106,9 @@ async function start() {
     () => {
       void stills.refresh();
       void videos.refresh();
+      // A video can have ended while the server was not heard.
+      void work.balance();
+      void work.account();
       void work.refresh().then((list) => {
         if (!list) return;
         voice.adopt(list);
