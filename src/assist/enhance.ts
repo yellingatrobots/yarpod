@@ -4,7 +4,10 @@ import { object } from "./schema.ts";
 
 const schema = object({ text: { type: "string" } });
 
-/** The owner's prompt, made more explicit for the model that will receive it. */
+/**
+ * The owner's prompt carried out: what it asks for, decided and written down for the
+ * model that will receive it. It takes the place of his; the log and Undo have his words.
+ */
 export async function enhance(
   text: string,
   target: "still" | "video",
@@ -30,9 +33,8 @@ export async function enhance(
     withStill && still !== undefined
       ? await withStill(request, still)
       : await route.choices[runner](request);
-  const directions = answer.text.trim();
-  if (!directions) throw new Error("Empty Enhance answer");
+  const finished = answer.text.trim();
+  if (!finished) throw new Error("Empty Enhance answer");
   const log = { prompt: { system, user, still }, runner, model, raw, elapsedMs };
-  // Names and details survive even when the model would paraphrase them away.
-  return { text: `${text}\n\n${directions}`, log };
+  return { text: finished, log };
 }

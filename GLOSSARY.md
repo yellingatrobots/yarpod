@@ -43,7 +43,7 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Watch-down       | Watching the show as currently decided, changing decisions on the way.                                                                                |
 | Watch room       | The view built around the player.                                                                                                                     |
 | Review board     | The view that steps through decisions one at a time.                                                                                                  |
-| Enhance          | Rewriting a prompt the owner typed so a model follows it better, adding no ideas.                                                                     |
+| Enhance          | Carrying out a prompt the owner typed: what it asks for and leaves open is decided and written down, in a finished prompt that takes its place.       |
 | Gate             | A provider's refusal to depict something, most often a real person.                                                                                   |
 | Learn            | Turning the owner's corrections into reviewed edits to the proposer's instructions.                                                                   |
 | Clap             | The clapperboard closing. It marks a beat of the performance, not a segment.                                                                          |

@@ -1,4 +1,5 @@
-// Goal: preserve the owner's words and supply only the applicable context. Inspect real runner argv.
+// Goal: hand over the owner's words whole, with only the applicable context, and answer with the
+// finished prompt alone. Inspect real runner argv.
 import { existsSync } from "node:fs";
 import { mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,7 +30,7 @@ it.each(["still", "video"] as const)(
     expect(input.endsWith(original)).toBe(true);
     expect(argv.join(" ")).not.toContain(original);
     expect(argv.join(" ")).not.toContain("/private/still.jpg");
-    expect(result.text).toBe(`${original}\n\n${directions}`);
+    expect(result.text).toBe(directions);
     expect(result.log).toMatchObject({ runner: "claude", prompt: { system, user: input } });
   },
 );
@@ -48,8 +49,8 @@ it("attaches a starting frame as one argument to Codex for video only", async ()
   expect(input).toContain(system);
   expect(input.endsWith(original)).toBe(true);
   expect(argv.join(" ")).not.toContain(original);
-  expect(result.text).toContain(directions);
-  // The beats are timed over the length he chose.
+  expect(result.text).toBe(directions);
+  // The shots are fitted to the length he chose.
   await enhance(original, "video", { still, runner: "codex", seconds: 10 });
   expect((await args.last()).input).toContain("The video lasts 10 seconds.");
   await enhance(original, "still", { still, runner: "codex" });
@@ -77,9 +78,7 @@ it("removes controls from model directions and refuses oversized directions", as
     "claude",
     `console.log(JSON.stringify({structured_output:{text:'Wide.\\x1b[2K\\x07'}}))`,
   );
-  expect((await enhance(original, "video", { runner: "claude" })).text).toBe(
-    `${original}\n\nWide.`,
-  );
+  expect((await enhance(original, "video", { runner: "claude" })).text).toBe("Wide.");
   await program(
     "claude",
     `console.log(JSON.stringify({structured_output:{text:'a'.repeat(5000)}}))`,
@@ -95,9 +94,7 @@ it("rejects blank input and blank model directions", async () => {
 
 it("the CLI needs no episode and prints just the enhanced prompt", async () => {
   const args = await program("codex", codex);
-  expect(await main(["enhance", "video", original, "--runner", "codex"])).toBe(
-    `${original}\n\n${directions}`,
-  );
+  expect(await main(["enhance", "video", original, "--runner", "codex"])).toBe(directions);
   expect(await args()).not.toContain("--image");
   await expect(main(["enhance", "other", original])).rejects.toThrow(/still\|video/);
 });

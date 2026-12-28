@@ -349,7 +349,7 @@ it("gives another take of what the owner wrote when a prompt is enhanced again",
     overrides: {
       enhance: async (text) => {
         asked.push(text);
-        return { text: `${text}\n\nTake ${(take += 1)}.`, log: {} };
+        return { text: `Take ${(take += 1)}.`, log: {} };
       },
     },
   });
@@ -361,10 +361,10 @@ it("gives another take of what the owner wrote when a prompt is enhanced again",
   await put(harness, 0, written("A hand."));
   await enhance();
   await enhance();
-  expect(await prompt()).toBe("A hand.\n\nTake 2.");
-  // What he wrote into it is his: it is kept, and added to.
-  await put(harness, 3, written("A hand.\n\nTake 2, but blue."));
+  expect(await prompt()).toBe("Take 2.");
+  // What he changed in it is his: the next take is made from that.
+  await put(harness, 3, written("Take 2, but blue."));
   await enhance();
-  expect(await prompt()).toBe("A hand.\n\nTake 2, but blue.\n\nTake 3.");
-  expect(asked).toEqual(["A hand.", "A hand.", "A hand.\n\nTake 2, but blue."]);
+  expect(await prompt()).toBe("Take 3.");
+  expect(asked).toEqual(["A hand.", "A hand.", "Take 2, but blue."]);
 });

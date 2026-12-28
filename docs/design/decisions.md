@@ -47,11 +47,14 @@ owner then watches the show down and changes what he disagrees with.
    `codex exec --output-schema` give checked JSON [11].
 8. **Generation.**
    - The owner writes every prompt. yarpod shows the segment's setup (topic
-     and a few bullets of what was said). Every prompt box has Enhance, which
-     keeps his words and adds directions to them, and Undo. The directions are
-     for action: things happen, get bigger and hit, with a camera that moves;
-     nothing static and no timestamps (the owner, 2026-12-24). Enhance again
-     is another take of his words.
+     and a few bullets of what was said). Every prompt box has Enhance and
+     Undo. Enhance reads the prompt as a brief, does what it says and puts the
+     finished prompt in its place: "it should read my prompt and then do what
+     it says but make it explicit" (the owner, 2026-12-28). What he leaves open
+     is decided, and shots he asks for are written one by one, each in a place
+     of its own. It first added a paragraph under his words, which came out as
+     one scene. Nothing static and no timestamps (the owner, 2026-12-24).
+     Enhance again is another take of his words.
    - Stills: always Codex first, with satire framing; three alternates to
      choose from, or the number the owner sets, 1 to 6 (the owner,
      2026-12-23). Each alternate is one agent. The page shows every agent

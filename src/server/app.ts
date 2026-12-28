@@ -999,8 +999,8 @@ export function createApp(deps: AppDeps): App {
 
   /**
    * The owner's own words in a prompt. One that is as Enhance left it goes back
-   * to what it was made from, so that Enhance again is another take, and not
-   * directions on top of directions.
+   * to what it was made from, so that Enhance again is another take of his
+   * words, and not a rewrite of a rewrite.
    */
   function ownWords(text: string): string {
     const last = store

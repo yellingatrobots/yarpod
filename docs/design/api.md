@@ -211,7 +211,8 @@ by hand.
   from (`setupContext` in `src/core/setups.ts`).
 - `POST /api/enhance`, body
   `{ text: string; target: "still" | "video"; still?: string; decision?: string; prompt?: "stillPrompt" | "motionPrompt" | "coverPrompt" | "thumbnailPrompt" }`:
-  `{ text: string; state?: State }`, the owner's prompt made more explicit.
+  `{ text: string; state?: State }`, the finished prompt that takes the place
+  of the owner's.
   With `decision` and `prompt` the server puts it in that box and answers
   with the new `State`; 409 when the box says something else by then, and
   what was written since is kept. `undo` in the `State` has what it said
