@@ -91,17 +91,17 @@ function shortcuts(act: Dispatch) {
   document.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
     if (leavesPage(key, event)) event.preventDefault();
-    const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
-    if (dialog) {
-      if (key === "?") dialog.close();
-      return;
-    }
     const target = event.target instanceof HTMLElement ? event.target : document.body;
     const focus = focusOf(
       target.localName,
       target instanceof HTMLInputElement ? target.type : "",
       target.matches("[contenteditable]"),
     );
+    const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
+    if (dialog) {
+      if (key === "?" && focus !== "text") dialog.close();
+      return;
+    }
     if (event.ctrlKey || event.metaKey) {
       const step = historyKey(key, event, focus);
       if (step === null) return;

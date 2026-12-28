@@ -7,6 +7,7 @@ import { dollars, type Jobs } from "./jobs.ts";
 import {
   compareVideos,
   failure,
+  fileUrl,
   lengths,
   modelLabel,
   picker,
@@ -29,7 +30,7 @@ import {
 } from "./stills.ts";
 import type { State } from "./timeline.ts";
 import { bakeoffStatus, videoStatus, type VideoLists, takesOf, videoTiles } from "./videos.ts";
-import { el, enhanceLabel, errorText, esc, icon } from "./view.ts";
+import { el, enhanceLabel, errorText, esc, icon, nameOf } from "./view.ts";
 
 type Slotted = Extract<Decision, { slot: Slot }>;
 type Prompt = "stillPrompt" | "motionPrompt";
@@ -61,8 +62,18 @@ export function stillTiles(set: StillsSet) {
   });
 }
 
-function hasStill(sets: readonly StillsSet[], still: string) {
-  return sets.some((set) =>
+/** The pictures of a set alone, without what was refused or failed. */
+function pictureTiles(set: StillsSet) {
+  return set.candidates.flatMap((result, index) =>
+    result && "file" in result
+      ? [pictureTile(set, index, result, { label: `Pick ${index + 1}` })]
+      : [],
+  );
+}
+
+/** The set that a picture is of. */
+function setWith(sets: readonly StillsSet[], still: string) {
+  return sets.find((set) =>
     set.candidates.some((result) => result && "file" in result && result.file === still),
   );
 }
@@ -82,6 +93,8 @@ export function slots(jobs: Jobs, actions: Actions) {
   /** What was said in each segment, by the key of the words it was made from. */
   const setups = new Map<string, Setup | "loading" | { error: string }>();
   const drawGallery = galleryDrawer();
+  /** Whether the stills of the other places are shown: they stay so from one slot to the next. */
+  let showsElsewhere = false;
   const drawVideos = tileDrawer();
   let models: Model[] = [];
   let catalogueError = "";
@@ -100,10 +113,50 @@ export function slots(jobs: Jobs, actions: Actions) {
     const picked = models.find((model) => model.id === d.slot.model);
     return picked ?? models.find((model) => price(model, secondsOf(d)) !== null);
   }
-  /** The still he picked, while its picture is there. */
-  function stillOf(d: Slotted) {
-    const { still } = d.slot;
-    return still !== null && hasStill(actions.stills.of({ slot: d.id }), still) ? still : undefined;
+  /** The still he picked, of whatever place in the episode, while its picture is there. */
+  function stillOf({ slot: { still } }: Slotted) {
+    return still !== null && setWith(actions.stills.all, still) ? still : undefined;
+  }
+  /** What a set was made for, by the name it has now. */
+  function placeOf({ for: target }: StillsSet) {
+    if ("art" in target) return target.art === "cover" ? "Cover" : "Thumbnail";
+    const slot = actions.state().decisions.find(({ id }) => id === target.slot);
+    return slot ? nameOf(slot) : "A segment that was removed";
+  }
+  /** The pictures that were made for the other places: any of them can start a video here too. */
+  function drawElsewhere(d: Slotted, still: string | undefined) {
+    const details = el<HTMLDetailsElement>(".slot .elsewhere");
+    const others = actions.stills.all.filter(
+      (set) =>
+        !("slot" in set.for && set.for.slot === d.id) &&
+        set.candidates.some((result) => result && "file" in result),
+    );
+    const count = others.reduce((sum, set) => sum + pictureTiles(set).length, 0);
+    details.hidden = count === 0;
+    el(".slot .elsewhere summary").textContent = `Stills from elsewhere in this episode · ${count}`;
+    details.open = showsElsewhere;
+    details.ontoggle = () => {
+      if (details.open === showsElsewhere) return;
+      showsElsewhere = details.open;
+      draw();
+    };
+    // Not before he asks: there can be a hundred pictures to load.
+    if (!showsElsewhere) return;
+    const gallery = el(".slot .elsewhere .candidates");
+    drawGallery(gallery, d.id, others, pictureTiles, placeOf);
+    markPicked(gallery, others, still);
+  }
+  /** Which still a video starts from: it can be of another place, and its tile out of sight. */
+  function seedLine(d: Slotted, still: string | undefined) {
+    const set = still === undefined ? undefined : setWith(actions.stills.all, still);
+    if (still === undefined || !set) return "";
+    const isOwn = "slot" in set.for && set.for.slot === d.id;
+    const from = isOwn ? "" : ` It was made for: ${esc(placeOf(set))}.`;
+    const isSquare = "art" in set.for && set.for.art === "cover";
+    const shape = isSquare
+      ? " It is square and a video is not: the model fits it in its own way."
+      : "";
+    return `<img src="${fileUrl(still)}" alt="The still that the video starts from"><span><b>The video starts from this still.</b>${from}${shape}</span>`;
   }
   /** A pick is an edit of the slot. Nothing is generated from it before it is saved. */
   async function choose(d: Slotted, choice: Partial<Pick<Slot, "still" | "model" | "seconds">>) {
@@ -152,7 +205,15 @@ export function slots(jobs: Jobs, actions: Actions) {
     el("#stills-status").innerHTML = staleNotice(actions.stills);
     const gallery = el("#candidates");
     drawGallery(gallery, d.id, sets, stillTiles);
-    markPicked(gallery, sets, stillOf(d));
+    const still = stillOf(d);
+    markPicked(gallery, sets, still);
+    drawElsewhere(d, still);
+    const seed = el(".slot .seed");
+    const line = seedLine(d, still);
+    if (seed.dataset.line !== line) {
+      seed.innerHTML = line;
+      seed.dataset.line = line;
+    }
   }
   function draw() {
     const d = actions.selected();
@@ -193,15 +254,17 @@ export function slots(jobs: Jobs, actions: Actions) {
       : `${making ? "Generate another" : "Generate video"}${cost}`;
     button("bakeoff").textContent = work.pending.has("bakeoff") ? "Asking…" : "Bake-off…";
     const now = Date.now();
-    const nameOf = (id: string) => models.find((each) => each.id === id)?.name ?? id;
-    const tiles = videoTiles(takesOf(made, now), d.slot.video?.path ?? null, nameOf);
+    const modelName = (id: string) => models.find((each) => each.id === id)?.name ?? id;
+    const tiles = videoTiles(takesOf(made, now), d.slot.video?.path ?? null, modelName);
     drawVideos(el("#videos"), d.id, tiles);
     el("#outcome").innerHTML =
       staleNotice(actions.videos) +
       videoStatus(made) +
       bakeoffStatus(made, now) +
       (credits === null ? `<small>Choose a model that supports ${seconds}s.</small>` : "") +
-      (!still ? "<p>To make a video, pick a still: click Pick under its picture.</p>" : "") +
+      (!still
+        ? "<p>To make a video, pick a still: click Pick under its picture, here or under Stills from elsewhere.</p>"
+        : "") +
       Object.values(work.messages)
         .map((text) => `<p role="alert">${esc(text)}</p>`)
         .join("");
@@ -318,8 +381,7 @@ export function slots(jobs: Jobs, actions: Actions) {
     const { slot, candidate, seconds } = button.dataset;
     if (seconds) return choose(d, { seconds: videoSecondsOf(Number(seconds)) ?? secondsOf(d) });
     if (candidate) {
-      const sets = actions.stills.of({ slot: d.id });
-      const file = pickedFile(sets, button.dataset.job, Number(candidate));
+      const file = pickedFile(actions.stills.all, button.dataset.job, Number(candidate));
       if (file === null) return actions.notify("That picture is no longer there.");
       return choose(d, { still: file });
     }

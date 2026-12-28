@@ -1160,19 +1160,12 @@ export function createApp(deps: AppDeps): App {
       }
       // The owner's prompt goes out inside a scaffold; the log keeps both, and what makes each differ.
       const sent = deps.generate.sent({ kind, prompt, references, ...title, ...altered });
-      const before = setsBefore(target);
-      // What was told before is not told again. The first set starts with his prompt as it is.
-      const earlier = before.flatMap(({ directions }) => directions);
-      const told = { kind, count, variety, earlier, firstAsWritten: isFirstSet(before) };
-      // Variety is for other pictures of a scene: here all but the change is to stay.
-      const directions = request.from === undefined ? stillDirections(told) : [];
       const dir = inLog(await scratch("stills"));
       const from = request.from === undefined ? {} : { from: inLog(request.from) };
       const what = {
         job,
         prompt,
         sent,
-        directions,
         references,
         ...from,
         ...title,
@@ -1182,11 +1175,26 @@ export function createApp(deps: AppDeps): App {
       };
       return { type: "stills-requested" as const, ...what };
     }
-    if ("art" in target) await record({ ...(await asked()), for: target });
-    else {
+    /** What each is told, from the sets there are when the request is written: one after another. */
+    function directionsFor(place: StillsTarget): string[] {
+      // Variety is for other pictures of a scene: here all but the change is to stay.
+      if (request.from !== undefined) return [];
+      const before = setsBefore(place);
+      // What was told before is not told again. The first set starts with his prompt as it is.
+      const earlier = before.flatMap(({ directions }) => directions);
+      return stillDirections({ kind, count, variety, earlier, firstAsWritten: isFirstSet(before) });
+    }
+    if ("art" in target) {
+      const event = await asked();
+      const written = changeLast.then(() =>
+        record({ ...event, directions: directionsFor(target), for: target }),
+      );
+      changeLast = written.catch(() => undefined);
+      await written;
+    } else {
       await askFor(target.slot, async (write) => {
         const event = await asked();
-        await write((slot) => ({ ...event, for: { slot } }));
+        await write((slot) => ({ ...event, directions: directionsFor({ slot }), for: { slot } }));
       });
     }
     runStills(job);

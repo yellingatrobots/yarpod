@@ -7,6 +7,7 @@
 // also after the folder was moved.
 import { chmod, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { isFirstSet } from "../../src/core/generation.ts";
 import { VARIETY_OFF } from "../../src/core/variety.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STILLS_COUNT_MAX } from "../../src/core/rules.ts";
@@ -424,8 +425,10 @@ describe("a server that was stopped", () => {
     const file = candidate && "file" in candidate ? candidate.file : "";
     await rm(file);
     expect((await listed(again))[2]!.candidates).toEqual([
-      { failed: `its picture is no longer at ${file}` },
+      { failed: `its picture is no longer at ${file}`, lost: true },
     ]);
+    // The page has what it takes to say, as the server does, that this place had its first.
+    expect(isFirstSet((await listed(again)).slice(2))).toBe(false);
   });
 
   it("goes on with the sets it broke off: only the agents that had not ended run again", async () => {
@@ -517,6 +520,17 @@ it("gives each alternate another direction, the next set too, and a restart the 
   });
   await again.handed(3);
   expect(again.sets.map(({ request }) => request.directions)).toEqual([first, second, other]);
+});
+
+it("makes one first of two sets that are asked for at once", async () => {
+  const { generate } = byHand();
+  const harness = await withSlots(generate);
+  for (const target of ["slots/seg-1", "art/cover"]) {
+    await Promise.all([1, 2].map(() => ask(harness, "A hand.", 1, target)));
+    const asked = (await logged(harness)).filter(({ type }) => type === "stills-requested");
+    const told = asked.slice(-2).map((event) => (event.directions as string[])[0] === "");
+    expect(told).toEqual([true, false]);
+  }
 });
 
 it("starts each place with the prompt as written, and again only while it has no picture", async () => {

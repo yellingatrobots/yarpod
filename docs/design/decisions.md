@@ -74,6 +74,10 @@ owner then watches the show down and changes what he disagrees with.
      it, for a prompt that he changed. Assumed: it holds for the stills of
      bumpers and the closing as for the cover and the thumbnail, which have
      the same setting.
+   - A video can start from any still that was made for the episode, not only
+     from those of its own slot (the owner, 2026-12-28): the cover's, the
+     thumbnail's, another slot's, or one of a segment that is gone. A pick
+     makes no copy: the still stays with the place it was made for.
    - Video: Comfy Cloud, quality first. Every model picker shows each
      model's gate. A bake-off view runs one still through any models the
      owner ticks.

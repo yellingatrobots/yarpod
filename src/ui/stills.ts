@@ -241,8 +241,9 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
     try {
       const asked = { job, index: Number(candidate), prompt, count: many.valueAsNumber };
       if (!(await alter(asked))) return;
-      drafts.delete(from);
-      dialog.close();
+      // He can have gone on typing, or to another picture, while it was asked for.
+      if (drafts.get(from)?.trim() === prompt) drafts.delete(from);
+      if (source === from && box.value.trim() === prompt) dialog.close();
     } finally {
       ask.disabled = false;
     }
@@ -358,6 +359,8 @@ export function galleryDrawer() {
     owner: string,
     sets: readonly StillsSet[],
     tilesOf: (set: StillsSet) => readonly string[],
+    /** What a set is for, where the gallery has those of more than one place. */
+    placeOf?: (set: StillsSet) => string,
   ) {
     let shown = sections.get(gallery);
     if (shown?.owner !== owner) {
@@ -371,7 +374,8 @@ export function galleryDrawer() {
       if (gallery.children[index] !== section)
         gallery.insertBefore(section, gallery.children[index] ?? null);
       const [status, , tiles] = section.children;
-      status!.innerHTML = stillsStatus(set, Date.now());
+      const place = placeOf ? `<b>${esc(placeOf(set))}</b> · ` : "";
+      status!.innerHTML = place + stillsStatus(set, Date.now());
       drawTiles(tiles as HTMLElement, set.job, tilesOf(set));
     }
     while (gallery.children.length > sets.length) gallery.lastElementChild!.remove();
@@ -407,6 +411,10 @@ export function stillSets(notify: (message: string) => void, preference: CountPr
     of(target: StillsTarget) {
       const key = keyOf(target);
       return sets.list.filter((set) => keyOf(set.for) === key);
+    },
+    /** Every set of the episode, the newest first. */
+    get all() {
+      return sets.list;
     },
     /** The set of a job, when it is there. */
     set: (job: string) => sets.list.find((set) => set.job === job),

@@ -112,6 +112,8 @@ function slotEditor(d: Extract<Decision, { slot: Slot }>) {
     <div class="stills-ask"><button class="soft" data-slot="stills"></button>${countField(STILLS_COUNT_DEFAULT)}</div>${planField('data-slot="plain"')}${VARIETY_FIELD}
     <p id="stills-status" class="stills-status" role="status"></p>
     <div id="candidates"></div>
+    <details class="elsewhere"><summary></summary><div class="candidates"></div></details>
+    <div class="seed"></div>
     ${prompt("motionPrompt", "Motion prompt")}
     <div class="row"><b>Video length</b><div id="seconds"></div></div>
     <button class="soft" data-slot="models"></button>

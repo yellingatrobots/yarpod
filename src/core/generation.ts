@@ -19,7 +19,8 @@ export type StillCandidate =
   | { readonly file: string; readonly reply: string }
   /** The model's words. */
   | { readonly refused: string }
-  | { readonly failed: string };
+  /** `lost`: there was a picture, and its file is gone. */
+  | { readonly failed: string; readonly lost?: true };
 
 /** `waiting` until its turn comes; `interrupted` when the server stopped before it ended. */
 export type WorkState = "waiting" | "running" | "done" | "failed" | "interrupted";
@@ -62,7 +63,9 @@ export function isFirstSet(sets: readonly Pick<StillsSet, "state" | "candidates"
     ({ state, candidates }) =>
       state === "waiting" ||
       state === "running" ||
-      candidates.some((candidate) => candidate !== null && "file" in candidate),
+      candidates.some(
+        (candidate) => candidate !== null && ("file" in candidate || "lost" in candidate),
+      ),
   );
 }
 

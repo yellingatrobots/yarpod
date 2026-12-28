@@ -65,7 +65,7 @@ async function shown(
   const file = pathFromLog(dir, candidate.file);
   const at = filed.get(file);
   if (await isFile(file)) return { ...candidate, file, ...(at === undefined ? {} : { filed: at }) };
-  return { failed: `its picture is no longer at ${file}` };
+  return { failed: `its picture is no longer at ${file}`, lost: true as const };
 }
 
 const stemOf = (path: string): string => basename(path, extname(path));

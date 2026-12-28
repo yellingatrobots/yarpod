@@ -91,7 +91,10 @@ async function panel(chosen: number) {
     count: chosen,
     variety: VARIETY_RANDOM,
     stale: undefined,
-    of: () => shown.sets,
+    get all() {
+      return shown.sets;
+    },
+    of: () => shown.sets.filter(({ for: place }) => "slot" in place && place.slot === segment.id),
     take: () => true,
     refresh: async () => void (shown.reads += 1),
   } as unknown as StillSets;
@@ -202,6 +205,28 @@ it("saves a pick, a length and a model in the slot, so that a page loaded again 
       },
     },
   ]);
+});
+
+it("starts a video from a still of any place, and says which it is", async () => {
+  const { click, shown, starts, text, slotNow } = await panel(3);
+  const cover: StillsSet = { ...setOf("stills-1", "cover_1"), for: { art: "cover" } };
+  const gone: StillsSet = { ...setOf("stills-2", "gone_1"), for: { slot: "segment-99" } };
+  shown.sets = [
+    gone,
+    { ...cover, candidates: [{ refused: "No." }, picture("cover_2")] },
+    { ...setOf("stills-3", "x"), for: { art: "thumbnail" }, candidates: [{ failed: "No." }] },
+  ];
+  await click({ candidate: "1", job: "stills-1" });
+  expect(slotNow().still).toBe("/state/generated/cover_2.png");
+  // Two pictures: what was refused or failed is none.
+  expect(text(".slot .elsewhere summary").textContent).toBe(
+    "Stills from elsewhere in this episode · 2",
+  );
+  expect(text(".slot .seed").innerHTML).toContain("It was made for: Cover. It is square");
+  await click({ slot: "video" });
+  expect(starts[0]?.body).toMatchObject({ still: "/state/generated/cover_2.png" });
+  await click({ candidate: "0", job: "stills-2" });
+  expect(text(".slot .seed").innerHTML).toContain("A segment that was removed");
 });
 
 it("says from the server's list what is being made, and how the last video ended", async () => {

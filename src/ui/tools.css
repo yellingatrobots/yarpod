@@ -615,6 +615,8 @@ meter::-moz-meter-bar {
   margin-bottom: 10px;
   max-width: 94vw;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 12px;
   padding: 6px 8px 6px 14px;
@@ -625,8 +627,6 @@ meter::-moz-meter-bar {
   flex: none;
 }
 #large:has(form:not([hidden])) div {
-  flex-wrap: wrap;
-  justify-content: flex-end;
   width: min(820px, 94vw);
 }
 #large .style {
@@ -1077,6 +1077,33 @@ meter::-moz-meter-bar {
 }
 #artwork .cast {
   margin-bottom: 8px;
+}
+/* The still that a video starts from, wherever it was made. */
+.seed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.seed:empty {
+  display: none;
+}
+.seed img {
+  flex: none;
+  width: 92px;
+  aspect-ratio: 16/9;
+  object-fit: contain;
+  background: var(--base);
+  border-radius: 4px;
+}
+.seed b {
+  color: var(--ink);
+}
+.elsewhere > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
 }
 .stills-plan {
   display: flex;
