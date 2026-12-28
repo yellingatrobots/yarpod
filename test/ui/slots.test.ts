@@ -8,6 +8,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { defaultCutAudio, emptySlot } from "../../src/core/index.ts";
 import type { Decision, SegmentDecision } from "../../src/core/types.ts";
+import { VARIETY_OFF, VARIETY_RANDOM } from "../../src/core/variety.ts";
 import type { Model, StillsSet } from "../../src/ui/api.ts";
 import type { Jobs } from "../../src/ui/jobs.ts";
 import { slots } from "../../src/ui/slots.ts";
@@ -88,6 +89,7 @@ async function panel(chosen: number) {
   // Only what the panel may use. It has no way here to change the chosen number.
   const stills = {
     count: chosen,
+    variety: VARIETY_RANDOM,
     stale: undefined,
     of: () => shown.sets,
     take: () => true,
@@ -133,13 +135,21 @@ it("asks for the number of stills that was in the box at the click, and leaves t
     {
       kind: "stills",
       url: "/api/slots/segment-10/stills",
-      body: { prompt: "A hand lifts a robot.", count: 6 },
+      body: { prompt: "A hand lifts a robot.", count: 6, variety: VARIETY_RANDOM },
     },
   ]);
   // The set is in the log: the page reads it from there.
   expect(shown.reads).toBe(1);
   expect(stills.count).toBe(1);
   expect(notes).toEqual([]);
+});
+
+it("asks for one still of the prompt as written, whatever the count and the variety are", async () => {
+  const { click, starts } = await panel(4);
+  await click({ slot: "plain" }, 4);
+  expect(starts.map(({ body }) => body)).toEqual([
+    { prompt: "A hand lifts a robot.", count: 1, variety: VARIETY_OFF },
+  ]);
 });
 
 it.each([undefined, 0, 7, 2.5, Number.NaN])(

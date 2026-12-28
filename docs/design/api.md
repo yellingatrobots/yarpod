@@ -257,7 +257,10 @@ interface ModelView {
   asked for, also for one slot: two are made at once and the others wait.
   `variety` has for each of `film`, `moment`, `camera`, `colours`, `people` and
   `robots` either `off`, `random` or the name of an entry of its list
-  (`src/core/variety.ts`); all are random when it is left out.
+  (`src/core/variety.ts`); all are random when it is left out. The first still
+  of the first set of a slot, or of the cover or the thumbnail, is the prompt as
+  it is written, whatever `variety` says. A set is the first while no set of that
+  place has made a picture and none is under way.
   The job's `result` is
   `{ candidates: ({ file: string; reply: string } | { refused: string } | { failed: string })[] }`:
   `refused` carries the model's words, `failed` what went wrong with that

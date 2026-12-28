@@ -6,7 +6,7 @@
 import { fc, test } from "@fast-check/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import { STILLS_COUNT_MAX } from "../../src/core/rules.ts";
-import { VARIETY_RANDOM } from "../../src/core/variety.ts";
+import { VARIETY_OFF, VARIETY_RANDOM } from "../../src/core/variety.ts";
 import type { Candidate, StillsSet } from "../../src/ui/api.ts";
 import { stillTiles } from "../../src/ui/slots.ts";
 import { StandInNode } from "./nodes.ts";
@@ -14,6 +14,7 @@ import {
   arrowTo,
   galleryDrawer,
   pickedFile,
+  planOf,
   stillSets,
   stillsBusy,
   stillsStatus,
@@ -475,3 +476,24 @@ test.prop([fc.integer({ min: 1, max: 30 }), fc.nat(), fc.array(fc.constantFrom(1
     expect(arrowTo("Enter", from, count)).toBeNull();
   },
 );
+
+it("says what the next set will be, and offers one as written after the first", () => {
+  const plan = (sets: StillsSet[], count: number, variety = VARIETY_RANDOM) =>
+    planOf(sets, count, variety);
+  expect(plan([], 1).words).toBe(
+    "The first is your prompt as written. The next ones follow Variety.",
+  );
+  expect(plan([], 2).words).toContain("The other one follows Variety.");
+  expect(plan([], 3)).toEqual({
+    words: "The first is your prompt as written. The other 2 follow Variety.",
+    offersPlain: false,
+  });
+  const later = { words: "Each follows Variety.", offersPlain: true };
+  expect(plan([setOf([null], "running")], 3)).toEqual(later);
+  expect(plan([setOf([picture], "done")], 3)).toEqual(later);
+  expect(plan([setOf([null], "interrupted")], 3).offersPlain).toBe(false);
+  expect(plan([setOf([picture], "done")], 3, VARIETY_OFF)).toEqual({
+    words: "",
+    offersPlain: false,
+  });
+});

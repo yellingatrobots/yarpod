@@ -52,6 +52,20 @@ export interface StillsSet {
   readonly files: { readonly dir: string; readonly name: string } | null;
 }
 
+/**
+ * Whether the next set of a place is its first: no set made it a picture, and none is still
+ * at work on one. The first still of that set is the prompt as it is written, and variety is
+ * for the others and for every set after it. `sets` are the ones of that place.
+ */
+export function isFirstSet(sets: readonly Pick<StillsSet, "state" | "candidates">[]): boolean {
+  return !sets.some(
+    ({ state, candidates }) =>
+      state === "waiting" ||
+      state === "running" ||
+      candidates.some((candidate) => candidate !== null && "file" in candidate),
+  );
+}
+
 /** How a video ended: in its slot, refused in the model's words, or failed. */
 export type VideoOutcome =
   | { readonly file: string; readonly credits: number | null }

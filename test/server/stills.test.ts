@@ -490,7 +490,7 @@ it("gives each alternate another direction, the next set too, and a restart the 
   const harness = await withSlots(generate);
   const vary = (variety: object) =>
     postJson(`${harness.url}/api/slots/seg-1/stills`, { prompt: "A hand.", count: 3, variety });
-  await ask(harness, "A hand.", 3);
+  await ask(harness, "A hand.", 4);
   await handed(1);
   await vary({ ...VARIETY_OFF, film: "Pirate film", camera: "random" });
   await handed(2);
@@ -498,12 +498,13 @@ it("gives each alternate another direction, the next set too, and a restart the 
   await handed(3);
   expect((await vary({ film: "random" })).status).toBe(400);
   const [first, second, other] = sets.map(({ request }) => request.directions!);
-  // Very different unless he says otherwise.
-  expect(new Set(first).size).toBe(3);
+  // His prompt as written, and then very different unless he says otherwise.
+  expect(first![0]).toBe("");
+  expect(new Set(first).size).toBe(4);
   expect(other).toEqual(["", "", ""]);
   // The page is told what each was made with.
   const styles = (await listed(harness)).toReversed().map((set) => set.styles);
-  expect(styles[0]!.every((style) => Object.keys(style).length === 6)).toBe(true);
+  expect(styles[0]!.map((style) => Object.keys(style).length)).toEqual([0, 6, 6, 6]);
   expect(styles[1]!.map(({ film }) => film)).toEqual(Array(3).fill("Pirate film"));
   expect(new Set(styles[1]!.map(({ camera }) => camera)).size).toBe(3);
   expect(styles[2]).toEqual([{}, {}, {}]);
@@ -516,6 +517,29 @@ it("gives each alternate another direction, the next set too, and a restart the 
   });
   await again.handed(3);
   expect(again.sets.map(({ request }) => request.directions)).toEqual([first, second, other]);
+});
+
+it("starts each place with the prompt as written, and again only while it has no picture", async () => {
+  const { sets, handed, generate } = byHand();
+  const harness = await withSlots(generate);
+  await ask(harness, "A hand.", 1);
+  await handed(1);
+  // Another place has a first of its own, and one that is under way counts.
+  await ask(harness, "A hand.", 2, "art/cover");
+  await handed(2);
+  await ask(harness, "A hand.", 1);
+  await handed(3);
+  const written = () =>
+    sets.map(({ request }) => request.directions!.map((direction) => direction === ""));
+  expect(written()).toEqual([[true], [true, false], [false]]);
+  // Every one of the slot was refused: the next is a first again.
+  sets[0]!.end(0, { kind: "refused", words: "No." });
+  sets[2]!.end(0, { kind: "refused", words: "No." });
+  await jobEnd(harness, "stills-r1-1");
+  await jobEnd(harness, "stills-r1-3");
+  await ask(harness, "A hand.", 2);
+  await handed(4);
+  expect(written()[3]).toEqual([true, false]);
 });
 
 it("gives the model the picture of each character that the prompt names: plush ones for the cover", async () => {

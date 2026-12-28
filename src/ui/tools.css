@@ -583,25 +583,37 @@ meter::-moz-meter-bar {
 .tiles .still button[data-candidate]:is(:hover, [aria-pressed="true"]) {
   color: var(--accent);
 }
+/* The picture has all the room that the bar under it leaves: nothing lies over it. */
 #large {
   padding: 0;
   max-width: none;
   max-height: none;
+  width: 100vw;
+  height: 100dvh;
   border: 0;
   background: none;
+  overflow: hidden;
+}
+#large[open] {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 10px;
 }
 #large::backdrop {
   background: #050508e6;
 }
-#large > button {
-  padding: 0;
+#large > button,
+#large > button:hover {
+  background: none;
+  padding: 10px 10px 0;
+  min-width: 0;
+  min-height: 0;
   cursor: zoom-out;
 }
 #large div {
-  position: fixed;
-  bottom: 14px;
-  left: 50%;
-  translate: -50%;
+  justify-self: center;
+  margin-bottom: 10px;
+  max-width: 94vw;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -626,7 +638,7 @@ meter::-moz-meter-bar {
   gap: 10px;
   flex: 1 0 100%;
 }
-#large form[hidden] {
+#large :is(form, img, video, .alter)[hidden] {
   display: none;
 }
 #large textarea {
@@ -647,8 +659,9 @@ meter::-moz-meter-bar {
   cursor: pointer;
 }
 #large :is(img, video) {
-  width: 96vw;
-  height: 96vh;
+  display: block;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
 }
 .tiles span {
@@ -1065,6 +1078,24 @@ meter::-moz-meter-bar {
 #artwork .cast {
   margin-bottom: 8px;
 }
+.stills-plan {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.stills-plan[hidden],
+.stills-plan [hidden] {
+  display: none;
+}
+.stills-plan button {
+  flex: none;
+  padding: 5px 9px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+}
 .variety {
   font-size: 13px;
   color: var(--muted);
@@ -1107,7 +1138,8 @@ meter::-moz-meter-bar {
   color: var(--muted);
   font-size: 13px;
 }
-#large .like {
+#large :is(.like, .alter) {
+  flex: none;
   cursor: pointer;
   border: 1px solid var(--line);
 }

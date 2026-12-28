@@ -1,5 +1,6 @@
 import { BUMPER_SECONDS_DEFAULT, CLOSING_SECONDS_DEFAULT, videoSecondsOf } from "../core/rules.ts";
 import type { Decision, Slot } from "../core/types.ts";
+import { VARIETY_OFF, type Variety } from "../core/variety.ts";
 import { setupContext, type Setup } from "../core/setups.ts";
 import { get, post, type Model, type StillsSet } from "./api.ts";
 import { dollars, type Jobs } from "./jobs.ts";
@@ -16,11 +17,13 @@ import { staleNotice } from "./reader.ts";
 import {
   agentTile,
   COUNT_HELP,
+  drawPlan,
   galleryDrawer,
   tileDrawer,
   generateLabel,
   pickedFile,
   pictureTile,
+  planOf,
   validCount,
   type StillSets,
 } from "./stills.ts";
@@ -137,6 +140,8 @@ export function slots(jobs: Jobs, actions: Actions) {
     const asking = work.pending.has("stills");
     button.disabled = asking || work.pending.has("stillPrompt");
     button.textContent = generateLabel(actions.stills.count, asking);
+    const plan = planOf(sets, actions.stills.count, actions.stills.variety);
+    drawPlan((selector) => el(`.slot ${selector}`), plan, button.disabled);
     const count = el<HTMLInputElement>('.slot [name="stillCount"]');
     if (document.activeElement !== count) count.value = String(actions.stills.count);
     count.onchange = (event) => {
@@ -264,9 +269,9 @@ export function slots(jobs: Jobs, actions: Actions) {
     d: Slotted,
     work: Work,
     kind: Generation,
-    asked: { choices?: Model[]; count?: number; seconds?: Seconds } = {},
+    asked: { choices?: Model[]; count?: number; seconds?: Seconds; variety?: Variety } = {},
   ) {
-    const { choices, seconds = secondsOf(d) } = asked;
+    const { choices, seconds = secondsOf(d), variety = actions.stills.variety } = asked;
     const still = stillOf(d);
     const model = modelOf(d);
     if (work.pending.has(kind)) return;
@@ -284,7 +289,7 @@ export function slots(jobs: Jobs, actions: Actions) {
       kind === "bakeoff" ? "/api/bakeoff" : `/api/slots/${encodeURIComponent(d.id)}/${kind}`;
     const body =
       kind === "stills"
-        ? { prompt, count, variety: actions.stills.variety }
+        ? { prompt, count, variety }
         : {
             prompt,
             still,
@@ -320,6 +325,7 @@ export function slots(jobs: Jobs, actions: Actions) {
     }
     if (slot === "setup") return setup(d);
     if (slot === "stillPrompt" || slot === "motionPrompt") return enhance(d, work, slot);
+    if (slot === "plain") return generate(d, work, "stills", { count: 1, variety: VARIETY_OFF });
     if (slot === "stills" || slot === "video") return generate(d, work, slot, { count });
     if (slot === "pick") {
       const { job, model } = button.dataset;

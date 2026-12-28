@@ -24,7 +24,7 @@ import { framingRows } from "./framing.ts";
 import { isEdge, picks, type Edge } from "./keys.ts";
 import { listenControls, rollControls } from "./listening.ts";
 import { VARIETY_FIELD } from "./variety.ts";
-import { countField } from "./stills.ts";
+import { countField, planField } from "./stills.ts";
 import { stingRow } from "./sting.ts";
 import { openingOf, type State } from "./timeline.ts";
 import { positionBox, takeTyped } from "./typed.ts";
@@ -109,7 +109,7 @@ function slotEditor(d: Extract<Decision, { slot: Slot }>) {
   return `<section id="voice" aria-label="Voice-over"></section>
     ${slot.voiceOver && !trimOf(d) ? `<section class="listen">${rollControls()}</section>` : ""}
     <section class="slot"><div id="setup"></div>${prompt("stillPrompt", "Still prompt")}
-    <div class="stills-ask"><button class="soft" data-slot="stills"></button>${countField(STILLS_COUNT_DEFAULT)}</div>${VARIETY_FIELD}
+    <div class="stills-ask"><button class="soft" data-slot="stills"></button>${countField(STILLS_COUNT_DEFAULT)}</div>${planField('data-slot="plain"')}${VARIETY_FIELD}
     <p id="stills-status" class="stills-status" role="status"></p>
     <div id="candidates"></div>
     ${prompt("motionPrompt", "Motion prompt")}

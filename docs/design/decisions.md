@@ -66,6 +66,14 @@ owner then watches the show down and changes what he disagrees with.
      (`src/core/variety.ts`). Each is off, random, or one he picks. With all
      off a still is his prompt as written. The image model has no seed and no
      temperature. Nothing is banned: that is his to say in the prompt.
+   - The first still that is made for a place is his prompt as written, and
+     the others of that set and of every later one follow the setting (the
+     owner, 2026-12-28: "one generated the first time with no "randomness"
+     and the addtional ones to conform to the setting"). A line under Generate
+     says which it will be. After the first set it has One as written beside
+     it, for a prompt that he changed. Assumed: it holds for the stills of
+     bumpers and the closing as for the cover and the thumbnail, which have
+     the same setting.
    - Video: Comfy Cloud, quality first. Every model picker shows each
      model's gate. A bake-off view runs one still through any models the
      owner ticks.
@@ -159,6 +167,10 @@ owner then watches the show down and changes what he disagrees with.
 - Each has the show's title besides, unless its box in the Art panel is off
   (the owner: "a checkbox in the art panel that is checked by default"). The
   prompt stays as he wrote it. Alter adds no title by itself.
+
+- The large view shows a picture whole (the owner, 2026-12-28: "the follow up
+  dialog obscures the image"). Its bar is under the picture. The box for what
+  to change is hidden until Alter, there or under the thumbnail, or `A`.
 
 ### Save (2026-12-27)
 

@@ -2,7 +2,8 @@
 // projects them from the event log. Nothing of a set is kept only in this
 // page, so a page loaded again, or one that missed an event, still shows it.
 import { STILLS_COUNT_MAX } from "../core/rules.ts";
-import type { Variety } from "../core/variety.ts";
+import { isFirstSet } from "../core/generation.ts";
+import { OFF, VARIETY_PARTS, type Variety } from "../core/variety.ts";
 import type { StillsSet, StillsTarget } from "./api.ts";
 import { elapsed, reader } from "./reader.ts";
 import { fileUrl } from "./models.ts";
@@ -43,6 +44,42 @@ export function generateLabel(count: number, asking: boolean) {
   return `Generate ${count} ${count === 1 ? "still" : "stills"}`;
 }
 
+/** Under the button that generates: what it makes, and one more of the prompt as it is written. */
+export const planField = (button: string) =>
+  `<p class="stills-plan"><span></span><button ${button} title="One still of your prompt as it is now, without Variety">One as written</button></p>`;
+
+/**
+ * What the next set will be. The first set of a place starts with the prompt as written;
+ * nothing is said while variety is off, when they all are.
+ */
+export function planOf(
+  sets: readonly StillsSet[],
+  count: number,
+  variety: Variety,
+): { words: string; offersPlain: boolean } {
+  if (VARIETY_PARTS.every((part) => variety[part] === OFF))
+    return { words: "", offersPlain: false };
+  if (!isFirstSet(sets)) return { words: "Each follows Variety.", offersPlain: true };
+  const others =
+    count === 1
+      ? "The next ones follow"
+      : `The other ${count === 2 ? "one follows" : `${count - 1} follow`}`;
+  return { words: `The first is your prompt as written. ${others} Variety.`, offersPlain: false };
+}
+
+/** `find` gives an element of the place the plan is for. */
+export function drawPlan(
+  find: (selector: string) => HTMLElement,
+  plan: ReturnType<typeof planOf>,
+  disabled: boolean,
+) {
+  find(".stills-plan").hidden = plan.words === "";
+  find(".stills-plan span").textContent = plan.words;
+  const button = find(".stills-plan button") as HTMLButtonElement;
+  button.hidden = !plan.offersPlain;
+  button.disabled = disabled;
+}
+
 const day = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -76,7 +113,11 @@ export function pictureTile(
   take: { label: string; pressed?: boolean; disabled?: boolean },
 ) {
   const { label, pressed = false, disabled = false } = take;
-  return `<div class="still"><button data-large data-style="${esc(JSON.stringify(set.styles?.[index] ?? {}))}" aria-label="Show still ${index + 1} large" title="Show large">
+  const style = set.styles?.[index];
+  // A still that was altered was told what to change, and one from before 2026-12-24 is not known.
+  const isWritten = set.from === undefined && style !== undefined && styleLine(style) === "";
+  const caption = isWritten ? ' data-caption="Your prompt as written"' : "";
+  return `<div class="still"><button data-large${caption} data-style="${esc(JSON.stringify(style ?? {}))}" aria-label="Show still ${index + 1} large" title="Show large">
       <img src="${fileUrl(picture.file)}" alt="Still ${index + 1}"></button>
       <button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="${pressed}" ${disabled ? "disabled " : ""}title="${esc(picture.reply)}"><b>${label}</b></button>
       <button data-alter title="Change something in this still">Alter</button></div>`;
@@ -116,6 +157,13 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
   const box = el<HTMLTextAreaElement>("#large textarea");
   const many = el<HTMLInputElement>("#large form input");
   const ask = el<HTMLButtonElement>("#large form button");
+  const alterButton = el<HTMLButtonElement>("#large .alter");
+  /** Show or hide where he says what to change: the picture has its room while it is hidden. */
+  function ready(open: boolean) {
+    form.hidden = !open;
+    alterButton.setAttribute("aria-expanded", String(open));
+    if (open) box.focus();
+  }
   /** What was typed for each picture and not asked for yet. */
   const drafts = new Map<string, string>();
   const styleOf = (button: HTMLElement) => JSON.parse(button.dataset.style ?? "{}") as Style;
@@ -137,7 +185,9 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
     const media = mediaOf(button);
     shown = button;
     source = media.src;
-    form.hidden = !button.parentElement?.querySelector("[data-alter]");
+    // It stays open from one still to the next. A video cannot be altered.
+    alterButton.hidden = !button.parentElement?.querySelector("[data-alter]");
+    if (alterButton.hidden) ready(false);
     box.value = drafts.get(source) ?? "";
     rest();
     const moves = media instanceof HTMLVideoElement;
@@ -177,7 +227,7 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
     many.value = String(countNow());
     dialog.showModal();
     show(button);
-    if (clicked.matches("[data-alter]")) box.focus();
+    ready(clicked.matches("[data-alter]"));
   };
   document.addEventListener("click", open, { capture: true });
   box.oninput = () => drafts.set(source, box.value);
@@ -198,7 +248,12 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
     }
   };
   dialog.onclick = (event) => {
-    if (event.target instanceof Element && event.target.closest("form")) return;
+    if (event.target instanceof Element) {
+      if (event.target.closest(".alter")) return ready(form.hidden !== false);
+      // In the bar only its buttons do something; anywhere else a click closes.
+      if (event.target.closest("form")) return;
+      if (event.target.closest("#large > div") && !event.target.closest("button")) return;
+    }
     dialog.close();
     if (event.target === take && shown) takeOf(shown).click();
     if (event.target === more && shown) like(styleOf(shown));
@@ -212,12 +267,25 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
       }
       return;
     }
+    const isPlain = !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (event.key.toLowerCase() === "a" && isPlain && !alterButton.hidden) {
+      event.preventDefault();
+      if (!event.repeat) ready(form.hidden !== false);
+      return;
+    }
     const buttons = all();
     const at = buttons.findIndex((button) => mediaOf(button).src === source);
     const next = arrowTo(event.key, at, buttons.length);
     if (next === null) return;
     event.preventDefault();
     show(buttons[next]!);
+  };
+  // Escape in the box hides the box, with what was typed kept; the next one closes.
+  dialog.oncancel = (event) => {
+    if (form.hidden) return;
+    event.preventDefault();
+    ready(false);
+    picture.closest("button")!.focus();
   };
   // The page goes on at the one he ended on, with its Pick beside it.
   dialog.onclose = () => {
@@ -328,6 +396,8 @@ export function stillSets(notify: (message: string) => void, preference: CountPr
   return {
     refresh: sets.refresh,
     changed: (listener: () => void) => sets.changed(listener),
+    /** The owner set the variety: what the next set will be is drawn again. */
+    tell: () => sets.tell(),
     what: sets.what,
     /** Why the list could not be read again, when it could not: it may be out of date. */
     get stale() {

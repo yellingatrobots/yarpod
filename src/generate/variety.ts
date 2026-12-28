@@ -60,6 +60,8 @@ export interface VarietyRequest {
   readonly kind: StillKind;
   readonly count: number;
   readonly variety: Variety;
+  /** Whether the first of them is the prompt as it is written, whatever the variety. */
+  readonly firstAsWritten?: boolean;
   /** What the stills made before for the same place were told: they are not told it again while there is other. */
   readonly earlier: readonly string[];
   readonly random?: Random;
@@ -67,6 +69,10 @@ export interface VarietyRequest {
 
 /** What each still of a set is told, by its place; "" is the prompt as it is written. */
 export function stillDirections(request: VarietyRequest): string[] {
+  if (request.firstAsWritten === true && request.count > 0) {
+    const others = { ...request, count: request.count - 1, firstAsWritten: false };
+    return ["", ...stillDirections(others)];
+  }
   const { kind, count, variety, earlier, random = Math.random } = request;
   const told = VARIETY_PARTS.flatMap((part) => {
     const chosen = variety[part];

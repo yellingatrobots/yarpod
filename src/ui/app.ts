@@ -331,7 +331,10 @@ async function start() {
     get variety() {
       return varietyNow();
     },
-    prefer: (chosen) => at.prefer("stillsVariety", chosen),
+    prefer(chosen) {
+      at.prefer("stillsVariety", chosen);
+      stills.tell();
+    },
   });
   // A video of a series plays, without its sound, for as long as the mouse is on it.
   for (const [type, on] of [

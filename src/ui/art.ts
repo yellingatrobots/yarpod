@@ -1,6 +1,7 @@
 import { ART_ID, emptyArt } from "../core/defaults.ts";
 import type { Undo } from "../core/editor.ts";
 import { SHOW_TITLE } from "../core/rules.ts";
+import { VARIETY_OFF } from "../core/variety.ts";
 import type { ArtDecision, Decision } from "../core/types.ts";
 import { get, post, type StillsSet } from "./api.ts";
 import { CAST_LINE, castMark } from "./cast.ts";
@@ -9,9 +10,12 @@ import { failure, fileUrl } from "./models.ts";
 import {
   agentTile,
   countField,
+  drawPlan,
   generateLabel,
   pickedFile,
   pictureTile,
+  planField,
+  planOf,
   galleryDrawer,
   type StillSets,
 } from "./stills.ts";
@@ -96,7 +100,7 @@ function partMarkup(kind: ArtKind, count: number) {
     <button data-art-act="enhance">${enhanceLabel(false)}</button><button data-art-act="undo">Undo</button></div>
     <textarea id="${id}" maxlength="20000" rows="2" ${castMark(kind === "cover" ? "plushies" : "normal")}></textarea>${CAST_LINE}
     <label class="art-title" title="Pictures that are there already do not change: Alter adds it to one"><input type="checkbox" name="showTitle"> Title “${SHOW_TITLE}” in the picture</label>
-    <div class="stills-ask"><button class="soft" data-art-act="stills"></button>${countField(count)}</div>${VARIETY_FIELD}
+    <div class="stills-ask"><button class="soft" data-art-act="stills"></button>${countField(count)}</div>${planField('data-art-act="plain"')}${VARIETY_FIELD}
     <p class="stills-status stale-stills" role="status"></p>
     <div class="candidates"></div><p class="message" role="status"></p></section>`;
 }
@@ -159,6 +163,9 @@ export function art(jobs: Jobs, actions: ArtActions) {
     const asking = part.pending.has("stills");
     button("stills").disabled = enhancing || asking;
     button("stills").textContent = generateLabel(actions.stills.count, asking);
+    const sets = actions.stills.of({ art: kind });
+    const plan = planOf(sets, actions.stills.count, actions.stills.variety);
+    drawPlan((selector) => within(kind, selector), plan, enhancing || asking);
     const count = within<HTMLInputElement>(kind, '[name="stillCount"]');
     if (document.activeElement !== count) count.value = String(actions.stills.count);
     within<HTMLInputElement>(kind, '[name="showTitle"]').checked = actions.title(kind);
@@ -168,7 +175,7 @@ export function art(jobs: Jobs, actions: ArtActions) {
       within(kind, ".filed").innerHTML = filed;
       shown.set(kind, filed);
     }
-    drawGallery(within(kind, ".candidates"), kind, actions.stills.of({ art: kind }), (set) =>
+    drawGallery(within(kind, ".candidates"), kind, sets, (set) =>
       artTiles(set, part.pending.has("pick")),
     );
     within(kind, ".stale-stills").innerHTML = staleNotice(actions.stills);
@@ -238,13 +245,14 @@ export function art(jobs: Jobs, actions: ArtActions) {
       draw(kind);
     }
   }
-  async function stills(kind: ArtKind) {
+  /** `plain`: one still of the prompt as it is written. */
+  async function stills(kind: ArtKind, plain = false) {
     const part = parts[kind];
     const prompt = within<HTMLTextAreaElement>(kind, "textarea").value;
     if (!prompt.trim()) return notify("Write a prompt first.");
-    if (!actions.stills.take(within(kind, '[name="stillCount"]'))) return;
+    if (!plain && !actions.stills.take(within(kind, '[name="stillCount"]'))) return;
     // The number asked for is the one in the box at the click, whatever it is changed to after.
-    const { count, variety } = actions.stills;
+    const { count, variety } = plain ? { count: 1, variety: VARIETY_OFF } : actions.stills;
     const title = actions.title(kind);
     try {
       await startStillsOnce(part.pending, {
@@ -316,7 +324,7 @@ export function art(jobs: Jobs, actions: ArtActions) {
     if (button.dataset.candidate !== undefined)
       void pick(kind, Number(button.dataset.candidate), button.dataset.job);
     else if (act === "enhance") void enhance(kind);
-    else if (act === "stills") void stills(kind);
+    else if (act === "stills" || act === "plain") void stills(kind, act === "plain");
     else if (act === "undo") void undo(kind);
   };
   el("#art").onclick = () => {

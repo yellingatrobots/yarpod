@@ -15,6 +15,7 @@ import {
   filedStill,
   placeOf,
   projectBakeoffs,
+  isFirstSet,
   projectStills,
   type StillsSet,
   projectVideos,
@@ -1117,16 +1118,14 @@ export function createApp(deps: AppDeps): App {
     return { plushies: plushies!, normal: normal! };
   }
 
-  /** What the stills of a target were told in its earlier sets: the next set is told something else. */
-  function directionsBefore(target: StillsTarget): string[] {
+  /** The earlier sets of stills of a target. */
+  function setsBefore(target: StillsTarget): StillsSet[] {
     const now = slotNow(store.events());
     const isSame = (set: StillsSet) =>
       "art" in target
         ? "art" in set.for && set.for.art === target.art
         : "slot" in set.for && now(set.for.slot, set.line) === target.slot;
-    return projectStills(store.events())
-      .filter(isSame)
-      .flatMap(({ directions }) => directions);
+    return projectStills(store.events()).filter(isSame);
   }
 
   /**
@@ -1161,10 +1160,12 @@ export function createApp(deps: AppDeps): App {
       }
       // The owner's prompt goes out inside a scaffold; the log keeps both, and what makes each differ.
       const sent = deps.generate.sent({ kind, prompt, references, ...title, ...altered });
-      const earlier = directionsBefore(target);
+      const before = setsBefore(target);
+      // What was told before is not told again. The first set starts with his prompt as it is.
+      const earlier = before.flatMap(({ directions }) => directions);
+      const told = { kind, count, variety, earlier, firstAsWritten: isFirstSet(before) };
       // Variety is for other pictures of a scene: here all but the change is to stay.
-      const directions =
-        request.from === undefined ? stillDirections({ kind, count, variety, earlier }) : [];
+      const directions = request.from === undefined ? stillDirections(told) : [];
       const dir = inLog(await scratch("stills"));
       const from = request.from === undefined ? {} : { from: inLog(request.from) };
       const what = {

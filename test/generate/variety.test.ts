@@ -86,6 +86,24 @@ describe("what each still of a set is told", () => {
     },
   );
 
+  test.prop([kind, count, setting, chance])(
+    "the first as written when asked, and the others as they are without it",
+    (one, n, variety, random) => {
+      const made = stillDirections({
+        kind: one,
+        count: n,
+        variety,
+        earlier: [],
+        random,
+        firstAsWritten: true,
+      });
+      expect(made).toHaveLength(n);
+      expect(made[0]).toBe("");
+      const isOff = VARIETY_PARTS.every((part) => variety[part] === OFF);
+      for (const direction of made.slice(1)) expect(direction === "").toBe(isOff);
+    },
+  );
+
   // Each run goes through every film there is: fewer runs see as much.
   test.prop([kind, count, chance], { numRuns: 20 })(
     "no film twice before all were seen, and then they come again",
