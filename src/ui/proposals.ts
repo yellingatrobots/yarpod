@@ -7,9 +7,8 @@ import type { State } from "./timeline.ts";
 import { clock, el, errorText, esc, listed, nameOf, panel } from "./view.ts";
 
 function position(d: Decision) {
-  if (d.kind === "opening" || d.kind === "closing" || d.kind === "art") return "";
   if (d.kind === "segment") return timecode(d.at);
-  return `${timecode(d.range.start)}–${timecode(d.range.end)}`;
+  return "range" in d ? `${timecode(d.range.start)}–${timecode(d.range.end)}` : "";
 }
 function equivalent(a: Decision, b: Decision) {
   if (a.kind !== b.kind) return false;
@@ -37,7 +36,8 @@ function content(d: Decision, carry: boolean) {
 
 /**
  * A rerun names segments and cuts after their start frames. Only pair unambiguous moves.
- * The art decision is no part of the comparison: Apply keeps it and no proposal holds one.
+ * The art and the show notes are no part of the comparison: Apply keeps them and no proposal
+ * holds any.
  * Nor is the opening.
  */
 export function changes(current: readonly Decision[], proposed: readonly Decision[]) {

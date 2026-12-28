@@ -19,6 +19,7 @@ export const WORK_KINDS = [
   "finalize",
   "learn",
   "save",
+  "notes",
 ] as const;
 export type WorkKind = (typeof WORK_KINDS)[number];
 

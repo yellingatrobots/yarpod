@@ -40,6 +40,7 @@ import {
   trimTarget,
 } from "./keys.ts";
 import { learn } from "./learn.ts";
+import { shownotes } from "./notes.ts";
 import { heardIn, muteOps } from "./mutes.ts";
 import { listening } from "./listening.ts";
 import { places } from "./place.ts";
@@ -142,7 +143,9 @@ async function start() {
   let board = place.view === "review";
   let scriptOpen = place.script;
   let current =
-    state.decisions.find((d) => d.id === place.decision && d.kind !== "art") ?? ordered(state)[0]!;
+    state.decisions.find(
+      (d) => d.id === place.decision && d.kind !== "art" && d.kind !== "notes",
+    ) ?? ordered(state)[0]!;
   /** Where he was before he looked at a mute: he is there again when it is gone. */
   let beforeMute = current.id;
   let markIn: number | null = place.marks?.start ?? null,
@@ -398,6 +401,7 @@ async function start() {
     title: (kind) => at.preferences[titlePreference[kind]],
     preferTitle: (kind, titled) => at.prefer(titlePreference[kind], titled),
   });
+  const notes = shownotes(work, { notify, state: () => state, put, seek, source: atPlayhead });
   const slot = slots(work, {
     state: () => state,
     selected: () => current,
@@ -586,6 +590,7 @@ async function start() {
     hearing.revise(previous.id === current.id);
     timeline();
     artwork.sync();
+    notes.sync();
     cast.draw();
     variety.draw();
     proposals.compare();
@@ -1088,7 +1093,13 @@ async function start() {
   timeline();
   render(true);
   // The panel he had open, by its own button: that also reads what it shows.
-  const panelButton = { proposals: "#starting", artwork: "#art", lesson: "#learn", tray: "#jobs" };
+  const panelButton = {
+    proposals: "#starting",
+    artwork: "#art",
+    shownotes: "#notes",
+    lesson: "#learn",
+    tray: "#jobs",
+  };
   onPanel((id) => at.look({ panel: PANELS.find((name) => name === id) ?? null }));
   // The lesson's opens when the server has said that it still waits.
   let lessonOpen = place.panel === "lesson";
@@ -1099,6 +1110,7 @@ async function start() {
     (job) => {
       work.receive(job);
       voice.observe(job);
+      notes.observe(job);
       // Every word of a stills job means its set moved.
       if (job.kind === "stills") void stills.refresh();
       if (job.kind === "video" || job.kind === "bakeoff") void videos.refresh();
@@ -1112,6 +1124,8 @@ async function start() {
       void work.refresh().then((list) => {
         if (!list) return;
         voice.adopt(list);
+        const written = list.findLast(({ kind }) => kind === "notes");
+        if (written) notes.observe(work.latest(written.job) ?? written);
         void lesson.adopt(list, lessonOpen);
         lessonOpen = false;
       });

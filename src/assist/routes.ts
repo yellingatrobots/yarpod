@@ -27,6 +27,12 @@ export const routes = {
       codex: <R extends ModelRequest>(request: R) => codex(request),
     },
   },
+  notes: {
+    default: "claude",
+    // The whole transcript in, a paragraph or two and a list out.
+    deadlineMs: 5 * 60 * 1000,
+    choices: shortForm.choices,
+  },
   learn: {
     default: "claude",
     // A page of instructions and a list of corrections in, the whole page out.

@@ -266,6 +266,25 @@ Assumed while the owner slept, for him to confirm:
   140 frames are under the show, as the other opening's are.
 - A long name goes on two lines and then smaller. 80 characters is the most.
 
+### Show notes (2026-12-28)
+
+- The owner: "I want to be able to generate a timeline from the published
+  episode and a summary of what was discussed [...] and then publish it along
+  with the episode."
+- The Notes panel has a summary and chapters. **Write notes** has a model draft
+  both from what is heard in the finished show: not what is cut, and not what a
+  host is muted for. The owner edits them; they are the notes decision, and Undo
+  takes a draft back.
+- Every segment starts a chapter, at its own time. The model names them and adds
+  the other changes of subject. A chapter is kept where its words are in the
+  recording, so its time follows every edit. One that an edit leaves less than
+  10 s is not published: YouTube reads no list that has one.
+- When words are cut or brought back after they were written the panel says so.
+- Save files them as `show_notes.md`. Nothing is uploaded: they are pasted into
+  Riverside with **Copy**.
+- The transcript mishears the show's own names ("Patio" for podio, "Caitlin
+  Live" for Kdenlive). The instructions list those that were seen.
+
 ## Assumed during the build, reviewed with the owner on 2026-12-17
 
 1. A nix flake devshell pins the toolchain; `pnpm check` is the one check.

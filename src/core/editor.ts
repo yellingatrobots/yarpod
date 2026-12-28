@@ -14,7 +14,7 @@ import { varietyOf, VARIETY_RANDOM, type Variety } from "./variety.ts";
 
 export type View = "watch" | "review";
 /** The panels that stand by themselves. The model picker and the comparison belong to a click. */
-export const PANELS = ["proposals", "artwork", "lesson", "tray"] as const;
+export const PANELS = ["proposals", "artwork", "lesson", "tray", "shownotes"] as const;
 export type Panel = (typeof PANELS)[number];
 
 /** The marked stretch of the recording; its end is null until it is marked. */
@@ -148,10 +148,11 @@ export function viewOf(value: unknown): Pick<Place, "view" | "script" | "panel">
 
 /** The decision a change of the owner's is about: the last one it put. Null for any other change. */
 function changedDecision({ fields }: StoredEvent): string | null {
-  // A job's change, a proposal applied and an Enhance that ended are not the owner at a decision.
+  // A job's change, a proposal applied, an Enhance that ended and notes that a model wrote
+  // are not the owner at a decision.
   // One that is undone or done again is, but a whole proposal is no place.
-  const { job, proposal, enhanced, carried } = fields;
-  if ([job, proposal, enhanced, carried].some((by) => by !== undefined)) return null;
+  const { job, proposal, enhanced, written, carried } = fields;
+  if ([job, proposal, enhanced, written, carried].some((by) => by !== undefined)) return null;
   if (!Array.isArray(fields.ops)) return null;
   const last: unknown = fields.ops.at(-1);
   if (!isRecord(last) || last.op !== "put" || !isRecord(last.decision)) return null;

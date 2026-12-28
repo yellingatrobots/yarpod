@@ -15,7 +15,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { assert } from "../core/assert.ts";
 
-export type AssetKind = "bumper" | "still" | "cover" | "thumbnail" | "final";
+export type AssetKind = "bumper" | "still" | "cover" | "thumbnail" | "notes" | "final";
 
 /** One file of the finished episode, and where it belongs. */
 export interface Asset {
@@ -150,9 +150,10 @@ async function put(
       throw new Error(`${source} did not arrive whole in ${dirname(target)}`);
     }
     for (const other of await inTheWay(asset)) {
-      // A master is a gigabyte, and the episode's folder keeps each: only one
-      // that Save did not make itself is worth keeping here too.
-      const own = kind === "final" && saved.get(other) === (await hashOf(other));
+      // A master is a gigabyte, and the episode's folder keeps each; the log keeps all show
+      // notes. Only one that Save did not make itself is worth keeping here too.
+      const own =
+        (kind === "final" || kind === "notes") && saved.get(other) === (await hashOf(other));
       if (!own) archived.push(await archive(other));
     }
     await rename(partial, target);
@@ -213,6 +214,9 @@ export function savedBefore(results: readonly unknown[]): Map<string, string> {
   }
   return saved;
 }
+
+/** The show notes, in the state folder and in the library. */
+export const NOTES_FILE = "show_notes.md";
 
 /** The name the show's finished episodes have, in `FINAL_CUTS` and in the episode's folder. */
 export function finalNameOf(episode: number): string {

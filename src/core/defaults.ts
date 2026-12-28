@@ -5,12 +5,16 @@ import type {
   CutDecision,
   Decision,
   Episode,
+  NotesDecision,
   OpeningDecision,
   Slot,
 } from "./types.ts";
 
 /** The id of the art decision, and of no other. */
 export const ART_ID = "art";
+
+/** The id of the show notes, and of no other decision. */
+export const NOTES_ID = "notes";
 
 /** The art decision before a prompt was written. */
 export function emptyArt(): ArtDecision {
@@ -21,6 +25,19 @@ export function emptyArt(): ArtDecision {
     reason: "",
     coverPrompt: "",
     thumbnailPrompt: "",
+  };
+}
+
+/** The show notes before any were written. */
+export function emptyNotes(): NotesDecision {
+  return {
+    id: NOTES_ID,
+    kind: "notes",
+    origin: "user",
+    reason: "",
+    summary: "",
+    chapters: [],
+    heard: null,
   };
 }
 

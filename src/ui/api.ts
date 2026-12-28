@@ -49,6 +49,7 @@ interface Results {
     /** What is not among them, and why: the finished episode when it has no master of the show as it is. */
     note?: string;
   };
+  notes: { chapters: number };
 }
 export type Kind = keyof Results;
 export type Job = {

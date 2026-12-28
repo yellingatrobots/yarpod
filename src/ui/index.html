@@ -47,6 +47,14 @@
         Art
       </button>
       <button
+        id="notes"
+        aria-controls="shownotes"
+        aria-expanded="false"
+        title="The summary and the chapters that are published with the episode"
+      >
+        Notes
+      </button>
+      <button
         id="learn"
         aria-controls="lesson"
         aria-expanded="false"
@@ -104,6 +112,30 @@
         ><button data-act="dismiss" data-icon="close" aria-label="Close"></button>
       </div>
       <div class="panel-body" id="art-parts"></div>
+    </section>
+    <section class="panel" id="shownotes" aria-label="Show notes" hidden>
+      <div class="heading">
+        <h2>Show notes</h2>
+        <span class="grow"></span
+        ><button data-act="dismiss" data-icon="close" aria-label="Close"></button>
+      </div>
+      <div class="panel-body">
+        <div class="row">
+          <button id="write-notes" class="primary"></button>
+          <button id="copy-notes" class="soft">Copy</button>
+          <span class="grow"></span><small>Save episode files them</small>
+        </div>
+        <p id="notes-stale" role="status" hidden>
+          What is said in the show has changed since these were written.
+          <button id="notes-fit">They still fit</button>
+        </p>
+        <p id="notes-message" role="status"></p>
+        <label for="notes-summary">Summary</label>
+        <textarea id="notes-summary" rows="9" maxlength="20000"></textarea>
+        <h3>Chapters</h3>
+        <ol id="notes-chapters"></ol>
+        <button id="add-chapter" class="soft">Add one at the playhead</button>
+      </div>
     </section>
     <section class="panel" id="lesson" aria-label="Learn" hidden>
       <div class="heading">

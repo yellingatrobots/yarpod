@@ -2,7 +2,7 @@
  * The boundary of the core: untrusted JSON becomes an Episode or a set of
  * Decisions that `derive` can rely on, or an error that names what is wrong.
  */
-import { ART_ID, defaultCutAudio } from "./defaults.ts";
+import { ART_ID, defaultCutAudio, NOTES_ID } from "./defaults.ts";
 import {
   CODING_OPENING_PICTURE_FRAMES,
   EPISODE_TITLE_CHARS_MAX,
@@ -22,6 +22,7 @@ import { isPlainView } from "./share.ts";
 import { HOSTS } from "./types.ts";
 import type {
   Bleep,
+  Chapter,
   Corner,
   Cover,
   CoverLeg,
@@ -587,6 +588,18 @@ function pictureOf(
   };
 }
 
+function chapterOf(value: unknown, where: string, fail: Fail): Chapter {
+  const fields = fieldsOf(value, where, fail);
+  const { at, segment } = fields;
+  // Not held against the episode's length: one past the end is at the end of the show.
+  if (!isFrame(at)) return fail(`${where}.at`, "is not a frame");
+  return {
+    title: textOf(fields["title"], `${where}.title`, fail),
+    segment: segment === null ? null : textOf(segment, `${where}.segment`, fail),
+    at,
+  };
+}
+
 function decisionOf(value: unknown, where: string, fail: Fail): Decision {
   const fields = fieldsOf(value, where, fail);
   const base = {
@@ -596,7 +609,18 @@ function decisionOf(value: unknown, where: string, fail: Fail): Decision {
   };
   const kind = oneOf(
     fields["kind"],
-    ["show", "coldOpen", "segment", "cut", "picture", "mute", "opening", "closing", "art"] as const,
+    [
+      "show",
+      "coldOpen",
+      "segment",
+      "cut",
+      "picture",
+      "mute",
+      "opening",
+      "closing",
+      "art",
+      "notes",
+    ] as const,
     `${where}.kind`,
     fail,
   );
@@ -641,6 +665,16 @@ function decisionOf(value: unknown, where: string, fail: Fail): Decision {
         kind,
         coverPrompt: textOf(fields["coverPrompt"], `${where}.coverPrompt`, fail),
         thumbnailPrompt: textOf(fields["thumbnailPrompt"], `${where}.thumbnailPrompt`, fail),
+      };
+    case "notes":
+      return {
+        ...base,
+        kind,
+        summary: textOf(fields["summary"], `${where}.summary`, fail),
+        chapters: listOf(fields["chapters"], `${where}.chapters`, fail).map((chapter, index) =>
+          chapterOf(chapter, `${where}.chapters[${index}]`, fail),
+        ),
+        heard: fields["heard"] === null ? null : textOf(fields["heard"], `${where}.heard`, fail),
       };
   }
 }
@@ -733,14 +767,19 @@ function overlapOf(
 }
 
 /**
- * The art decision alone has the id `art`. Ids are unique, so there is at most one, and
- * writing it can never replace a decision that places something in the show.
+ * The art decision alone has the id `art`, and the show notes alone `notes`. Ids are unique,
+ * so there is at most one of each, and writing it can never replace a decision that places
+ * something in the show.
  */
-function artIdProblem(decision: Decision): string | null {
-  if (decision.kind === "art") {
-    return decision.id === ART_ID ? null : `must have the id "${ART_ID}"`;
+function keptIdProblem({ kind, id }: Decision): string | null {
+  for (const [owner, kept, words] of [
+    ["art", ART_ID, "the art decision"],
+    ["notes", NOTES_ID, "the show notes"],
+  ] as const) {
+    if (kind === owner) return id === kept ? null : `must have the id "${kept}"`;
+    if (id === kept) return `has the id kept for ${words}`;
   }
-  return decision.id === ART_ID ? `has the id kept for the art decision` : null;
+  return null;
 }
 
 function openingProblem({ credits }: OpeningDecision, episode: Episode): string | null {
@@ -749,7 +788,7 @@ function openingProblem({ credits }: OpeningDecision, episode: Episode): string 
 }
 
 function decisionProblem(decision: Decision, episode: Episode): string | null {
-  const idProblem = artIdProblem(decision);
+  const idProblem = keptIdProblem(decision);
   if (idProblem !== null) return idProblem;
   switch (decision.kind) {
     case "show":
@@ -769,6 +808,7 @@ function decisionProblem(decision: Decision, episode: Episode): string | null {
     case "closing":
       return slotProblem(decision.slot, episode);
     case "art":
+    case "notes":
       return null;
   }
 }

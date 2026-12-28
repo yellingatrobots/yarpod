@@ -71,10 +71,12 @@ const find = (decisions: readonly RawDecision[], id: string): RawDecision | unde
 const KIND_NAMES: Readonly<Record<string, string>> = {
   coldOpen: "cold open",
   mute: "mute",
+  notes: "show notes",
   picture: "picture override",
 };
 const FIELD_NAMES: Readonly<Record<string, string>> = {
   at: "position",
+  chapters: "chapters",
   coverPrompt: "cover prompt",
   layout: "layout",
   model: "video model",
@@ -85,6 +87,7 @@ const FIELD_NAMES: Readonly<Record<string, string>> = {
   still: "picked still",
   stillPrompt: "still prompt",
   stop: "Stop",
+  summary: "summary",
   thumbnailPrompt: "thumbnail prompt",
   voiceOver: "voice-over",
 };
@@ -300,7 +303,7 @@ function swapEdit(
 /**
  * The decisions of before a proposal, or of after it again. What is in the
  * slots now goes along, a slot that something was made for since stays, and
- * the art, the mutes and the opening are as they are now: no proposal holds any.
+ * the art, the show notes, the mutes and the opening are as they are now: no proposal holds any.
  */
 function swapProposal(
   current: readonly RawDecision[],
@@ -311,7 +314,7 @@ function swapProposal(
   keep: Keep,
 ): Swap {
   const isOwners = (decision: RawDecision) =>
-    ["art", "mute", "opening"].includes(String(fieldsOf(decision).kind));
+    ["art", "mute", "notes", "opening"].includes(String(fieldsOf(decision).kind));
   const slotOf = (decision: RawDecision | undefined) => decision && fieldsOf(decision).slot;
   // What stayed at the last Undo went to no decision of this side: it stays again.
   const moves = Object.fromEntries(

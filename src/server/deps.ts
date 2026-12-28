@@ -11,10 +11,12 @@
 import {
   correctionsOf,
   draftLesson,
+  heardKey,
   notesOf,
   propose,
   readState,
   replay,
+  writeNotes,
 } from "../assist/index.ts";
 import type { RunnerChoice } from "../assist/index.ts";
 import { DecisionError, defaultDecisions, derive, parseDecisions } from "../core/index.ts";
@@ -81,6 +83,8 @@ export const modules = {
   renderShare,
   renderFinal,
   propose,
+  writeNotes,
+  heardKey,
 } satisfies Partial<AppDeps>;
 
 /** What `createApp` takes from assist's Learn, but for the file accepting replaces. */

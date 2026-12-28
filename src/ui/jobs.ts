@@ -11,6 +11,7 @@ const labels: Record<Kind, string> = {
   video: "Slot video",
   render: "Render & master",
   save: "Save episode",
+  notes: "Show notes",
 };
 
 type Finish = (event: Job) => void;
@@ -75,6 +76,8 @@ function detail(event: Job) {
       return `${bleepCount(event.result.bleeps)}${line(event.result.media.path)}`;
     case "learn":
       return event.result.lesson ? `Draft ${esc(event.result.lesson)}` : "Nothing to learn.";
+    case "notes":
+      return `${event.result.chapters} chapters`;
     case "video":
       return "media" in event.result
         ? `<span title="${esc(event.result.media.path)}">Video in slot</span>`
@@ -324,6 +327,8 @@ export function jobs(
     receive,
     start,
     subscribe: (job: string, finish: Finish) => book.subscribe(job, finish),
+    /** How a job stands by all that was heard of it: a list can be older than the stream. */
+    latest: (job: string) => book.latest.get(job),
     balance,
     get ledger() {
       return ledger;

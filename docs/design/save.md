@@ -35,6 +35,7 @@ written, all of this is in `assets/` in the state folder.
 | The video in each slot               | `ASSETS/episodeNN/BUMPERS/`                |
 | The still each of them was made from | `ASSETS/episodeNN/GFX/`                    |
 | The cover and the thumbnail          | `ASSETS/episodeNN/`                        |
+| The show notes                       | `ASSETS/episodeNN/show_notes.md`           |
 | The master                           | `FINAL_CUTS/yelling_at_robots_s01_eNN.mp4` |
 
 - **It can be done again at any time.** Files are compared by what is in them.
@@ -49,6 +50,10 @@ written, all of this is in `assets/` in the state folder.
   has changed since the master was made, the rest is saved, the page says so,
   and the finished episode that is in the library stays. A new title or prompt
   is no such change.
+- **The show notes go with their master.** Their times are those of the show as it is, so
+  they are saved only along with a master of it. Until then the ones that are there stay.
+  Save says so when words were cut or brought back since they were written, and it waits
+  while a model writes them.
 - When a video of the show is gone nothing is saved at all. A still that is
   gone is said to be, and the rest is saved.
 - A file is copied under a hidden name, checked, and then given its own.

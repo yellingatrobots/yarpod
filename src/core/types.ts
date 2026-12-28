@@ -285,6 +285,27 @@ export type ArtDecision = DecisionBase & {
   readonly thumbnailPrompt: string;
 };
 
+/** Where a subject starts. */
+export interface Chapter {
+  readonly title: string;
+  /** The segment it starts with. While that is in the show, the chapter is where it is. */
+  readonly segment: string | null;
+  /** Where in the recording its first words are. */
+  readonly at: Frame;
+}
+
+/**
+ * The show notes: what the episode is about and its chapters. At most one.
+ * It places nothing in the show.
+ */
+export type NotesDecision = DecisionBase & {
+  readonly kind: "notes";
+  readonly summary: string;
+  readonly chapters: readonly Chapter[];
+  /** Names the words that were heard when they were written; null when nobody knows. */
+  readonly heard: string | null;
+};
+
 export type Decision =
   | ShowDecision
   | ColdOpenDecision
@@ -294,7 +315,8 @@ export type Decision =
   | MuteDecision
   | OpeningDecision
   | ClosingDecision
-  | ArtDecision;
+  | ArtDecision
+  | NotesDecision;
 
 // Timeline
 

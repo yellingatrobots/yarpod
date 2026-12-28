@@ -1,5 +1,13 @@
 /** What core offers the other modules: docs/design/modules.md. */
-export { ART_ID, defaultCutAudio, defaultDecisions, emptyArt, emptySlot } from "./defaults.ts";
+export {
+  ART_ID,
+  defaultCutAudio,
+  defaultDecisions,
+  emptyArt,
+  emptyNotes,
+  emptySlot,
+  NOTES_ID,
+} from "./defaults.ts";
 export { derive } from "./derive.ts";
 export {
   applyOps,

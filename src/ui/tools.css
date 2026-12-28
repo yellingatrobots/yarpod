@@ -759,6 +759,52 @@ meter::-moz-meter-bar {
   font-size: 12px;
   border: 1px solid var(--line);
 }
+#shownotes {
+  width: min(565px, calc(100vw - 40px));
+}
+#shownotes h3 {
+  margin: 12px 0 6px;
+  font-size: 14px;
+}
+#shownotes textarea {
+  width: 100%;
+  margin-block: 6px 8px;
+}
+#shownotes textarea:read-only {
+  color: var(--muted);
+}
+#shownotes .row {
+  margin-bottom: 10px;
+}
+#notes-chapters {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+#notes-chapters li {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+#notes-chapters .tc {
+  flex: 0 0 64px;
+  padding: 4px 6px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+#notes-chapters input {
+  flex: 1;
+  min-width: 0;
+}
+#notes-stale,
+#notes-message {
+  margin: 0 0 8px;
+  color: var(--coral);
+}
+#notes-message:empty {
+  display: none;
+}
 #artwork {
   width: min(565px, calc(100vw - 40px));
 }

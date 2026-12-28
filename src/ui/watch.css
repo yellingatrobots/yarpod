@@ -1579,19 +1579,19 @@ dd {
     display: none;
   }
 }
-@media (max-width: 1580px) {
+@media (max-width: 1640px) {
   header {
     gap: 7px;
     padding-inline: 14px;
   }
   header button {
-    padding-inline: 8px;
+    padding-inline: 7px;
   }
   header > i {
     display: none;
   }
 }
-@media (max-width: 1390px) {
+@media (max-width: 1420px) {
   header small {
     display: none;
   }

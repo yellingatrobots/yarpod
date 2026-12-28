@@ -1,5 +1,5 @@
 import type { Undo } from "../core/editor.ts";
-import { playedStart } from "../core/clock.ts";
+import { outAtOrAfter as outOf, shotStart as startOfShot } from "../core/clock.ts";
 import { audibleRanges } from "../core/mute.ts";
 import { CHUNK_FRAMES, COVER_LEG_FRAMES_DEFAULT } from "../core/rules.ts";
 import { contains, intersect, lengthOf, overlaps, type Frame, type Range } from "../core/time.ts";
@@ -41,13 +41,8 @@ export function shotAt(timeline: Timeline, out: Frame) {
   return timeline.shots.find((shot) => contains(shot.out, out));
 }
 
-export function shotStart(state: State, shot: Shot): Frame | null {
-  const source = shot.source;
-  if (source.kind !== "hosts") return null;
-  const part = state.episode.parts.find((p) => p.id === source.part);
-  if (!part) throw Error(`Unknown part: ${source.part}`);
-  return part.offset + playedStart(source);
-}
+export const shotStart = (state: State, shot: Shot): Frame | null =>
+  startOfShot(state.episode.parts, shot);
 
 export function sourceAt(state: State, out: Frame): Frame | null {
   const shot = shotAt(state.timeline, out);
@@ -56,23 +51,8 @@ export function sourceAt(state: State, out: Frame): Frame | null {
   return start === null ? null : start + out - shot.out.start;
 }
 
-/** A frame inside a cut belongs at its join. Cold opens need not precede the show in the recording. */
-export function outAtOrAfter(state: State, source: Frame): Frame {
-  let nearest = Infinity;
-  let next: number | undefined;
-  for (const shot of state.timeline.shots) {
-    const start = shotStart(state, shot);
-    if (start === null) continue;
-    if (start <= source && source < start + lengthOf(shot.out))
-      return shot.out.start + source - start;
-    if (source < start && start < nearest) {
-      nearest = start;
-      next = shot.out.start;
-    }
-  }
-  const last = state.timeline.shots.findLast((s) => s.source.kind === "hosts");
-  return next ?? Math.min(last?.out.end ?? 0, state.timeline.frames - 1);
-}
+export const outAtOrAfter = (state: State, source: Frame): Frame =>
+  outOf(state.episode.parts, state.timeline, source);
 
 /** The opening credits, whichever play. */
 export function openingOf({ timeline }: Pick<State, "timeline">): Shot | undefined {

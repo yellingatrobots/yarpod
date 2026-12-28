@@ -128,7 +128,7 @@ interface Turn {
 - `GET /api/jobs`: every job there ever was in this episode, the oldest
   first, a projection of the event log, in the shape of the `job` event with
   its `time`. The kinds are `starting-point`, `stills`, `video`, `bakeoff`,
-  `render`, `voice-over`, `finalize` and `learn`.
+  `render`, `voice-over`, `finalize`, `learn`, `save` and `notes`.
 
 The request for work of any kind is in the event log before it is answered.
 A server that starts goes on with all that was asked for and has not ended,
@@ -217,6 +217,16 @@ by hand.
   with the new `State`; 409 when the box says something else by then, and
   what was written since is kept. `undo` in the `State` has what it said
   before.
+
+## Show notes
+
+- `POST /api/notes/write`: `{ job }`, of kind `notes`. A model writes the notes
+  decision from what is heard in the show. It fails, and changes nothing, when
+  the notes were changed since it was asked for. Its `result` is `{ chapters }`,
+  how many. In the log: `notes-requested`: `{ job, revision }`, and a `change`
+  with `written`, the job.
+- `GET /api/notes`: `{ heard }`, which names the words heard in the show. The
+  notes were written for this show's words when their `heard` is the same.
 
 ## Generation
 

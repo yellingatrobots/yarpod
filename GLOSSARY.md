@@ -53,3 +53,5 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Trim to speech   | Setting a voice-over's In and Out to where podio finds its speech starts and ends. The recording is not changed, and the position stays.              |
 | Save             | Copying what the finished episode uses from its folder to its places in the library. Done again, it changes nothing that is there already.            |
 | Finalize         | Sending a voice-over through podio's full pass, bleeps included. Its output then plays in its place.                                                  |
+| Show notes       | The summary and the chapters that are published with an episode.                                                                                      |
+| Chapter          | A subject of the show and the time it starts at, in the show notes.                                                                                   |

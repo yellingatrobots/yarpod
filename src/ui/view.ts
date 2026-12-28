@@ -138,6 +138,8 @@ export function nameOf(d: Decision) {
       return "Closing";
     case "art":
       return "Art";
+    case "notes":
+      return "Show notes";
   }
 }
 function removed(frames: number) {
@@ -149,6 +151,7 @@ function slotStatus(slot: Slot) {
 }
 export function description(d: Decision) {
   if (d.kind === "art") return "Cover and thumbnail prompts";
+  if (d.kind === "notes") return "Summary and chapters";
   if (d.kind === "cut") {
     const order = d.cover
       ? `${hostName[d.cover.before.host]} → ${hostName[d.cover.after.host]}`
@@ -170,11 +173,11 @@ export function description(d: Decision) {
   return `${clock(d.range.start)} – ${clock(d.range.end)} source`;
 }
 /**
- * The decisions that are listed and compared: not the art decision, and not the mutes,
- * which can be many and are seen on their host's track.
+ * The decisions that are listed and compared: not the art and the show notes, which have
+ * panels of their own, and not the mutes, which can be many and are seen on their host's track.
  */
 export function listed(decisions: readonly Decision[]): Decision[] {
-  return decisions.filter((d) => d.kind !== "art" && d.kind !== "mute");
+  return decisions.filter((d) => d.kind !== "art" && d.kind !== "notes" && d.kind !== "mute");
 }
 export function marker(state: State, d: Decision) {
   return state.timeline.markers.find((m) => m.decision === d.id)?.out;

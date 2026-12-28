@@ -206,6 +206,8 @@ export type LogLine =
     }
   | { readonly type: "render-made"; readonly job: string; readonly mov: string }
   | { readonly type: "save-requested"; readonly job: string }
+  /** `revision`: what the notes that are there are compared with when they are written. */
+  | { readonly type: "notes-requested"; readonly job: string; readonly revision: number }
   /** A video of a bake-off that was picked, filed in the episode's folder. */
   | {
       readonly type: "take-filed";

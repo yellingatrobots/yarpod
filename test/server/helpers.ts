@@ -133,7 +133,7 @@ export function parseDecisions(value: unknown, of: Episode): Decision[] {
       throw new StandInDecisionError(`two decisions have id ${decision.id}`);
     ids.add(decision.id);
     if (decision.kind === "segment" || decision.kind === "closing") continue;
-    if (decision.kind === "art") continue;
+    if (decision.kind === "art" || decision.kind === "notes") continue;
     if (decision.kind === "show") shows += 1;
     else if (decision.kind !== "cut") throw new StandInDecisionError(`kind ${decision.kind}`);
     const { start, end } = decision.range;
@@ -430,6 +430,13 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
       calls.enhances.push({ text, target, ...options });
       return { text: `${text}, in detail`, log: { secret: true } };
     },
+    writeNotes: async () => ({
+      summary: "They talk.",
+      chapters: [{ title: "Talk", segment: null, at: 0 }],
+      heard: "words",
+      log: { secret: true },
+    }),
+    heardKey: () => "words",
     generate,
     master: async (mov) => {
       calls.masters.push(mov);

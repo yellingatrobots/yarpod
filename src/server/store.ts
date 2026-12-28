@@ -48,12 +48,14 @@ export interface Change {
   readonly by?: ChangeBy;
 }
 
-/** A job that filled a slot, a proposal that was applied, Enhance, Trim to speech, or Undo and Redo. */
+/** A job that filled a slot, a proposal that was applied, Enhance, show notes, Trim to speech, or Undo and Redo. */
 export type ChangeBy =
   | { readonly job: string }
   /** `carried`: for each slot whose contents were kept, the decision they are in now. */
   | { readonly proposal: number; readonly carried: Readonly<Record<string, string>> }
   | { readonly enhanced: true }
+  /** The job that wrote the show notes. The owner asked for them: he can undo it. */
+  | { readonly written: string }
   /** A voice-over's In and Out were set from where podio found its speech, in seconds. */
   | { readonly trimmed: Speech }
   /** The revision of the change that this one undoes, or does again; `carried` when that was a proposal. */

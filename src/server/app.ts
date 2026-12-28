@@ -3,7 +3,7 @@
  * from the other modules arrives in `deps`, so tests pass stand-ins.
  */
 import { createReadStream } from "node:fs";
-import { copyFile, link, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -42,12 +42,14 @@ import type {
   Decision,
   Episode,
   Media,
+  NotesDecision,
   Peaks,
   Timeline,
   Turn,
   VoiceOver,
 } from "../core/types.ts";
-import { ART_ID } from "../core/defaults.ts";
+import { ART_ID, emptyNotes } from "../core/defaults.ts";
+import { chaptersNow, notesOf, notesText } from "../core/notes.ts";
 import type { VideoSeconds } from "../core/rules.ts";
 import { VARIETY_RANDOM } from "../core/variety.ts";
 import { projectHistory, swapOf, type Keep } from "../core/history.ts";
@@ -125,6 +127,7 @@ import {
 } from "./requests.ts";
 import {
   finalNameOf,
+  NOTES_FILE,
   saveAssets,
   savedBefore,
   withTargets,
@@ -211,6 +214,13 @@ export interface AppDeps {
     options: { note?: string; runner?: RunnerChoice },
   ) => Promise<{ decisions: Decision[]; log: unknown }>;
   readonly setupFor: SetupFor;
+  /** The show notes of the show as it is decided. */
+  readonly writeNotes: (
+    episode: Episode,
+    decisions: readonly Decision[],
+  ) => Promise<Pick<NotesDecision, "summary" | "chapters"> & { heard: string; log: unknown }>;
+  /** Names the words that are heard in the show: another name, other words. */
+  readonly heardKey: (episode: Episode, timeline: Timeline) => string;
   readonly enhance: Enhance;
   readonly generate: GenerateDeps;
   /** `podio master` on a final render; resolves to the mastered file. */
@@ -942,6 +952,89 @@ export function createApp(deps: AppDeps): App {
       asked.then(forget, forget);
     }
     return asked;
+  }
+
+  // Show notes
+
+  function writeNotes(): Promise<{ job: string }> {
+    return askAlone("notes", async (job) => {
+      const { revision } = current;
+      await record({ type: "notes-requested", job, revision });
+      runNotes(job, revision);
+    });
+  }
+
+  /** Have the notes written for the show as it is when this runs. What the owner wrote since `asked` stays. */
+  function runNotes(job: string, asked: number): void {
+    async function work(): Promise<{ chapters: number }> {
+      const written = store
+        .events()
+        .some(({ type, fields }) => type === "change" && fields.written === job);
+      // Written already: only the end was not.
+      if (written) return { chapters: notesOf(current.decisions)?.chapters.length ?? 0 };
+      const { decisions } = current;
+      const before = notesOf(decisionsAt(asked));
+      const { summary, chapters, heard } = await deps.writeNotes(episode, decisions);
+      await mutate(
+        "server",
+        (now) => {
+          if (!isDeepStrictEqual(notesOf(now.decisions), before)) {
+            throw new RequestError(
+              409,
+              "the show notes changed while they were written: what was there since is kept",
+            );
+          }
+          const decision = { ...emptyNotes(), summary, chapters, heard };
+          const ops: Op[] = [{ op: "put", decision }];
+          return { decisions: applyOps(now.decisions, ops), ops };
+        },
+        { written: job },
+      );
+      return { chapters: chapters.length };
+    }
+    runWork({ kind: "notes", job, work, made: () => "the show notes are written" });
+  }
+
+  let heardLast: { readonly timeline: Timeline; readonly heard: string } | null = null;
+
+  /** Names what is heard in the show, for the page to tell whether the notes still fit. */
+  function heardIn({ timeline }: Current): string {
+    if (heardLast?.timeline !== timeline) {
+      heardLast = { timeline, heard: deps.heardKey(episode, timeline) };
+    }
+    return heardLast.heard;
+  }
+
+  /**
+   * The show notes as a file in the state folder, for Save. Their times are those of `show`,
+   * so they go with its master and not with an older one.
+   */
+  async function notesFor(
+    show: Current,
+    hasMaster: boolean,
+  ): Promise<{ source: string | null; notes: string[] }> {
+    const decision = notesOf(show.decisions);
+    if (decision === undefined) return { source: null, notes: [] };
+    const { parts } = episode;
+    const text = notesText(decision.summary, chaptersNow(parts, show.timeline, decision.chapters));
+    if (text === "") return { source: null, notes: [] };
+    if (!hasMaster) {
+      return {
+        source: null,
+        notes: [
+          "The show notes were not saved: their times go with a master of the show as it is.",
+        ],
+      };
+    }
+    const source = join(store.dir, NOTES_FILE);
+    const partial = `${source}.${deps.jobRun ?? "run"}.partial`;
+    await writeFile(partial, `${text}\n`);
+    await rename(partial, source);
+    const isStale = decision.heard !== null && decision.heard !== heardIn(show);
+    const notes = isStale
+      ? ["What is said in the show changed since the show notes were written: read them again."]
+      : [];
+    return { source, notes };
   }
 
   /** The folders a path from the browser may lie in. */
@@ -2279,9 +2372,11 @@ export function createApp(deps: AppDeps): App {
 
   // Where the owner is in the editor
 
-  /** Whether the editor can be at a decision: the art has no place in the show, and a panel of its own. */
+  /** Whether the editor can be at a decision: the art and the notes have no place in the show, and panels of their own. */
   const isPlace = (id: string): boolean =>
-    current.decisions.some((each) => each.id === id && each.kind !== "art");
+    current.decisions.some(
+      (each) => each.id === id && each.kind !== "art" && each.kind !== "notes",
+    );
 
   function placeNow(): Place {
     return projectPlace(store.events(), isPlace);
@@ -2564,14 +2659,15 @@ export function createApp(deps: AppDeps): App {
     return path(filed ?? still);
   }
 
-  /** What the episode uses as it is decided now, each with its folder in the library. */
+  /** What the episode uses as it is decided in `show`, each with its folder in the library. */
   async function assetsNow(
+    show: Current,
     final: { mastered: string } | { note: string },
   ): Promise<{ assets: Asset[]; notes: string[] }> {
     const notes = "note" in final ? [final.note] : [];
     const { library, assets } = deps.dirs;
     const videos = new Set(
-      current.decisions.flatMap((decision) =>
+      show.decisions.flatMap((decision) =>
         "slot" in decision && decision.slot.video !== null ? [decision.slot.video.path] : [],
       ),
     );
@@ -2604,6 +2700,12 @@ export function createApp(deps: AppDeps): App {
         art.push({ kind, source, target: join(assetsDir, `${stem}${extension}`) });
       }
     }
+    const shownotes = await notesFor(show, "mastered" in final);
+    notes.push(...shownotes.notes);
+    if (shownotes.source !== null) {
+      const { source } = shownotes;
+      art.push({ kind: "notes", source, target: join(assetsDir, NOTES_FILE) });
+    }
     const target = join(library, "FINAL_CUTS", finalNameOf(episode.number));
     const master =
       "mastered" in final ? [{ kind: "final" as const, source: final.mastered, target }] : [];
@@ -2615,6 +2717,9 @@ export function createApp(deps: AppDeps): App {
     if (rendering !== undefined) {
       throw new RequestError(409, `${rendering} is still running: save when it is done`);
     }
+    if ((jobs.running("notes") ?? asking.get("notes")) !== undefined) {
+      throw new RequestError(409, "the show notes are being written: save when they are there");
+    }
     return askAlone("save", async (job) => {
       await record({ type: "save-requested", job });
       runSave(job);
@@ -2624,15 +2729,21 @@ export function createApp(deps: AppDeps): App {
   /** Save the episode as it is when this runs. A Save that was stopped is run again from its start. */
   function runSave(job: string): void {
     async function work() {
-      const { revision } = current;
+      // One show for all of it: an edit made while this waits for the disk is the next Save's.
+      const show = current;
+      const { revision } = show;
       const final = await finalNow();
-      const { assets, notes } = await assetsNow(final);
+      const { assets, notes } = await assetsNow(show, final);
       const before = projectWork(store.events()).filter(
         ({ kind, state }) => kind === "save" && state === "done",
       );
       const saved = savedBefore(before.map(({ result }) => result));
-      // A master that is out of date is no reason to take the one that is published away.
-      const keep = new Set([join(deps.dirs.library, "FINAL_CUTS", finalNameOf(episode.number))]);
+      // A master that is out of date is no reason to take the one that is published away,
+      // nor the notes that go with it.
+      const keep = new Set([
+        join(deps.dirs.library, "FINAL_CUTS", finalNameOf(episode.number)),
+        ...("mastered" in final ? [] : [join(assetsDir, NOTES_FILE)]),
+      ]);
       const result = await saveAssets(assets, { saved, keep });
       return { revision, ...result, ...(notes.length > 0 ? { note: notes.join(" ") } : {}) };
     }
@@ -2668,6 +2779,12 @@ export function createApp(deps: AppDeps): App {
       }
       case "save":
         return runSave(job);
+      case "notes": {
+        const { revision } = request;
+        if (typeof revision !== "number")
+          throw new Error(`${job} was asked for without a revision`);
+        return runNotes(job, revision);
+      }
       case "finalize": {
         const recorded = pathFromLog(store.dir, text("recorded"));
         const raw = rawPathOf(recorded);
@@ -2769,6 +2886,8 @@ export function createApp(deps: AppDeps): App {
     "/api/balance": "GET",
     "/api/bakeoff": "POST",
     "/api/save": "POST",
+    "/api/notes": "GET",
+    "/api/notes/write": "POST",
     "/api/file": "GET",
     "/api/art": "GET",
     "/api/devices": "GET",
@@ -2799,6 +2918,9 @@ export function createApp(deps: AppDeps): App {
     ["/api/ledger", () => deps.generate.ledger()],
     ["/api/balance", balance],
     ["/api/art", art],
+    ["/api/save", save],
+    ["/api/notes", () => ({ heard: heardIn(current) })],
+    ["/api/notes/write", writeNotes],
   ]);
 
   /** The routes with a name in their path. The first group is the name, still encoded. */
@@ -2930,8 +3052,6 @@ export function createApp(deps: AppDeps): App {
         return sendJson(response, 200, await finePeaks(query, response));
       case "/api/peaks/file":
         return sendJson(response, 200, await filePeaksAsked(query));
-      case "/api/save":
-        return sendJson(response, 200, await save());
       case "/api/render":
         return sendJson(response, 200, await render(await readJson(request, {})));
       case "/api/events":
