@@ -1,7 +1,7 @@
 import { VIDEO_SECONDS, videoSecondsOf, type VideoSeconds } from "../core/rules.ts";
 import type { Media } from "../core/types.ts";
 import type { BakeResult, Ledger, Model } from "./api.ts";
-import { dollars } from "./jobs.ts";
+import { afterCost, credited, dollars } from "./jobs.ts";
 import { el, errorText, esc, panel } from "./view.ts";
 
 export type Seconds = VideoSeconds;
@@ -23,24 +23,28 @@ export function modelLabel(model: Model) {
 interface Selection {
   models: Model[];
   ledger: Ledger;
+  /** The credits left in the Comfy account; undefined while that is not known. */
+  left: number | undefined;
   seconds: Seconds;
   model: Model;
   select: (model: Model, seconds: Seconds) => void;
   bake?: (models: Model[], seconds: Seconds) => void;
 }
 export function picker(options: Selection) {
-  const { models, ledger, select, bake } = options;
+  const { models, ledger, left, select, bake } = options;
   const list = el("#models");
   const quote = el("#quote");
   const picked = new Set<Model>();
   let seconds = options.seconds;
   function cost() {
     if (!bake) {
-      quote.textContent = "Select a model · Open a gate chip to read the provider’s terms.";
+      const known = afterCost(null, left);
+      quote.textContent = `${known ? `${known.words} · ` : ""}Select a model · Open a gate chip to read the provider’s terms.`;
       return;
     }
     const total = [...picked].reduce((sum, model) => sum + price(model, seconds)!, 0);
-    quote.innerHTML = `<span>${picked.size} selected · ${dollars(total, ledger)}</span><button class="primary" ${picked.size < 2 || picked.size > 12 ? "disabled" : ""}>Run bake-off</button>`;
+    const after = picked.size > 0 ? afterCost(total, left) : afterCost(null, left);
+    quote.innerHTML = `<span>${picked.size} selected · ${credited(total)} · ${dollars(total, ledger)}${after ? `<small class="cost ${after.isShort ? "short" : ""}">${after.words}</small>` : ""}</span><button class="primary" ${picked.size < 2 || picked.size > 12 ? "disabled" : ""}>Run bake-off</button>`;
     el("#quote button").onclick = () => {
       panel();
       bake([...picked], seconds);
@@ -58,7 +62,7 @@ export function picker(options: Selection) {
     for (const model of models) {
       const credits = price(model, seconds);
       const disabled = credits === null ? "disabled" : "";
-      const label = `<span><b>${esc(model.name)}</b><small>${esc(model.provider)} · ${esc(model.output)}</small></span><strong>${credits === null ? "N/A" : dollars(credits, ledger)}</strong>`;
+      const label = `<span><b>${esc(model.name)}</b><small>${esc(model.provider)} · ${esc(model.output)}</small></span><strong>${credits === null ? "N/A" : `${credited(credits)}<small>${dollars(credits, ledger)}</small>`}</strong>`;
       const row = document.createElement("div");
       row.className = "model";
       row.innerHTML =

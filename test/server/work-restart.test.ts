@@ -117,6 +117,7 @@ describe("a bake-off that a stopped server left", () => {
     const generate: GenerateDeps = {
       models: () => MODELS,
       ledger: () => ({ creditsPerUsd: 211, ceilingCredits: 6330, reservedCredits: 0 }),
+      balance: async () => ({ credits: 2190 }),
       sent: () => "",
       stills: refusing("stills"),
       video: refusing("video"),

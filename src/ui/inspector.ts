@@ -118,6 +118,7 @@ function slotEditor(d: Extract<Decision, { slot: Slot }>) {
     <div class="row"><b>Video length</b><div id="seconds"></div></div>
     <button class="soft" data-slot="models"></button>
     <div class="generation"><button class="primary" data-slot="video"></button><button data-slot="bakeoff" class="soft">Bake-off…</button></div>
+    <p class="cost" role="status"></p>
     <div id="videos" class="tiles"></div>
     <div id="outcome"></div></section>`;
 }

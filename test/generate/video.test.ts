@@ -97,6 +97,7 @@ function standIn(script: Script = {}) {
       if (script.cancelError) throw script.cancelError;
       afterCancel = script.afterCancel ?? "failed";
     },
+    balanceCents: async () => 1000,
   };
   return { client, calls, graphs, asked };
 }

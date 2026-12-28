@@ -7,7 +7,7 @@ import { range } from "../../src/core/time.ts";
 import type { CutDecision, SegmentDecision } from "../../src/core/types.ts";
 import type { Job, Model } from "../../src/ui/api.ts";
 import { bleepMarker, tones } from "../../src/ui/bleeps.ts";
-import { dollars, jobBook } from "../../src/ui/jobs.ts";
+import { afterCost, credited, dollars, jobBook } from "../../src/ui/jobs.ts";
 import { price } from "../../src/ui/models.ts";
 import { changes, runningTime } from "../../src/ui/proposals.ts";
 import type { State } from "../../src/ui/timeline.ts";
@@ -108,6 +108,21 @@ it("preserves live progress over snapshots, and lets a job that failed be gone o
   expect(book.receive(ended)).toBe(true);
   // What is done stays done.
   expect([book.receive(event), book.receive(failed)]).toEqual([false, false]);
+});
+it("says what a video costs in credits, and what it leaves", () => {
+  expect(credited(592.02)).toBe("593 credits");
+  expect(afterCost(592.02, 2190)).toEqual({
+    words: "2,190 credits left in Comfy · 1,597 after this",
+    isShort: false,
+  });
+  expect(afterCost(592.02, 593)?.isShort).toBe(false);
+  expect(afterCost(592.02, 592)).toEqual({
+    words: "Not enough credits: this takes 593, and 592 are left in Comfy.",
+    isShort: true,
+  });
+  expect(afterCost(null, 2190)?.words).toBe("2,190 credits left in Comfy");
+  // Not known is not nothing.
+  expect(afterCost(592.02, undefined)).toBeNull();
 });
 it("uses the ledger exchange rate and never prices an unsupported duration", () => {
   const model: Model = {

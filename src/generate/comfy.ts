@@ -63,6 +63,8 @@ export interface ComfyClient {
   download(file: ComfyFile, target: string): Promise<void>;
   /** Tell a job to stop. Resolves only when Comfy said it took the request. */
   cancel(jobId: string): Promise<void>;
+  /** What the account can still spend, in US cents: of its plan and of what was bought. */
+  balanceCents(): Promise<number>;
 }
 
 /** The key's value in dotenv text, or null when the text does not set it. */
@@ -311,6 +313,17 @@ export function makeComfyClient(apiKey: string, fetcher: typeof fetch = fetch): 
     cancel: (jobId) =>
       guarded(async () => {
         await post("/api/queue", { delete: [jobId] });
+      }),
+
+    // Not in Comfy's published API: it is what its own pages read (seen on 2026-12-28).
+    balanceCents: () =>
+      guarded(async () => {
+        const answer = await json("GET", "/api/billing/balance", { deadlineMs: 15_000 });
+        const { effective_balance_cents: cents, currency } = answer;
+        if (typeof cents !== "number" || !Number.isFinite(cents) || currency !== "usd") {
+          throw new Error("Comfy's answer does not say what the balance is in US cents");
+        }
+        return cents;
       }),
   };
 }

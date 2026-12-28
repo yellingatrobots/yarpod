@@ -300,6 +300,7 @@ export async function startServer(options: HarnessOptions = {}): Promise<Harness
   const generate: GenerateDeps = {
     models: () => MODELS,
     ledger: () => ({ creditsPerUsd: 211, ceilingCredits: 6330, reservedCredits: 560.8 }),
+    balance: async () => ({ credits: 2190 }),
     sent: (request) => `the ${request.kind} scaffold around: ${request.prompt}`,
     // As many alternates as asked for: a picture, a refusal, a failure, and round again.
     stills: async (request, watch) => {

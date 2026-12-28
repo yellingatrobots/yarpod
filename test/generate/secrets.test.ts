@@ -111,6 +111,7 @@ async function allThatLeaves(client: ComfyClient): Promise<string[]> {
     () => client.outputsOf("job-1", "9"),
     () => client.download(file, join(scratch, "never-written.mp4")),
     () => client.cancel("job-1"),
+    () => client.balanceCents(),
   ];
   const left: string[] = [];
   for (const call of calls) {
@@ -185,5 +186,33 @@ describe("the Comfy key", () => {
 
   it("refuses a key that the mark left in its place would spell out", () => {
     expect(() => makeComfyClient("redacted")).toThrow(/too short/);
+  });
+});
+
+describe("what is left in the account", () => {
+  const answering = (body: object, status = 200) =>
+    makeComfyClient("abc-1234", (async (url: string, options: RequestInit) => {
+      expect([String(url), options.method]).toEqual([
+        "https://cloud.comfy.org/api/billing/balance",
+        "GET",
+      ]);
+      return new Response(JSON.stringify(body), { status });
+    }) as typeof fetch).balanceCents();
+
+  it("is what can be spent, of the plan and of what was bought", async () => {
+    const body = {
+      effective_balance_cents: 1037.95,
+      prepaid_balance_cents: 918.1,
+      currency: "usd",
+    };
+    expect(await answering(body)).toBe(1037.95);
+  });
+
+  it("is an error when Comfy does not say it, and never a guess", async () => {
+    await expect(answering({ currency: "usd" })).rejects.toThrow(/does not say/);
+    await expect(answering({ effective_balance_cents: 5, currency: "eur" })).rejects.toThrow(
+      /does not say/,
+    );
+    await expect(answering({ error: "no" }, 401)).rejects.toThrow(/HTTP 401/);
   });
 });

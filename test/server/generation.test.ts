@@ -125,6 +125,29 @@ describe("segment setup and Enhance", () => {
 });
 
 describe("generation", () => {
+  it("says what is left in Comfy, or why that is not known", async () => {
+    const { harness } = await withSlot();
+    const url = `${harness.url}/api/balance`;
+    expect(await getJson(url)).toEqual({ status: 200, body: { credits: 2190 } });
+    // Cents at 211 credits to the dollar, asked once for all who ask at the same time.
+    let asked = 0;
+    const client = {
+      balanceCents: async () => {
+        asked += 1;
+        if (asked === 2) throw new Error("no answer");
+        return 1037.956;
+      },
+    } as unknown as ComfyClient;
+    const generate = openGeneration({ ledger: new Ledger(1), client });
+    expect(await Promise.all([generate.balance(), generate.balance()])).toEqual([
+      { credits: 2190 },
+      { credits: 2190 },
+    ]);
+    expect(asked).toBe(1);
+    await expect(generate.balance()).rejects.toThrow("no answer");
+    expect(await generate.balance()).toEqual({ credits: 2190 });
+  });
+
   it("lists the models and the ledger as generate gives them", async () => {
     const harness = await server();
     expect((await getJson(`${harness.url}/api/models`)).body).toEqual(MODELS);
@@ -326,6 +349,7 @@ describe("generation", () => {
       outputsOf: count,
       download: count,
       cancel: count,
+      balanceCents: count,
     };
     // One dollar: 211 credits, under what any 8 s video reserves here.
     const events: StoredEvent[] = [];
@@ -408,6 +432,7 @@ async function openStandIn() {
   return {
     models: () => MODELS,
     ledger: () => ({ creditsPerUsd: 211, ceilingCredits: 6330, reservedCredits: 0 }),
+    balance: async () => ({ credits: 2190 }),
     sent: () => "not asked for",
     stills: () => Promise.reject(new Error("not asked for")),
     video: () => Promise.reject(new Error("not asked for")),

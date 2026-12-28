@@ -826,6 +826,27 @@ meter::-moz-meter-bar {
   display: flex;
   gap: 6px;
 }
+.cost {
+  font-size: 12px;
+  color: var(--muted);
+}
+.cost:empty {
+  display: none;
+}
+small.cost {
+  display: block;
+}
+.cost.short {
+  color: var(--coral);
+}
+#ledger b {
+  color: var(--ink);
+  font-weight: 550;
+}
+.model strong {
+  flex: none;
+  text-align: right;
+}
 .generation button {
   font-size: 13px;
 }

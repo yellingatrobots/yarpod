@@ -3,7 +3,7 @@ import type { Decision, Slot } from "../core/types.ts";
 import { VARIETY_OFF, type Variety } from "../core/variety.ts";
 import { setupContext, type Setup } from "../core/setups.ts";
 import { get, post, type Model, type StillsSet } from "./api.ts";
-import { dollars, type Jobs } from "./jobs.ts";
+import { afterCost, credited, dollars, type Jobs } from "./jobs.ts";
 import {
   compareVideos,
   failure,
@@ -269,7 +269,14 @@ export function slots(jobs: Jobs, actions: Actions) {
     button("bakeoff").disabled = !available;
     // More can be asked for while one is made: each is one more to pick from.
     button("video").disabled = !available || credits == null || !jobs.ledger;
-    const cost = credits != null && jobs.ledger ? ` · ${dollars(credits, jobs.ledger)}` : "";
+    const cost =
+      credits != null && jobs.ledger
+        ? ` · ${credited(credits)} · ${dollars(credits, jobs.ledger)}`
+        : "";
+    const after = afterCost(credits, jobs.left);
+    const line = el(".slot .cost");
+    line.textContent = after?.words ?? "";
+    line.className = after?.isShort ? "cost short" : "cost";
     button("video").textContent = work.pending.has("video")
       ? "Asking…"
       : `${making ? "Generate another" : "Generate video"}${cost}`;
@@ -438,9 +445,11 @@ export function slots(jobs: Jobs, actions: Actions) {
         await jobs.balance();
         if (!jobs.ledger) return;
       }
+      void jobs.account();
       picker({
         models,
         ledger: jobs.ledger,
+        left: jobs.left,
         seconds: secondsOf(d),
         model,
         select: (model, seconds) =>

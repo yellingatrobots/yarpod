@@ -37,13 +37,15 @@ import type {
   VideoRequest,
   VideoWatch,
 } from "../generate/index.ts";
-import type { LedgerView, ModelView } from "./api.ts";
+import type { BalanceView, LedgerView, ModelView } from "./api.ts";
 import { scaleStill, type ScaleStill } from "./art.ts";
 import type { EpisodeCredits } from "./credits.ts";
 
 export interface GenerateDeps {
   models(): ModelView[];
   ledger(): LedgerView;
+  /** Asked of Comfy each time; those who ask at once share one answer. */
+  balance(): Promise<BalanceView>;
   /** The whole text the image model is handed for a stills request: the owner's prompt in its scaffold. */
   sent(request: Pick<StillsRequest, "kind" | "prompt" | "references" | "title" | "alters">): string;
   /** `watch` is told when the set's turn comes and as each alternate ends. */
@@ -120,12 +122,16 @@ export function openGeneration(options: GenerationOptions): GenerateDeps {
   const jobs = new Jobs();
   const { ledger } = options;
   let client: ComfyClient | null = options.client ?? null;
+  let asking: Promise<BalanceView> | null = null;
 
-  // The key is read when the first video is asked for, so stills work without one.
-  async function videoDeps() {
+  // The key is read when Comfy is first asked for something, so stills work without one.
+  async function comfy(): Promise<ComfyClient> {
     client ??= makeComfyClient(await loadApiKey());
+    return client;
+  }
+  async function videoDeps() {
     return {
-      client,
+      client: await comfy(),
       ledger,
       catalogue,
       now: () => Date.now(),
@@ -176,6 +182,14 @@ export function openGeneration(options: GenerationOptions): GenerateDeps {
         ceilingCredits: ledger.ceilingCredits,
         reservedCredits: ledger.totalCredits,
       };
+    },
+
+    balance() {
+      asking ??= comfy()
+        .then((account) => account.balanceCents())
+        .then((cents) => ({ credits: Math.floor((cents / 100) * CREDITS_PER_USD) }))
+        .finally(() => (asking = null));
+      return asking;
     },
 
     sent: scaffold,

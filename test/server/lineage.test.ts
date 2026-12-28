@@ -70,6 +70,7 @@ const refusing = (name: string) => () => Promise.reject(new Error(`${name} was n
 const noGenerate = {
   models: () => [],
   ledger: () => ({ creditsPerUsd: 211, ceilingCredits: 6330, reservedCredits: 0 }),
+  balance: async () => ({ credits: 2190 }),
   sent: (request: { kind: string; prompt: string }) =>
     `the ${request.kind} scaffold around: ${request.prompt}`,
   stills: refusing("stills"),

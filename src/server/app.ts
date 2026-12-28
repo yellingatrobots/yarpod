@@ -2766,6 +2766,7 @@ export function createApp(deps: AppDeps): App {
     "/api/redo": "POST",
     "/api/models": "GET",
     "/api/ledger": "GET",
+    "/api/balance": "GET",
     "/api/bakeoff": "POST",
     "/api/save": "POST",
     "/api/file": "GET",
@@ -2777,6 +2778,15 @@ export function createApp(deps: AppDeps): App {
     "/api/learn/dismiss": "POST",
   };
 
+  async function balance() {
+    try {
+      return await deps.generate.balance();
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      throw new RequestError(502, `what is left in Comfy could not be read: ${why}`);
+    }
+  }
+
   /** The routes that answer with one thing and are asked nothing. */
   const lists = new Map<string, () => unknown>([
     ["/api/jobs", jobList],
@@ -2787,6 +2797,7 @@ export function createApp(deps: AppDeps): App {
     ["/api/characters", characters],
     ["/api/models", () => deps.generate.models()],
     ["/api/ledger", () => deps.generate.ledger()],
+    ["/api/balance", balance],
     ["/api/art", art],
   ]);
 

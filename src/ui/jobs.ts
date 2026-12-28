@@ -103,9 +103,31 @@ export function bleepCount(count: number) {
   return `${count} ${count === 1 ? "word" : "words"} bleeped`;
 }
 
+const whole = new Intl.NumberFormat("en-US");
+/** A price in credits, rounded up; `left` rounds what there is down. */
+export const credited = (credits: number) => `${whole.format(Math.ceil(credits))} credits`;
+
+/** What a generation leaves in the Comfy account; null while that is not known. */
+export function afterCost(cost: number | null | undefined, left: number | undefined) {
+  if (left === undefined) return null;
+  if (cost == null) return { words: `${credited(left)} left in Comfy`, isShort: false };
+  const after = left - Math.ceil(cost);
+  if (after < 0)
+    return {
+      words: `Not enough credits: this takes ${whole.format(Math.ceil(cost))}, and ${whole.format(left)} are left in Comfy.`,
+      isShort: true,
+    };
+  return {
+    words: `${credited(left)} left in Comfy · ${whole.format(after)} after this`,
+    isShort: false,
+  };
+}
+
 export function dollars(credits: number, ledger: Ledger) {
   return `$${(credits / ledger.creditsPerUsd).toFixed(2)}`;
 }
+
+const CHARGED_MS = 10_000;
 
 export function jobs(
   notify: (message: string) => void,
@@ -121,7 +143,36 @@ export function jobs(
   const refusal = el("#render-error");
   const propose = el<HTMLButtonElement>("#propose");
   let ledger: Ledger | undefined;
+  /** What is left in the Comfy account, as it last said; undefined while that is not known. */
+  let left: number | undefined;
+  let whyUnknown = "It is being read.";
   let requestNumber = 0;
+  function drawLedger() {
+    if (!ledger) return;
+    const { reservedCredits, ceilingCredits } = ledger;
+    const known = left === undefined ? "Comfy credits: unknown" : `${credited(left)} left`;
+    const why = left === undefined ? whyUnknown : "What is left in your Comfy account";
+    el("#ledger").innerHTML = `<b title="${esc(why)}">${known}</b>
+      <span title="What this episode has spent, and the most yarpod lets it spend">Episode ${dollars(reservedCredits, ledger)} / ${dollars(ceilingCredits, ledger)}</span>
+      <meter aria-label="Credits reserved" min="0" max="${ceilingCredits}" value="${reservedCredits}"></meter>`;
+  }
+  let accountRequest = 0;
+  /** Comfy is asked, over the network. Not to know is no reason to stop him: it is only said. */
+  async function account() {
+    const request = ++accountRequest;
+    const before = left;
+    try {
+      const { credits } = await get<{ credits: number }>("/api/balance");
+      if (request !== accountRequest) return;
+      left = credits;
+    } catch (error) {
+      if (request !== accountRequest) return;
+      left = undefined;
+      whyUnknown = errorText(error);
+    }
+    drawLedger();
+    if (before !== left) pricesChanged();
+  }
   async function balance() {
     const request = ++requestNumber;
     const rate = ledger?.creditsPerUsd;
@@ -129,10 +180,7 @@ export function jobs(
       const value = await get<Ledger>("/api/ledger");
       if (request !== requestNumber) return;
       ledger = value;
-      const { reservedCredits, ceilingCredits } = value;
-      el("#ledger").innerHTML =
-        `${dollars(reservedCredits, value)} / ${dollars(ceilingCredits, value)}
-        <meter aria-label="Credits reserved" min="0" max="${ceilingCredits}" value="${reservedCredits}"></meter>`;
+      drawLedger();
     } catch (error) {
       if (request !== requestNumber) return;
       ledger = undefined;
@@ -178,6 +226,7 @@ export function jobs(
     el("#job-list").innerHTML = [...active, ...finished].map(row).join("") || "No jobs yet.";
   }
   let reservationTimer: number;
+  let chargedTimer: number;
   function receive(event: Job, snapshot = false) {
     if (!book.receive(event, snapshot)) return;
     if (snapshot) return;
@@ -186,6 +235,12 @@ export function jobs(
       // A running event precedes the reservation on the server.
       clearTimeout(reservationTimer);
       reservationTimer = window.setTimeout(balance, event.state === "running" ? 1000 : 0);
+      if (event.state !== "running") {
+        // Comfy can take a moment to charge for what it made.
+        void account();
+        clearTimeout(chargedTimer);
+        chargedTimer = window.setTimeout(account, CHARGED_MS);
+      }
     }
     if (event.state === "done" && event.kind === "starting-point") proposed();
     if (event.state === "done" && event.kind === "save") {
@@ -217,6 +272,7 @@ export function jobs(
   el("#jobs").onclick = () => {
     panel(tray.hidden ? "tray" : undefined);
     void balance();
+    void account();
   };
   el("#render-error button").onclick = () => {
     refusal.hidden = true;
@@ -255,6 +311,7 @@ export function jobs(
     }
   }
   void balance();
+  void account();
   return {
     refresh,
     receive,
@@ -263,6 +320,11 @@ export function jobs(
     balance,
     get ledger() {
       return ledger;
+    },
+    account,
+    /** The credits left in the Comfy account; undefined while that is not known. */
+    get left() {
+      return left;
     },
   };
 }

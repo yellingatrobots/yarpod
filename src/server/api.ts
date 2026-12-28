@@ -135,6 +135,11 @@ export interface LedgerView {
   readonly reservedCredits: number;
 }
 
+/** What is left in the owner's Comfy account, whatever this episode may spend of it. */
+export interface BalanceView {
+  readonly credits: number;
+}
+
 /** One set of stills. `GET /api/stills` lists every one, the newest first. Paths are absolute. */
 export type StillsView = Omit<
   StillsSet,

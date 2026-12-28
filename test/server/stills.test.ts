@@ -48,6 +48,7 @@ const refusing = (name: string) => () => Promise.reject(new Error(`${name} was n
 const idle: GenerateDeps = {
   models: () => MODELS,
   ledger: () => ({ creditsPerUsd: 211, ceilingCredits: 6330, reservedCredits: 0 }),
+  balance: async () => ({ credits: 2190 }),
   sent: (request) => `the ${request.kind} scaffold around: ${request.prompt}`,
   stills: refusing("stills"),
   video: refusing("video"),

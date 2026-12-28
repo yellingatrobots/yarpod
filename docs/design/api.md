@@ -245,6 +245,8 @@ interface ModelView {
 
 - `GET /api/ledger`:
   `{ creditsPerUsd: number; ceilingCredits: number; reservedCredits: number }`.
+- `GET /api/balance`: `{ credits: number }`, what is left in the owner's Comfy
+  account, asked of Comfy each time. 502 with the reason when Comfy does not say.
 - `POST /api/slots/:decisionId/pick`, body `{ job: string; model?: string }`:
   put a video that was made in the slot, `model` for one of a bake-off. The
   answer is the new `State`. 404 when there is no such video, or its file is

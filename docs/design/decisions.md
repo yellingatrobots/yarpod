@@ -88,6 +88,9 @@ owner then watches the show down and changes what he disagrees with.
      gates. It never claims a consent or verification that does not exist.
    - Voice-over is recorded in the app and placed by the measured rule; all
      of it adjustable. A per-episode credit ceiling ($30) with a meter.
+     Every price is in credits and in dollars, with what is left in the Comfy
+     account and what will be after it (the owner, 2026-12-28). When Comfy does
+     not say, or there is too little, the page says so and stops nothing.
 9. **Two views of one state**: the watch room (player first) and the review
    board (one decision at a time, looping the join), with the script as a
    pane in either [15].
