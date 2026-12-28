@@ -229,6 +229,15 @@ it("starts a video from a still of any place, and says which it is", async () =>
   expect(text(".slot .seed").innerHTML).toContain("A segment that was removed");
 });
 
+it("keeps both of two choices that are made before the first is saved", async () => {
+  const { click, shown, slotNow } = await panel(3);
+  shown.sets = [setOf("stills-1", "a_1")];
+  await Promise.all([click({ candidate: "0", job: "stills-1" }), click({ seconds: "8" })]);
+  await vi.waitFor(() =>
+    expect(slotNow()).toMatchObject({ still: "/state/generated/a_1.png", seconds: 8 }),
+  );
+});
+
 it("says from the server's list what is being made, and how the last video ended", async () => {
   const { click, shown, text } = await panel(3);
   shown.sets = [setOf("stills-1", "older_1")];

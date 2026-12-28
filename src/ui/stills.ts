@@ -110,9 +110,10 @@ export function pictureTile(
   set: StillsSet,
   index: number,
   picture: { file: string; reply: string },
-  take: { label: string; pressed?: boolean; disabled?: boolean },
+  /** `fixed`: it cannot be altered. */
+  take: { label: string; pressed?: boolean; disabled?: boolean; fixed?: boolean },
 ) {
-  const { label, pressed = false, disabled = false } = take;
+  const { label, pressed = false, disabled = false, fixed = false } = take;
   const style = set.styles?.[index];
   // A still that was altered was told what to change, and one from before 2026-12-24 is not known.
   const isWritten = set.from === undefined && style !== undefined && styleLine(style) === "";
@@ -120,7 +121,7 @@ export function pictureTile(
   return `<div class="still"><button data-large${caption} data-style="${esc(JSON.stringify(style ?? {}))}" aria-label="Show still ${index + 1} large" title="Show large">
       <img src="${fileUrl(picture.file)}" alt="Still ${index + 1}"></button>
       <button data-candidate="${index}" data-job="${esc(set.job)}" aria-pressed="${pressed}" ${disabled ? "disabled " : ""}title="${esc(picture.reply)}"><b>${label}</b></button>
-      <button data-alter title="Change something in this still">Alter</button></div>`;
+      ${fixed ? "" : '<button data-alter title="Change something in this still">Alter</button>'}</div>`;
 }
 
 /** The place that an arrow key goes to from a place among `count`, round the ends; null for another key. */
@@ -176,6 +177,13 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
     button.querySelector<HTMLImageElement | HTMLVideoElement>("img, video")!;
   const takeOf = (button: HTMLElement) =>
     button.closest(".still")!.querySelector<HTMLButtonElement>("button:not([data-large])")!;
+  /** A button under a still as it is in the page now: the gallery can have been made anew. */
+  function nowOf(button: HTMLButtonElement) {
+    const { job, candidate } = button.dataset;
+    if (button.isConnected || job === undefined || candidate === undefined) return button;
+    const now = `button[data-candidate="${CSS.escape(candidate)}"][data-job="${CSS.escape(job)}"]`;
+    return document.querySelector<HTMLButtonElement>(now) ?? button;
+  }
   function rest() {
     film.pause();
     film.removeAttribute("src");
@@ -256,7 +264,7 @@ export function largeView({ like, plays, count: countNow, alter }: LargeActions)
       if (event.target.closest("#large > div") && !event.target.closest("button")) return;
     }
     dialog.close();
-    if (event.target === take && shown) takeOf(shown).click();
+    if (event.target === take && shown) nowOf(takeOf(shown)).click();
     if (event.target === more && shown) like(styleOf(shown));
   };
   dialog.onkeydown = (event) => {

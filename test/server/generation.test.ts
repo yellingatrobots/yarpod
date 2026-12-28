@@ -256,6 +256,18 @@ describe("generation", () => {
     expect(harness.calls.filed.filter((path) => path.includes("/GFX/"))).toHaveLength(1);
   });
 
+  it("files a still once that starts a video in two slots at the same time", async () => {
+    const { harness, still } = await withSlot();
+    const body = { still, prompt: "He runs.", model: "seedance", seconds: 8 };
+    const asked = await Promise.all(
+      ["seg-1", "closing"].map((slot) => postJson(`${harness.url}/api/slots/${slot}/video`, body)),
+    );
+    expect(asked.map(({ status }) => status)).toEqual([200, 200]);
+    await Promise.all([jobEnd(harness, "video-1"), jobEnd(harness, "video-2")]);
+    expect(harness.calls.filed.filter((path) => path.includes("/GFX/"))).toHaveLength(1);
+    expect(harness.calls.filed.filter((path) => path.includes("/BUMPERS/"))).toHaveLength(2);
+  });
+
   it("reports a refusal in the model's words and leaves the slot alone", async () => {
     const { harness, still } = await withSlot({
       overrides: {

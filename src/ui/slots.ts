@@ -62,12 +62,17 @@ export function stillTiles(set: StillsSet) {
   });
 }
 
-/** The pictures of a set alone, without what was refused or failed. */
-function pictureTiles(set: StillsSet) {
-  return set.candidates.flatMap((result, index) =>
+const isPicture = (result: StillsSet["candidates"][number]) => result !== null && "file" in result;
+
+/**
+ * The pictures of a set alone. What was refused, failed or is still made keeps its place, out
+ * of sight: so the pictures that are there stay as they are when another one ends.
+ */
+function pictureTiles(set: StillsSet, fixed: boolean) {
+  return set.candidates.map((result, index) =>
     result && "file" in result
-      ? [pictureTile(set, index, result, { label: `Pick ${index + 1}` })]
-      : [],
+      ? pictureTile(set, index, result, { label: `Pick ${index + 1}`, fixed })
+      : '<span style="display:none"></span>',
   );
 }
 
@@ -95,6 +100,8 @@ export function slots(jobs: Jobs, actions: Actions) {
   const drawGallery = galleryDrawer();
   /** Whether the stills of the other places are shown: they stay so from one slot to the next. */
   let showsElsewhere = false;
+  /** How far down they are scrolled: a pick is saved, and the inspector is made anew. */
+  let elsewhereTop = 0;
   const drawVideos = tileDrawer();
   let models: Model[] = [];
   let catalogueError = "";
@@ -127,11 +134,9 @@ export function slots(jobs: Jobs, actions: Actions) {
   function drawElsewhere(d: Slotted, still: string | undefined) {
     const details = el<HTMLDetailsElement>(".slot .elsewhere");
     const others = actions.stills.all.filter(
-      (set) =>
-        !("slot" in set.for && set.for.slot === d.id) &&
-        set.candidates.some((result) => result && "file" in result),
+      (set) => !("slot" in set.for && set.for.slot === d.id) && set.candidates.some(isPicture),
     );
-    const count = others.reduce((sum, set) => sum + pictureTiles(set).length, 0);
+    const count = others.reduce((sum, set) => sum + set.candidates.filter(isPicture).length, 0);
     details.hidden = count === 0;
     el(".slot .elsewhere summary").textContent = `Stills from elsewhere in this episode · ${count}`;
     details.open = showsElsewhere;
@@ -143,7 +148,14 @@ export function slots(jobs: Jobs, actions: Actions) {
     // Not before he asks: there can be a hundred pictures to load.
     if (!showsElsewhere) return;
     const gallery = el(".slot .elsewhere .candidates");
-    drawGallery(gallery, d.id, others, pictureTiles, placeOf);
+    const isGone = ({ for: target }: StillsSet) =>
+      "slot" in target && !actions.state().decisions.some(({ id }) => id === target.slot);
+    // What comes of altering a still goes to its own place, which has to be there.
+    drawGallery(gallery, d.id, others, (set) => pictureTiles(set, isGone(set)), placeOf);
+    if (gallery.onscroll === null) {
+      gallery.scrollTop = elsewhereTop;
+      gallery.onscroll = () => (elsewhereTop = gallery.scrollTop);
+    }
     markPicked(gallery, others, still);
   }
   /** Which still a video starts from: it can be of another place, and its tile out of sight. */
@@ -159,17 +171,26 @@ export function slots(jobs: Jobs, actions: Actions) {
     return `<img src="${fileUrl(still)}" alt="The still that the video starts from"><span><b>The video starts from this still.</b>${from}${shape}</span>`;
   }
   /** A pick is an edit of the slot. Nothing is generated from it before it is saved. */
-  async function choose(d: Slotted, choice: Partial<Pick<Slot, "still" | "model" | "seconds">>) {
+  /** The picks that are being saved, one after another: each starts from what the last one left. */
+  let choosing: Promise<void> = Promise.resolve();
+  let choices = 0;
+  function choose(d: Slotted, choice: Partial<Pick<Slot, "still" | "model" | "seconds">>) {
     const { pending } = workFor(d);
+    const last = (choices += 1);
     pending.add("choice");
     draw();
-    try {
-      const current = latest(d.id);
-      await actions.put({ ...current, slot: { ...current.slot, ...choice } });
-    } finally {
-      pending.delete("choice");
-      draw();
-    }
+    const saved = choosing.then(async () => {
+      try {
+        const current = latest(d.id);
+        await actions.put({ ...current, slot: { ...current.slot, ...choice } });
+      } finally {
+        // Nothing is generated from a pick while a later one waits to be saved.
+        if (last === choices) for (const work of drafts.values()) work.pending.delete("choice");
+        draw();
+      }
+    });
+    choosing = saved.catch(() => undefined);
+    return saved;
   }
   function latest(id: string) {
     const found = actions.state().decisions.find((d) => d.id === id);

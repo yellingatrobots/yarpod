@@ -1347,12 +1347,20 @@ export function createApp(deps: AppDeps): App {
     }
   }
 
+  let filing: Promise<void> = Promise.resolve();
+  function fileChosenStill(chosen: Parameters<typeof fileStillOnce>[0]): Promise<void> {
+    // One after another: two videos can start from one still, which is filed for the first.
+    const filed = filing.then(() => fileStillOnce(chosen));
+    filing = filed.catch(() => undefined);
+    return filed;
+  }
+
   /**
    * File a slot's chosen still, once, unless it is filed already, and write
    * the line that says where the candidate went: a name that is taken gets a
    * number, so the name alone does not say.
    */
-  async function fileChosenStill(chosen: {
+  async function fileStillOnce(chosen: {
     readonly slot: string;
     /** The still as the browser named it, which is how its candidate is named in the log. */
     readonly asked: string;
