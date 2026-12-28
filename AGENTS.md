@@ -67,4 +67,11 @@ decisions that hold the design up, `GLOSSARY.md` for the words, and
 
 - Work on a task branch. Push only when the owner says ship. Stage files by
   name.
+- Clean up after yourself. Tell the owner when you make a worktree, and where.
+  Shipping includes removing the worktree and the branch, once the work is on
+  `main`; don't ask first. Work that was squashed or rebased looks unmerged to
+  git: compare the contents before `git branch -D`. If a session ends with
+  either still there, say which and why.
+- Remove only what you made. Another session's worktree or branch is the
+  owner's to decide.
 - An episode's state lives in its episode folder, never in this repository.
