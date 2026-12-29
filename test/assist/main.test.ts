@@ -60,6 +60,7 @@ it("saves under the XDG state home if the folder is read-only", async () => {
         elapsedMs: 1,
         dropped: [],
         clamped: [],
+        edges: null,
       },
     };
     const path = await saveProposal(dir.path, proposal);

@@ -36,7 +36,7 @@ export const proposalSchema = object({
   },
 });
 
-type Draft = Answer<typeof proposalSchema>;
+export type Draft = Answer<typeof proposalSchema>;
 
 interface Repairs {
   dropped: string[];

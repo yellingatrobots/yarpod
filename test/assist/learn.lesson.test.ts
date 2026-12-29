@@ -18,7 +18,7 @@ import { parseDecisions } from "../../src/core/index.ts";
 import { main } from "../../src/assist/main.ts";
 import type { Decision, Episode } from "../../src/core/types.ts";
 import { episode } from "./episode.ts";
-import { program } from "./program.ts";
+import { EDGES_STAY, program } from "./program.ts";
 
 const standing = "# Editing\n\nBe sparing with cuts.\nKeep the jokes.\n";
 const corrections: Correction[] = [
@@ -148,6 +148,7 @@ it("replays other instructions with the proposer's own prompt and scores both si
        answer.cuts = [];
      }
      console.log(JSON.stringify({structured_output:answer}));`,
+    EDGES_STAY,
   );
   const proposal = await propose(recording, { instructions: "Other instructions." });
   const proposerCall = await args.last();
@@ -387,6 +388,7 @@ it("learn labels id guesses, prints corrections, reasons and diff, and replays w
   const args = await program(
     "claude",
     `console.log(JSON.stringify({structured_output: ${JSON.stringify(draft)}}));`,
+    EDGES_STAY,
   );
   const { decisions: proposed } = await propose(recording, {});
   await args();
@@ -404,6 +406,7 @@ it("learn labels id guesses, prints corrections, reasons and diff, and replays w
     "claude",
     `const proposer = args[args.indexOf("--json-schema") + 1].includes("coldOpen");
 console.log(JSON.stringify({structured_output: proposer ? ${JSON.stringify(draft)} : ${JSON.stringify(lesson)}}));`,
+    EDGES_STAY,
   );
   const dependencies = { loadEpisode: async () => recording };
 

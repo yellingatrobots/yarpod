@@ -3,6 +3,7 @@ import type { Decision, Episode } from "../core/types.ts";
 import { FRAME_RATE } from "../core/time.ts";
 import { compact, conversation, seconds, type Conversation } from "./conversation.ts";
 import { proposalSchema, repair } from "./decisions.ts";
+import { setEdges, type EdgesLog } from "./edges.ts";
 import { isRunnerChoice, routes, type RunnerChoice } from "./routes.ts";
 
 export interface ProposalLog {
@@ -13,6 +14,8 @@ export interface ProposalLog {
   elapsedMs: number;
   dropped: string[];
   clamped: string[];
+  /** The second look at the edges of the cuts; null when there were none. */
+  edges: EdgesLog | null;
 }
 
 export type ParseDecisions = (value: unknown, episode: Episode) => Decision[];
@@ -58,8 +61,9 @@ export async function propose(
   if (!isRunnerChoice(runner)) throw new Error("Unknown proposer runner");
   const request = { system, prompt: user, schema: proposalSchema, deadlineMs: route.deadlineMs };
   const { answer, model, raw, elapsedMs } = await route.choices[runner](request);
-  const { decisions, dropped, clamped } = repair(episode, talk, answer);
-  const log = { prompt: { system, user }, runner, model, raw, elapsedMs, dropped, clamped };
+  const { draft, log: edges } = await setEdges(talk, answer, runner);
+  const { decisions, dropped, clamped } = repair(episode, talk, draft);
+  const log = { prompt: { system, user }, runner, model, raw, elapsedMs, dropped, clamped, edges };
   return {
     decisions: options.parseDecisions ? options.parseDecisions(decisions, episode) : decisions,
     log,

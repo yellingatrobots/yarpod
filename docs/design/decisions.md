@@ -32,7 +32,10 @@ owner then watches the show down and changes what he disagrees with.
    it is to become a component that yarpod composes, which is not designed
    or built yet (ADR 0005). podio serves this show first and may be changed
    freely.
-5. **The proposer decides and reports.** At ingest, models make a starting
+5. **The proposer decides and reports.** It works in two looks. The first
+   reads the whole episode and picks the passages; the second reads only what
+   is said around each cut, with the time of every sentence, and sets the two
+   edges (`src/assist/edges.ts`). At ingest, models make a starting
    point and apply it, each decision with a reason. Certain cuts (setup
    chatter, after the wrap, what a host says to cut, interruptions) apply
    quietly; judgment cuts apply and are flagged for a one-key restore. The

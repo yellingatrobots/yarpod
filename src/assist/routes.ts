@@ -19,7 +19,17 @@ export const routes = {
   },
   proposer: {
     default: "claude",
-    // One full transcript and a structured answer at high effort.
+    // One full transcript and a structured answer at high effort. An episode of 90 minutes
+    // takes about 4 minutes, and one run in eight took more than 5.
+    deadlineMs: 10 * 60 * 1000,
+    choices: {
+      claude: <R extends ModelRequest>(request: R) =>
+        claude({ ...request, model: "fable", effort: "high" }),
+      codex: <R extends ModelRequest>(request: R) => codex(request),
+    },
+  },
+  edges: {
+    // What is said around a handful of cuts in, two numbers for each out.
     deadlineMs: 5 * 60 * 1000,
     choices: {
       claude: <R extends ModelRequest>(request: R) =>

@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import { propose } from "../../src/assist/index.ts";
 import { episode } from "./episode.ts";
-import { program } from "./program.ts";
+import { EDGES_STAY, program } from "./program.ts";
 
 it("uses the standing instructions and note, then validates and logs the repaired set", async () => {
   const source = episode();
@@ -24,6 +24,7 @@ it("uses the standing instructions and note, then validates and logs the repaire
   const args = await program(
     "claude",
     `console.log(JSON.stringify({structured_output: ${JSON.stringify(draft)}}));`,
+    EDGES_STAY,
   );
   let parsed = false;
   const { decisions, log } = await propose(recording, {
