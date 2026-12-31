@@ -1,0 +1,277 @@
+namespace yarpod.server
+
+// A Call owns a snapshot, not an App reference. Workers can produce results
+// concurrently, but only the owner can change state or send an event.
+priv struct Call {
+    key: str, method: str, args: Vec<std.json.Value>, data: std.json.Value, started: bool = false, handed: bool = false,
+    account: Option<yarpod.generate.Comfy> = .None,
+}
+priv struct Done { key: str, result: Result<std.json.Value, Failure> }
+priv fn pending(a: App, key: str) -> bool { a.waiting.any { c => c.key == key } }
+priv fn wait_for(mut a: App, key: str, method: str, move args: Vec<std.json.Value>, move data: std.json.Value) -> Answer
+    fails { Failure } {
+    if !pending(a, key) {
+        if a.waiting.len() >= 256 { fail reject(503, "too many requests") }
+        a.waiting.push(.{ key: key.clone(), method: method.clone(), args, data })
+    }
+    .Later(key.clone())
+}
+priv fn next_call(mut a: App, mut peers: Vec<Peer>) -> Option<Call> needs { http.Client, std.sys.Clock, std.sys.Fs,
+    std.sys.Stdio } {
+    let i = 0u64
+    while i < a.waiting.len() {
+        if a.waiting[i].started {
+            i += 1;
+            continue
+        }
+        let method = a.waiting[i].method.clone()
+        let key = a.waiting[i].key.clone()
+        if method == "finePeaksOf" && !peers.any({ p => p.waiting == .Some(key.clone()) && !p.drop }) {
+            let _ = a.waiting.try_remove(i);
+            continue
+        }
+        // A restart hands off sets in log order, without waiting for any to finish.
+        if method == "generate.stills" && a.options.rpc.is_some() && a.waiting.any({ c => c.method == method &&
+                c.started && !c.handed }) {
+            i += 1;
+            continue
+        }
+        if a.options.rpc.is_none() {
+            if method == "generate.stills" && a.waiting.count({ c => c.started && c.method == method }) >= 2 {
+                i += 1;
+                continue
+            }
+            if (method is "generate.video" | "generate.model" | "generate.collect") &&
+                a.waiting.count({ c => c.started &&
+                    (c.method is "generate.video" | "generate.model" | "generate.collect") }) >= 5 {
+                i += 1;
+                continue
+            }
+        }
+        let limit = match method {
+            "filePeaksOf" => 1u64,
+            "finePeaksOf" => 2u64,
+            _ => 32u64
+        }
+        if a.waiting.count({ c => c.started && c.method == method }) >= limit {
+            i += 1;
+            continue
+        }
+        let work = a.waiting[i].clone()
+        if a.options.rpc.is_none() && uses_account(method) {
+            let error: Option<Failure> = try {
+                admit(mut a, mut work)?;
+                .None
+            } catch {
+                Failure { message, .. } => .Some(problem(message)),
+                std.sys.IoError { kind, path } => .Some(problem(io_message(.{ kind, path }))),
+            }
+            if error is .Some(e) {
+                finish(mut a, mut peers, .{ key, result: .Err(e) })
+                continue
+            }
+        }
+        a.waiting[i].started = true
+        return .Some(work)
+    }
+    .None
+}
+priv fn native(c: Call, notices: std.sync.Channel<Callback>, stop: std.sync.Channel<str>) -> std.json.Value
+    needs { std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.os.Libc }
+    fails { Failure, std.sys.IoError, yarpod.ingest.Failure, yarpod.assist.Failure } {
+    let x = c.args
+    match c.method {
+        "browser" => {
+            open_browser(decode(x[0])?)?;
+            return .Null
+        },
+        "devices" => return devices()?,
+        "voice.record" => return record_voice(decode(x[0])?, x[1], decode(x[2])?, decode(x[3])?, stop)?,
+        "voice.finalize" => return finalize_voice(decode(x[0])?)?,
+        "voice.measure" => return measure_voice(decode(x[0])?)?,
+        "voice.speech" => return speech_of(decode(x[0])?)?,
+        "learn.readState" => return json(yarpod.assist.read_state(decode(x[0])?, decode(x[1])?)?),
+        "learn.draftLesson" => return json(yarpod.assist.draft_lesson(decode(x[0])?, decode(x[1])?, decode(x[2])?,
+            decode(field(x[3], "runner"))?)?),
+        "learn.replay" => return json(yarpod.assist.replay(decode(x[0])?, decode(x[1])?, decode(x[2])?,
+            decode(field(x[3], "runner"))?, .None)?),
+        "placeVideo" => return .Null,
+        "probe" => return probe(decode(x[0])?)?,
+        "saveAssets" => return save_assets(decode(x[0])?)?,
+        "generate.scaleStill" => {
+            scale(decode(x[0])?, decode(x[1])?, number(x[2], "width"), number(x[2], "height"))?
+            return .Null
+        },
+        "generate.stills" => {
+            let job = text(c.data, "job")
+            let r = decode<yarpod.generate.StillsRequest>(x[0])?
+            try {
+                let _ = yarpod.generate.generate_stills(r, .{}) { notice => {
+                        let msg = match notice {
+                            .Started => Callback { job: job.clone(), event: "started", args: [] },
+                            .Settled { index, alternate } => Callback { job: job.clone(), event: "settled",
+                                args: [json(index), json(alternate)] },
+                        }
+                        let _ = notices.try_send(msg)
+                    } }?
+            } catch {
+                yarpod.generate.Failure { message, .. } => fail problem(message),
+                _ => ?
+            }
+            return .Null
+        },
+        "master" => return json(master(decode(x[0])?)?),
+        "propose" => return json(yarpod.assist.propose(decode(x[0])?, decode(x[1])?, true)?),
+        "writeNotes" => return json(yarpod.assist.write_notes(decode(x[0])?, decode(x[1])?, .None)?),
+        "setupFor" => return json(yarpod.assist.setup_for(decode(x[0])?, decode(x[1])?, decode(x[2])?, .None)?),
+        "enhance" => return json(yarpod.assist.enhance(decode(x[0])?, decode(x[1])?, decode(x[2])?)?),
+        "peaksOf" => return json(yarpod.ingest.peaks_of(decode(x[0])?, 6)?),
+        "finePeaksOf" => return json(yarpod.ingest.fine_peaks_of(decode(x[0])?, decode(x[1])?)?),
+        "filePeaksOf" => return json(yarpod.ingest.file_peaks_of(decode<str>(x[0])?)?),
+        "renderChunk" | "renderStill" | "renderShare" => render_preview(c)?,
+        "renderFinal" => render_output(c, notices)?,
+        _ => fail problem("${c.method} is unavailable"),
+    }
+}
+// Do not pass an internal render through the JSON command-line adapter.
+// This worker has already received a checked call and owns its arguments.
+priv fn render_preview(request: Call) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
+    std.tasks.Tasks }
+    fails { Failure, std.sys.IoError } {
+    let args = request.args
+    let font = yarpod.render.font_path()?
+    let limit = yarpod.render.DEFAULT_LIMIT_BYTES
+    try {
+        if request.method == "renderShare" {
+            return json(yarpod.render.render_share(decode(args[0])?, decode(args[1])?, decode(args[2])?)?)
+        }
+        let episode = decode<yarpod.core.Episode>(args[0])?
+        let timeline = decode<yarpod.core.Timeline>(args[1])?
+        if request.method == "renderChunk" {
+            let chunk = decode<yarpod.core.ChunkRequest>(args[2])?
+            return json(yarpod.render.render_chunk(episode, timeline, chunk, decode(args[3])?, limit, font)?)
+        }
+        let out = decode<i64>(args[2])?
+        let width = decode<i64>(args[3])?
+        json(yarpod.render.render_still(episode, timeline, out, width, decode(args[4])?, limit, font)?)
+    } catch {
+        yarpod.render.RenderError { message } | yarpod.core.AssertionError { message } => fail problem(message),
+        std.sys.IoError { kind, path } => fail problem(yarpod.render.io_failure(.{ kind, path }).message),
+        _ => ?,
+    }
+}
+priv fn render_output(request: Call, notices: std.sync.Channel<Callback>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Failure, std.sys.IoError } {
+    let x = request.args
+    // The JSON render adapter collects progress until the end. Send
+    // it to the HTTP owner at each batch instead, while it is useful.
+    let job = decode<str>(x[3])?
+    let font = yarpod.render.font_path()?
+    try {
+        yarpod.render.render_final(decode(x[0])?, decode(x[1])?, decode(x[2])?, font) { fraction =>
+            let sent = notices.try_send(Callback { job: job.clone(), event: "progress",
+                args: [json(fraction)] })
+            assert sent.is_ok() || std.tasks.scope_cancelled()
+        }?
+    } catch {
+        yarpod.render.RenderError { message } | yarpod.core.AssertionError { message } => fail problem(message),
+        _ => ?,
+    }
+    .Null
+}
+priv fn perform(move c: Call, rpc: Option<u16>, notices: std.sync.Channel<Callback>, stop: std.sync.Channel<str>,
+    acks: std.sync.Mutex<Map<str, str>>) -> Done needs { std.sys.Env, std.sys.Random, http.Client, std.sys.Process,
+    std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.os.Libc } {
+    let result: Result<std.json.Value, Failure> = if rpc is .Some(port) &&
+        !(c.method is "saveAssets" | "placeVideo") { try call(port, c.method, move c.args) }
+    else if uses_account(c.method) {
+        try { .Ok(provider_call(c, notices, acks)?) } catch {
+            Failure { message, .. } => .Err(problem(message)),
+            std.sys.IoError { kind, path } => .Err(problem(io_message(.{ kind, path }))),
+            yarpod.generate.Failure { error, message, comfy_job, credits, .. } => {
+                if c.method is "generate.balance" | "generate.upload" { .Err(problem(message)) }
+                else { .Ok(generation_error(.{ error, message, comfy_job, credits })) }
+            },
+        }
+    } else {
+        try { .Ok(native(c, notices, stop)?) } catch {
+            Failure { status, message, allow, quoted } => .Err(Failure { status, message, allow, quoted }),
+            std.sys.IoError { kind, path } => .Err(problem(io_message(.{ kind, path }))),
+            yarpod.ingest.Failure { message, .. } => .Err(problem(message)),
+            yarpod.assist.Failure { message, .. } => .Err(problem(message)),
+        }
+    }
+    .{ key: c.key, result }
+}
+priv fn finish(mut a: App, mut peers: Vec<Peer>, move done: Done) needs { http.Client, std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } {
+    let .Some(index) = a.waiting.find_index({ c => c.key == done.key }) else { return }
+    let .Some(c) = a.waiting.try_remove(index) else { return }
+    if c.method == "browser" {
+        if done.result is .Err(e) { std.sys.Stdio
+                .eprintln("could not open a browser (${e.message}); go to ${c.args[0].as_str() ?? ""}") }
+        return
+    }
+    if c.key.starts_with("job/") && (c.method is "voice.stop" | "voice.record" | "voice.measure") && !has(c.data,
+        "recorded") {
+        finish_recording(mut a, mut peers, c, done.result);
+        return
+    }
+    if c.key.starts_with("job/") {
+        finish_job(mut a, c, done.result)
+        if a.options.rpc.is_some() && c.method == "probe" {
+            for i in 0..peers.len() {
+                if peers[i].waiting != .Some(c.key.clone()) { continue }
+                peers[i].waiting = .None
+                let reply = if (try a.unwritten.get(text(c.data,
+                    "job"))) is .Ok(why) { error_reply(problem(why)) } else { response(200, .Null) }
+                answer(mut peers[i], a, .Reply(reply), false)
+            }
+        }
+        return
+    }
+    let reply = worker_reply(mut a, c, move done)
+    for index in 0..peers.len() {
+        if peers[index].waiting != .Some(c.key.clone()) { continue }
+        peers[index].waiting = .None
+        answer(mut peers[index], a, reply.clone(), false)
+    }
+}
+priv fn worker_reply(mut a: App, c: Call, move done: Done) -> Answer needs { http.Client, std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } {
+    if c.method == "generate.balance" {
+        .Reply(match done.result {
+            .Ok(v) => response(200, v),
+            .Err(e) => error_reply(reject(502, "what is left in Comfy could not be read: ${e.message}"))
+        })
+    } else if c.method is "voice.speech" | "probe" {
+        .Reply(try {
+            let v = match done.result {
+                .Ok(value) => value.clone(),
+                .Err(e) => fail e.clone()
+            }
+            if c.method == "probe" {
+                let d = slotted(a, decode(c.data)?)?
+                response(200, put_slot(mut a, d, .Video(v), .Null)?)
+            } else { response(200, trim_done(mut a, c.data, v)?) }
+        } catch {
+            Failure { status, message, allow, quoted } => error_reply(.{ status, message, allow, quoted }),
+            std.sys.IoError { kind, path } => error_reply(problem(io_message(.{ kind, path })))
+        })
+    } else if c.method is "setupFor" | "enhance" | "generate.scaleStill" {
+        .Reply(try {
+            let result = if c.method == "generate.scaleStill" { art_scaled(mut a, c.data,
+                    done.result)? } else { assist_result(mut a, c, done.result)? }
+            response(200, result)
+        } catch {
+            Failure { status, message, allow, .. } => error_reply(.{ status, message, allow }),
+            std.sys.IoError { kind, path } => error_reply(problem(io_message(.{ kind, path }))),
+        })
+    } else { match move done.result {
+            .Err(e) => {
+                std.sys.Stdio.eprintln("${c.method}: ${e.message}");
+                .Reply(error_reply(e))
+            },
+            .Ok(v) => preview_result(mut a, c, v),
+        } }
+}

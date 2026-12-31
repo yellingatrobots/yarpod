@@ -1,0 +1,204 @@
+namespace yarpod.core
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "kebab-case")
+pub enum WorkKind { StartingPoint, Stills, Video, Bakeoff, Render, VoiceOver, Finalize, Learn, Save, Notes }
+pub const WORK_KINDS: [WorkKind; 10] = [.StartingPoint, .Stills, .Video, .Bakeoff, .Render, .VoiceOver, .Finalize,
+    .Learn, .Save, .Notes]
+pub const STALLED_NEXT: str = "It is paid for and not lost: the next start of yarpod goes on with it."
+@derive(std.Json) pub struct Work {
+    pub job: str, pub kind: WorkKind, pub state: WorkState = .Running, pub time: str,
+    @std.Json(omit_empty) pub slot: Option<str> = .None, pub line: u64,
+    @std.Json(omit_empty) pub message: Option<str> = .None,
+    @std.Json(omit_empty) pub progress: Option<f64> = .None,
+    @std.Json(omit_empty) pub result: Option<std.json.Value> = .None,
+    pub request: std.json.Value, pub steps: Vec<StoredEvent> = [],
+}
+pub fn WorkKind.name(k: WorkKind) -> str {
+    match k {
+        .StartingPoint => "starting-point",
+        .Stills => "stills",
+        .Video => "video",
+        .Bakeoff => "bakeoff",
+        .Render => "render",
+        .VoiceOver => "voice-over",
+        .Finalize => "finalize",
+        .Learn => "learn",
+        .Save => "save",
+        .Notes => "notes",
+    }
+}
+priv fn as_json<T: std.Json>(value: T) -> std.json.Value {
+    // These are values produced by our own encoders, not untrusted input.
+    try { std.json.Value.parse(std.json.encode(value))? } catch {
+        std.json.Bad { .. } => {
+            assert false;
+            .Null
+        }
+    }
+}
+priv fn blank() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
+priv fn property(key: str, move value: std.json.Value) -> std.json.Value {
+    .Object { keys: std.buf.one(key.clone()), values: std.buf.one(move value) }
+}
+priv fn picked(v: std.json.Value, names: Vec<str>) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    for key in names {
+        if v.get_view(key) is .Some(item) {
+            keys.push(key.clone());
+            values.push(item.to_owned())
+        }
+    }
+    .Object { keys, values }
+}
+priv fn js_field(f: std.json.Value, key: str) -> str {
+    let .Some(v) = f.get_view(key) else { return "undefined" }
+    if v is .Str(s) { return s.clone() }
+    if v.is_object() { return "[object Object]" }
+    v.encode()
+}
+priv fn Work.failed(mut w: Work, move message: str) {
+    w.state = .Failed;
+    w.message = .Some(move message)
+}
+priv fn Work.done(mut w: Work, move result: std.json.Value) {
+    w.state = .Done;
+    w.result = .Some(move result)
+}
+priv fn legacy_work(e: StoredEvent) -> Option<Work> fails { EventError } {
+    let kind: WorkKind = match e.kind {
+        "proposer" => .StartingPoint,
+        "rendered" => .Render,
+        "voice-over" => .VoiceOver,
+        "voice-over-finalized" => .Finalize,
+        _ => return .None,
+    }
+    let f = e.fields
+    let job = string_field(f, "job") ?? "${kind.name()}@${e.line}"
+    let work = Work { job, kind, time: event_text(f, "time")?, slot: string_field(f, "slot"), line: e.line,
+        request: blank() }
+    if string_field(f, "error") is .Some(error) {
+        work.failed(error.clone());
+        return .Some(work)
+    }
+    let result = match kind {
+        .StartingPoint => picked(f, ["proposal"]),
+        .Render => picked(f, ["mov", "revision", "mastered"]),
+        _ => {
+            let media = if f.get_view("file").is_some() { property("path", field(f, "file")) } else { blank() }
+            let result = Map.new<str, std.json.Value>()
+            result.insert("media", move media)
+            if kind == .Finalize && f.get_view("bleeps").is_some() { result.insert("bleeps", field(f, "bleeps")) }
+            as_json(result)
+        },
+    }
+    work.done(move result)
+    .Some(work)
+}
+priv fn plain_kind(event: str) -> Option<WorkKind> {
+    for k in WORK_KINDS {
+        if k is .Stills | .Video | .Bakeoff { continue }
+        if event == "${k.name()}-requested" || event == "${k.name()}-ended" ||
+            event == "${k.name()}-interrupted" { return .Some(k) }
+    }
+    .None
+}
+priv fn plain_event(mut jobs: Map<str, Work>, e: StoredEvent) fails { EventError } {
+    if legacy_work(e)? is .Some(before) {
+        let work = before.clone()
+        if jobs.contains(work.job) { work.job = "${work.job}@${e.line}" }
+        jobs.insert(work.job.clone(), move work)
+        return
+    }
+    let kind = plain_kind(e.kind)
+    let f = e.fields
+    if kind is .Some(k) && e.kind.ends_with("-requested") {
+        let job = job_name(jobs, e, false)?
+        let work = Work {
+            job: job.clone(), kind: k, time: event_text(f, "time")?, slot: string_field(f, "slot"), line: e.line,
+            request: f.clone(),
+        }
+        jobs.insert(move job, move work)
+        return
+    }
+    let named = string_field(f, "job")
+    if named.is_none() || !jobs.contains(named.clone() ?? "") {
+        if kind.is_some() { fail EventError { message: "${js_field(f, "job")} was not asked for" } }
+        return
+    }
+    let job = named ?? ""
+    let .Some(work) = jobs.lookup(job) else {
+        assert false;
+        return
+    }
+    if kind.is_none() && !e.kind.starts_with("${work.kind.name()}-") { return }
+    if work.state != .Running { fail EventError { message: "$job has already ended" } }
+    if kind.is_none() { work.steps.push(e.clone()) }
+    else if e.kind.ends_with("-interrupted") { work.failed(event_text(f, "reason")?) }
+    else if f.get_view("error").is_some() { work.failed(event_text(f, "error")?) }
+    else {
+        work.state = .Done
+        if f.get_view("result") is .Some(r) { work.result = .Some(r.to_owned()) }
+    }
+    jobs.insert(move job, move work)
+}
+priv fn stills_work(set: StillsSet) -> Work {
+    let w = Work { job: set.job.clone(), kind: .Stills, time: set.time.clone(), slot: set.target.slot.clone(),
+        line: set.line, request: blank() }
+    if set.state == .Done { w.done(property("candidates", as_json(set.candidates))) }
+    else if stills_ended(set) { w.failed(set.error.clone() ?? "The stills were interrupted.") }
+    else {
+        let n = set.candidates.count { c => c.is_some() }
+        w.progress = .Some(n.to_f64() / set.candidates.len().to_f64())
+    }
+    w
+}
+priv fn video_work(v: VideoWork) -> Work {
+    let w = Work { job: v.job.clone(), kind: .Video, time: v.time.clone(), slot: .Some(v.slot.clone()), line: v.line,
+        request: blank() }
+    if v.outcome is .Some(outcome) {
+        if outcome.get_view("failed") is .Some(.Str(s)) { w.failed(s.clone()) }
+        else if outcome.get_view("file") is .Some(.Str(path)) { w.done(property("media", property("path",
+                .Str(path.clone())))) }
+        else { w.done(as_json(outcome)) }
+    } else if v.stalled is .Some(s) { w.failed("$s. $STALLED_NEXT") }
+    w
+}
+priv fn bakeoff_work(b: BakeoffWork) -> Work {
+    let w = Work { job: b.job.clone(), kind: .Bakeoff, time: b.time.clone(), slot: b.slot.clone(), line: b.line,
+        request: blank() }
+    if b.state == .Failed {
+        w.failed(b.error.clone() ?? "The bake-off failed.");
+        return w
+    }
+    let results: Vec<Map<str, std.json.Value>> = []
+    let stalled: Vec<str> = []
+    for entry in b.entries {
+        if entry.result is .Some(r) { results.push(r.clone()) }
+        if entry.stalled is .Some(s) { stalled.push("${entry.model}: $s") }
+    }
+    if b.state == .Done { w.done(as_json(results)) }
+    else if !stalled.is_empty() {
+        let why = std.text.join(stalled, "; ")
+        w.failed("$why. $STALLED_NEXT")
+    }
+    w
+}
+
+@derive(std.Json) pub struct Jobs {
+    pub work: Vec<Work>, pub stills: Vec<StillsSet>, pub videos: Vec<VideoWork>, pub bakeoffs: Vec<BakeoffWork>,
+}
+pub fn project_jobs(events: [StoredEvent]) -> Jobs fails { EventError } {
+    let plain = Map.new<str, Work>()
+    replay_events(events) { e => try plain_event(mut plain, e) }?
+    let work = plain.values()
+    let stills = project_stills(events)?
+    let videos = project_videos(events)?
+    let bakeoffs = project_bakeoffs(events)?
+    for s in stills { work.push(stills_work(s)) }
+    for v in videos { work.push(video_work(v)) }
+    for b in bakeoffs { work.push(bakeoff_work(b)) }
+    work.sort_by { a, b => std.slice.cmp(code_units(a.time), code_units(b.time)) }
+    Jobs { work, stills, videos, bakeoffs }
+}
+pub fn project_work(events: [StoredEvent]) -> Vec<Work> fails { EventError } { project_jobs(events)?.work }

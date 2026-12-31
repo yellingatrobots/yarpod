@@ -1,0 +1,142 @@
+namespace web
+
+// The page of the browser, as far as `diff` can see it: it carries out the changes, and is asked what it shows.
+
+struct Seen { id: u64, tag: str, value: str, attrs: Vec<Attr>, on: Vec<On>, children: Vec<u64> }
+
+fn at(page: [Seen], id: u64) -> u64 {
+    for i in 0..page.len() { if page[i].id == id { return i } }
+    assert false
+    0
+}
+
+fn carry_out(mut page: Vec<Seen>, ops: [Op]) {
+    for op in ops {
+        match op {
+            .Bind { .. } => assert false
+            .Create { id, tag } => page.push(Seen { id, tag: tag.clone(), value: "", attrs: [], on: [], children: [] })
+            .Text { id, value } => page.push(Seen { id, tag: "", value: value.clone(), attrs: [], on: [],
+                children: [] })
+            .SetText { id, value } => {
+                let i = at(page, id);
+                page[i].value = value.clone()
+            }
+            .Set { id, name, value } => {
+                let i = at(page, id)
+                page[i].attrs.retain { a => a.name != name }
+                page[i].attrs.push(Attr { name: name.clone(), value: value.clone() })
+            }
+            .Unset { id, name } => {
+                let i = at(page, id);
+                page[i].attrs.retain { a => a.name != name }
+            }
+            .Listen { id, event, msg } => {
+                let i = at(page, id)
+                page[i].on.retain { o => o.event != event }
+                page[i].on.push(On { event: event.clone(), msg: msg.clone() })
+            }
+            .Unlisten { id, event } => {
+                let i = at(page, id);
+                page[i].on.retain { o => o.event != event }
+            }
+            .Insert { parent, id, before } => {
+                for i in 0..page.len() { page[i].children.retain { c => c != id } }
+                let i = at(page, parent)
+                let place = if before == 0 { page[i].children
+                        .len() } else { page[i].children.find_index { c => c == before } ?? 9999 }
+                assert place <= page[i].children.len()
+                page[i].children.insert(place, id) ?? ()
+            }
+            .Remove { id } => {
+                for i in 0..page.len() { page[i].children.retain { c => c != id } }
+            }
+        }
+    }
+}
+
+fn sorted(attrs: [Attr]) -> str {
+    let all = ["${a.name}=${a.value}" for a in attrs]
+    all.sort()
+    std.text.join(all, " ")
+}
+fn heard(on: [On]) -> str {
+    let all = ["${o.event}>${o.msg}" for o in on]
+    all.sort()
+    std.text.join(all, " ")
+}
+fn shown(page: [Seen], id: u64) -> str {
+    let s = page[at(page, id)]
+    if s.tag == "" { return "'${s.value}'" }
+    let inside = [shown(page, c) for c in s.children]
+    "<${s.tag} ${sorted(s.attrs)} ${heard(s.on)}>${std.text.join(inside, "")}</>"
+}
+fn wanted(n: Node) -> str {
+    match n {
+        .Text(s) => "'$s'"
+        .El(e) => {
+            let inside = [wanted(c) for c in e.children]
+            "<${e.tag} ${sorted(e.attrs)} ${heard(e.on)}>${std.text.join(inside, "")}</>"
+        }
+    }
+}
+
+fn any_nodes(mut t: std.Tape, depth: u64) -> Vec<Node> {
+    let tags = ["div", "p", "li"]
+    let out: Vec<Node> = []
+    let keys: Vec<u64> = []
+    for _ in 0..t.pick(6) {
+        if t.pick(4) == 0 || depth == 0 {
+            out.push(text("t${t.pick(4)}"))
+            continue
+        }
+        let e = el(tags[t.pick(3)], any_nodes(mut t, depth - 1))
+        if t.pick(2) == 0 { e = Element.class(move e, "c${t.pick(3)}") }
+        if t.pick(3) == 0 { e = Element.flag(move e, "disabled", true) }
+        if t.pick(3) == 0 { e = Element.when(move e, "click", "m${t.pick(3)}") }
+        let key = t.pick(9)
+        if !keys.contains(key) {
+            keys.push(key)
+            e = Element.keyed(move e, "k$key")
+        }
+        out.push(Element.node(move e))
+    }
+    out
+}
+
+test "the page shows what was drawn last, whatever it showed before"(seed: u64, mut t: std.Tape) {
+    let page: Vec<Seen> = [Seen { id: 1, tag: "root", value: "", attrs: [], on: [], children: [] }]
+    let drawn = Page.new()
+    for _ in 0..5 {
+        let nodes = any_nodes(mut t, 3)
+        let want = std.text.join([wanted(n) for n in nodes], "")
+        carry_out(mut page, drawn.draw(move nodes))
+        let got = std.text.join([shown(page, c) for c in page[0].children], "")
+        assert got == want
+    }
+}
+
+fn row(key: str) -> Node { Element.node(Element.keyed(el("li", [text(key)]), key)) }
+fn rows(keys: [str]) -> Vec<Node> { [row(k) for k in keys] }
+
+test "a template binding never moves its target and only writes changed properties" {
+    let p = Page.new()
+    let first = p.draw([Element.node(bind("#status").prop("textContent", "ready"))])
+    assert first == [Op.Bind { id: 2, selector: "#status" }, Op.Set { id: 2, name: ".textContent", value: "ready" }]
+    let next = p.draw([Element.node(bind("#status").prop("textContent", "done"))])
+    assert next == [Op.Set { id: 2, name: ".textContent", value: "done" }]
+    assert p.draw([Element.node(bind("#status").prop("textContent", "done"))]).is_empty()
+}
+
+test "what is drawn again changes nothing" {
+    let p = Page.new()
+    let _ = p.draw(rows(["a", "b", "c"]))
+    assert p.draw(rows(["a", "b", "c"])).is_empty()
+}
+
+test "one row that moves is the only one that is touched" {
+    let p = Page.new()
+    let _ = p.draw(rows(["a", "b", "c", "d"]))
+    let ops = p.draw(rows(["d", "a", "b", "c"]))
+    assert ops.len() == 1
+    assert ops[0] is .Insert { .. }
+}

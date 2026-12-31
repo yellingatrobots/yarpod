@@ -1,0 +1,44 @@
+namespace stage
+
+@derive(std.Json) struct Music { decision: Option<str>, out: yarpod.core.Range, label: str }
+@derive(std.Json) struct Sting {
+    op: str, state: editor.State, selected: str = "", frame: i64 = 0, busy: bool = false,
+    accepted: bool = false, waiting: bool = false,
+}
+@derive(std.Json) struct Row {
+    edit: Option<yarpod.core.Decision> = .None, message: Option<str> = .None,
+    frames: i64 = 0, pending: bool = false, asks: Vec<web.Ask> = [],
+}
+fn sting(mut a: editor.Editor, move c: Sting) -> str {
+    let notice = a.notice;
+    let r = Row {};
+    let s = c.state
+    a.current = c.selected;
+    a.player.out = c.frame;
+    a.voice.phase = if c.busy { "recording" } else { "" }
+    if c.op == "music" {
+        let music: Vec<Music> = []
+        for b in editor.blocks(s, .Music) { music.push(.{ decision: b.id.clone(), out: b.out,
+                label: b.title.clone() }) }
+        return std.json.encode(music)
+    }
+    if c.op == "view" && s.decision(a.current) is .Some(d) { return editor.quoted(a.inspector(s, d, false)) }
+    if c.op == "key" { r.edit = a.sting_at(s, mut r.asks) }
+    else if c.op == "accepted" {
+        a.state = .Some(move s);
+        a.sting_accepted(mut r.asks, c.accepted)
+    }
+    else {
+        if c.op == "saved" { a.sting_saved(mut r.asks,
+                if c.waiting { .Busy } else if c.accepted { .Accepted } else { .Refused }) }
+        else if c.op == "sting:${a.sting.serial}" { r.edit = a.sting_edit(s, mut r.asks) }
+        else if s.decision(a.current) is .Some(.Segment(x)) {
+            if c.op == "to" { a.sting_to(s, x, c.frame, mut r.asks) }
+            else if c.op == "place" { a.place_sting(s, x, mut r.asks) }
+        }
+        if s.decision(a.current) is .Some(.Segment(x)) { r.frames = a.sting.frames(x) }
+        r.pending = a.sting.draft.is_some()
+    }
+    if notice != a.notice { r.message = .Some(a.message.clone()) }
+    std.json.encode(r)
+}

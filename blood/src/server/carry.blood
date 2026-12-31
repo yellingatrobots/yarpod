@@ -1,0 +1,70 @@
+namespace yarpod.server
+
+// Proposals can change the edit, never the owner's artwork, notes, mutes or opening.
+priv fn owner(decision: yarpod.core.Decision) -> bool {
+    decision is .Art(_) | .Notes(_) | .Mute(_) | .Opening(_)
+}
+priv fn same_except_owners(before: Vec<yarpod.core.Decision>, after: Vec<yarpod.core.Decision>) -> bool {
+    let previous = before.filter { decision => !owner(decision) }
+    let current = after.filter { decision => !owner(decision) }
+    yarpod.core.same(json(previous), json(current))
+}
+priv fn filled(slot: yarpod.core.Slot) -> bool {
+    slot.video.is_some() || slot.voice_over.is_some() || slot.still.is_some() || slot.model.is_some() ||
+        slot.seconds.is_some() || slot.music_head_frames != yarpod.core.MUSIC_HEAD_FRAMES_DEFAULT ||
+        slot.still_prompt != "" || slot.motion_prompt != ""
+}
+
+@derive(Copy) priv struct Pair { from: u64, to: u64, distance: i64, at: i64 }
+priv struct Carried { decisions: Vec<yarpod.core.Decision>, slots: Map<str, str> }
+
+// A closer segment gets first choice, then the earlier segment. For a tie
+// between two proposed targets retain their order in the proposal.
+priv fn nearest(segments: Vec<yarpod.core.Segment>, proposed: Vec<yarpod.core.Decision>) -> Vec<Pair> {
+    let pairs: Vec<Pair> = []
+    for from in 0..segments.len() {
+        let at = segments[from].at
+        for to in 0..proposed.len() {
+            let .Segment(target) = proposed[to] else { continue }
+            let delta = at - target.at
+            pairs.push(.{ from, to, distance: if delta < 0 { -delta } else { delta }, at })
+        }
+    }
+    pairs.sort_by { left, right => {
+            if left.distance != right.distance { left.distance.cmp(right.distance) }
+            else if left.at != right.at { left.at.cmp(right.at) }
+            else { left.to.cmp(right.to) }
+        } }
+    pairs
+}
+
+// An unmatched slot is kept by the same operation as a proposal Undo.
+priv fn retain_slot(mut result: Carried, decision: yarpod.core.Decision) {
+    let id = keep_slotted(mut result.decisions, decision)
+    result.slots.insert(decision.id().to_owned(), id)
+}
+priv fn carry(current: Vec<yarpod.core.Decision>, proposed: Vec<yarpod.core.Decision>, used: Set<str>) -> Carried {
+    let targets = proposed.filter { decision => !owner(decision) }
+    let result = Carried { decisions: targets.clone(), slots: Map.new<str, str>() }
+    let segments: Vec<yarpod.core.Segment> = []
+    for decision in current {
+        let .Some(slot) = decision.slot() else { continue }
+        if !filled(slot) && !used.contains(decision.id()) { continue }
+        if decision is .Segment(segment) { segments.push(segment.clone()) }
+        else { retain_slot(mut result, decision) }
+    }
+    let taken = Set.new<u64>()
+    for pair in nearest(segments, targets) {
+        let segment = segments[pair.from]
+        if result.slots.contains(segment.base.id) || taken.contains(pair.to) { continue }
+        let target = targets[pair.to].with_slot(segment.slot.clone())
+        result.slots.insert(segment.base.id.clone(), target.id().to_owned())
+        let _ = taken.insert(pair.to)
+        result.decisions[pair.to] = target
+    }
+    for segment in segments {
+        if !result.slots.contains(segment.base.id) { retain_slot(mut result, .Segment(segment.clone())) }
+    }
+    for decision in current { if owner(decision) { result.decisions.push(decision.clone()) } }
+    result
+}

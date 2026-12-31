@@ -1,0 +1,101 @@
+namespace yarpod.assist
+
+@derive(std.Json) pub struct Conversation {
+    pub frames: i64, pub turns: Vec<yarpod.core.Turn> = [], pub claps: Vec<i64> = [],
+    pub silences: Vec<yarpod.core.Range> = [], pub gaps: Vec<yarpod.core.Range> = [], pub edges: Vec<i64> = [],
+}
+priv struct Spoken { host: yarpod.core.Host, word: yarpod.core.TurnWord }
+priv fn source_words(part: yarpod.core.Part) -> Vec<Spoken> {
+    let result: Vec<Spoken> = []
+    for host in yarpod.core.HOSTS {
+        for w in part.takes.of(host).words {
+            let start = yarpod.core.seconds_to_frame(w.start)
+            if start >= part.frames { continue }
+            let end = std.num.min(part.frames, std.num.max(start + 1, yarpod.core.seconds_to_frame(w.end)))
+            let range = yarpod.core.range(part.offset + start, part.offset + end)
+            result.push(Spoken { host, word: yarpod.core.TurnWord { text: w.text.clone(), range } })
+        }
+    }
+    result.sort_by_key { a => a.word.range.start }
+    result
+}
+priv fn stopped(s: str) -> bool { s.ends_with(".") || s.ends_with("!") || s.ends_with("?") }
+priv fn fresh(current: yarpod.core.Turn, at: i64, claps: Vec<i64>) -> bool {
+    let duration = current.range.length()
+    if at - current.range.end >= 18 || duration >= 360 { return true }
+    let last = current.words.len() - 1
+    stopped(current.words[last].text) && (duration >= 168 || claps.any({ clap => (clap - at).abs() <= 360 }))
+}
+// Give each host a separate current phrase, even during cross-talk.
+// A part boundary always starts a new phrase, but need not open a gap.
+pub fn conversation(episode: yarpod.core.Episode) -> Conversation {
+    let talk = Conversation { frames: episode.frames }
+    for part in episode.parts { for clap in part.claps { talk.claps.push(part.offset + clap) } }
+    let through = 0i64
+    for part in episode.parts {
+        let speaking: [Option<u64>; 2] = [.None, .None]
+        for s in source_words(part) {
+            let h = if s.host == .Josh { 0u64 } else { 1u64 }
+            let r = s.word.range
+            let index = if speaking[h] is .Some(i) && !fresh(talk.turns[i], r.start, talk.claps) { i } else {
+                let next = talk.turns.len()
+                speaking[h] = .Some(next)
+                talk.turns.push(yarpod.core.Turn { host: s.host, range: r, words: [] })
+                next
+            }
+            talk.turns[index].words.push(s.word.clone())
+            talk.turns[index].range.end = std.num.max(talk.turns[index].range.end, r.end)
+            if through < r.start { talk.gaps.push(yarpod.core.range(through, r.start)) }
+            through = std.num.max(through, r.end)
+            talk.edges.push(r.start)
+            talk.edges.push(r.end)
+        }
+    }
+    if through < episode.frames { talk.gaps.push(yarpod.core.range(through, episode.frames)) }
+    for gap in talk.gaps { if gap.length() > 48 { talk.silences.push(gap) } }
+    talk
+}
+pub fn seconds(frame: i64) -> f64 {
+    // At 24 fps the half-cent cases (3/24, 9/24, ...) are exact.
+    ((frame * 100 + 12) / 24).to_f64() / 100.0
+}
+priv fn stamp(frame: i64) -> str { yarpod.js.number(seconds(frame)) }
+priv fn initial(host: yarpod.core.Host) -> str { if host == .Josh { "J" } else { "I" } }
+priv fn spoken_text(turn: yarpod.core.Turn) -> str {
+    let words: Vec<str> = []
+    for word in turn.words { words.push(word.text.clone()) }
+    squash(std.text.join(words, " "))
+}
+pub fn compact(turns: Vec<yarpod.core.Turn>) -> str {
+    let lines: Vec<str> = []
+    for i in 0..turns.len() {
+        let t = turns[i]
+        lines.push("${i+1} ${initial(t.host)} ${stamp(t.range.start)} ${spoken_text(t)}")
+    }
+    std.text.join(lines, "\n")
+}
+pub fn snap(talk: Conversation, at: i64) -> i64 {
+    if at == 0 || at == talk.frames { return at }
+    let nearest: Option<i64> = .None
+    let distance = 12i64
+    for gap in talk.gaps {
+        if gap.start > at + distance { break }
+        if gap.start <= at && at <= gap.end { return at }
+        let edge = if at < gap.start { gap.start } else { gap.end }
+        let delta = (edge - at).abs()
+        if delta <= distance {
+            nearest = .Some(edge);
+            distance = delta
+        }
+    }
+    if nearest is .Some(frame) { return frame }
+    // Ties go to the last edge in speech order, not the greatest frame.
+    for edge in talk.edges {
+        let delta = (edge - at).abs()
+        if delta <= distance {
+            nearest = .Some(edge);
+            distance = delta
+        }
+    }
+    nearest ?? at
+}

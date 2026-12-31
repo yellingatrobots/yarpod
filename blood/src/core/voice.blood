@@ -1,0 +1,23 @@
+namespace yarpod.core
+
+@derive(Copy, std.Json) pub struct Speech { pub start: f64, pub end: f64 }
+pub const STOP_CLOSE_MS: i64 = 15000
+pub const STOP_MEASURE_MS: i64 = 30000
+pub const STOP_DEADLINE_MS: i64 = STOP_CLOSE_MS + STOP_MEASURE_MS
+
+pub fn whole_voice_over(recorded: Media) -> VoiceOver {
+    VoiceOver { recorded: recorded.clone(), finalized: .None, range: range(0, recorded.frames),
+        offset: VOICE_OVER_OFFSET_FRAMES }
+}
+
+// Round out, so the trim never clips speech or leaves an empty recording.
+pub fn speech_range(recorded: Media, speech: Speech) -> Range {
+    let first = (speech.start * FRAME_RATE.to_f64()).floor().to_i64()
+    let last = (speech.end * FRAME_RATE.to_f64()).ceil().to_i64()
+    let start = std.num.min(std.num.max(0, first), recorded.frames - 1)
+    Range { start, end: std.num.min(std.num.max(start + 1, last), recorded.frames) }
+}
+pub fn same_timing(a: VoiceOver, b: VoiceOver) -> bool { a.offset == b.offset && a.range == b.range }
+pub fn voice_over_file(v: VoiceOver) -> view Media {
+    if v.finalized is .Some(file) { file } else { v.recorded }
+}

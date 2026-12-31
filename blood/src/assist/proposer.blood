@@ -1,0 +1,63 @@
+namespace yarpod.assist
+
+@derive(std.Json) pub struct ProposeOptions {
+    pub runner: Option<str> = .None, pub note: Option<str> = .None, pub instructions: Option<str> = .None,
+}
+@derive(std.Json) pub struct ProposalLog {
+    @std.Json(flatten) pub call: Log, pub dropped: Vec<str>, pub clamped: Vec<str>, pub edges: Option<Log>,
+}
+@derive(std.Json) pub struct Proposal { pub decisions: Vec<yarpod.core.Decision>, pub log: ProposalLog }
+priv fn listed(values: Vec<str>) -> str { if values.is_empty() { "none" } else { std.text.join(values, ", ") } }
+priv fn user_prompt(episode: yarpod.core.Episode, talk: Conversation, note: Option<str>) -> str {
+    let ends: Vec<str> = []
+    for i in 0..talk.turns.len() {
+        let end = talk.turns[i].range.end
+        if talk.claps.any({ clap => (clap - end).abs() <= 240 }) { ends.push("${i+1}=${stamp(end)}") }
+    }
+    let claps: Vec<str> = []
+    for at in talk.claps { claps.push(stamp(at)) }
+    let silences: Vec<str> = []
+    for gap in talk.silences { silences.push("${stamp(gap.start)}–${stamp(gap.end)}") }
+    let lines: Vec<str> = ["Episode ${yarpod.js.number(episode.number)}. Recording: ${stamp(episode.frames)} seconds."]
+    if note is .Some(entry) && !entry.is_empty() { lines.push("Owner's note: $entry") }
+    lines
+        .push(
+        "Return JSON only. Use seconds from the recording start, never minutes or timecodes. End times are exclusive.")
+    lines
+        .push(
+        "Give one show, zero or one coldOpen (as an array), segments and cuts. For every item cite the relevant turn numbers in turns and give a one-line reason. Cite both ends of a range.")
+    lines.push("Claps (s): ${listed(claps)}")
+    lines.push("Turn ends near claps (turn=seconds): ${listed(ends)}")
+    lines.push("Both silent over 2 s: ${listed(silences)}")
+    lines
+        .push(
+        "Transcript (turn number, J=Josh or I=Ian, start in seconds, words). Speech can overlap. Transcription can be wrong.")
+    lines.push(compact(talk.turns))
+    std.text.join(lines, "\n")
+}
+priv fn parsed(value: std.json.Value, episode: yarpod.core.Episode) -> Vec<yarpod.core.Decision> fails { Failure } {
+    try { yarpod.core.parse_decisions(value, episode)? } catch {
+        e => fail Failure { error: "DecisionError", message: e.message.clone() }
+    }
+}
+pub fn propose(episode: yarpod.core.Episode, options: ProposeOptions, validate: bool) -> Proposal
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock } fails { Failure,
+    std.sys.IoError } {
+    propose_in(std.sys.temp_dir(), episode, options, validate)?
+}
+priv fn propose_in(root: str, episode: yarpod.core.Episode, options: ProposeOptions, validate: bool) -> Proposal
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Failure, std.sys.IoError } {
+    let talk = conversation(episode)
+    if talk.turns.is_empty() { fail problem("Cannot propose without a transcript") }
+    let system = options.instructions.clone() ?? standing_instructions()?
+    if trim(system).is_empty() { fail problem("Cannot propose with empty instructions") }
+    let prompt = Prompt { system, user: user_prompt(episode, talk, options.note) }
+    let runner = runner_for(.Proposer, options.runner)?
+    let (answer, call) = ask_in<Draft>(root, .Proposer, runner, prompt, proposal_schema())?
+    let refined = set_edges(root, talk, move answer, runner)?
+    let result = repair(episode, talk, refined.draft)?
+    let decisions = if validate { parsed(json(result.decisions), episode)? } else { result.decisions.clone() }
+    let log = ProposalLog { call, dropped: result.dropped.clone(), clamped: result.clamped.clone(),
+        edges: refined.log.clone() }
+    .{ decisions, log }
+}

@@ -1,0 +1,60 @@
+namespace yarpod.ingest
+
+// Mark 100 ms on either side of every 20 ms window louder than halfway
+// from the tenth to the ninety-fifth percentile, measured in dB.
+pub fn talking_of(levels: Vec<f64>) -> Vec<u8> {
+    let n = levels.len()
+    if n == 0 { return [] }
+    let sorted = levels.clone()
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let threshold = (sorted[n / 10] + sorted[n * 95 / 100]) / 2.0
+    let talking = Vec.filled<u8>(n, 0)
+    for i in 0..n {
+        if levels[i] > threshold {
+            for k in std.num.max(5, i) - 5..std.num.min(n, i + 6) { talking[k] = 1 }
+        }
+    }
+    talking
+}
+priv fn overlap(piece: Vec<u8>, other: Vec<u8>, at: u64) -> (u64, f64) {
+    let own = 0u64
+    let answers = 0u64
+    let both = 0u64
+    for i in 0..piece.len() {
+        own += piece[i].to_u64()
+        answers += other[at + i].to_u64()
+        both += (piece[i] & other[at + i]).to_u64()
+    }
+    let expected = if piece.is_empty() { 0.0 } else { (own * answers).to_f64() / piece.len().to_f64() }
+    (both, expected)
+}
+priv fn together(first: Vec<u8>, second: Vec<u8>, other: Vec<u8>) -> f64 {
+    let a = overlap(first, other, 0)
+    let b = overlap(second, other, other.len() - second.len())
+    let expected = a.1 + b.1
+    if expected == 0.0 { 1.0 } else { (a.0 + b.0).to_f64() / expected }
+}
+// Hosts take turns. Prefer less overlap than chance, but not a close call.
+pub fn first_of(a: Vec<u8>, b: Vec<u8>, other: Vec<u8>) -> Option<u64> fails { Failure } {
+    if a.len() > other.len() ||
+        b.len() > other.len() { fail problem("assertion failed: each piece fits the other host's") }
+    let margin = together(b, a, other) - together(a, b, other)
+    if margin.abs() < 0.1 { .None } else if margin > 0.0 { .Some(0) } else { .Some(1) }
+}
+pub fn levels_of(path: str, stop: Option<Stop> = .None) -> Vec<f64> needs { std.sys.Process, std.sys.Clock }
+    fails { Failure } {
+    let levels: Vec<f64> = []
+    let sum = 0.0
+    let count = 0u64
+    decode_sound(path, 12000, 600000, .None, stop) { x =>
+        sum += x.to_f64() * x.to_f64()
+        count += 1
+        if count == 240 {
+            let db = 10.0 * (sum / 240.0 / 1073741824.0 + 1e-9).log10()
+            levels.push(db.to_f32().to_f64())
+            count = 0
+            sum = 0.0
+        }
+    }?
+    levels
+}

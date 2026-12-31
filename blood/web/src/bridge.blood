@@ -1,0 +1,91 @@
+namespace web
+
+// Between the program and the page. A program is a `State`, what it draws and what it does with a message;
+// it is kept in `std.hot` behind a number that the page holds, for there are no globals.
+
+/// What the page is asked to do besides being drawn. `then` comes back as a message, with the answer.
+@derive(Eq, Show, std.Json) pub enum Ask {
+    /// Calls `window.host[name]` with `body`, JSON; the answer's text, or the error's, comes back.
+    Host { name: str, body: str, then: str }
+    After { ms: u64, then: str }
+    /// Runs `element[method]()` on the node with this `id` attribute: focus, blur, select, showModal, close.
+    Call { id: str, method: str }
+    Store { key: str, value: str }
+    Prefix { selector: str, html: str }
+    Measure { selector: str, then: str }
+    ObserveSize { selector: str, then: str }
+    Scroll { selector: str, block: str }
+    // A one-shot change inside template markup, for example following a
+    // word in a transcript without rebuilding the paper every frame.
+    Reflect { selector: str, name: str, value: str }
+    Reveal { selector: str, area: str, top: f64, bottom: f64, fraction: f64 }
+    Clear { selector: str }
+    Focus { selector: str }
+    Prevent
+    Blur
+}
+
+/// Target first, then its ancestors, for event delegation in a template.
+@derive(std.Json) pub struct Target {
+    pub tag: str, pub id: str, pub name: str, pub kind: str, pub css: str,
+    pub data: Map<str, str>, pub index: u64, pub left: f64, pub top: f64, pub width: f64, pub height: f64,
+    pub editable: bool,
+}
+/// What came back from the page: the message as it was given, and the facts of the event.
+@derive(std.Json) pub struct Event {
+    pub msg: str
+    pub value: str = ""
+    pub key: str = ""
+    pub ok: bool = true
+    pub disconnected: bool = false
+    pub checked: bool = false
+    pub ctrl: bool = false
+    pub shift: bool = false
+    pub meta: bool = false
+    pub alt: bool = false
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub repeat: bool = false
+    pub delta: f64 = 0.0
+    pub pointer: i64 = 0
+    pub button: i64 = 0
+    pub hit: Option<Map<str, str>> = .None
+    pub units: i64 = 0
+    pub path: Vec<Target> = []
+}
+
+@derive(std.Json) pub struct Answer { pub ops: Vec<Op>, pub asks: Vec<Ask> }
+
+/// A program that lives in a page.
+pub trait App {
+    fn draw(s: Self) -> Vec<Node>
+    /// Takes in what happened; what it returns the page is asked to do.
+    fn on(mut s: Self, e: Event) -> Vec<Ask>
+}
+
+struct Running<S> { state: S, page: Page }
+
+extern service Browser { fn answer(json: [u8]) = "web_answer" }
+
+fn reply<S: App>(mut r: Running<S>, move asks: Vec<Ask>) -> str {
+    let ops = r.page.draw(App.draw<S>(r.state))
+    std.json.encode(Answer { ops, asks })
+}
+
+/// Starts a program: the number to hand to `event`. The first page goes to the script.
+pub fn start<S: App + std.Storable>(move state: S, move asks: Vec<Ask>) -> u64 needs { Browser } {
+    let r = Running { state, page: Page.new() }
+    let first = reply(mut r, move asks)
+    let id = std.hot.box_new(move r)
+    Browser.answer(std.bytes.of_str(first))
+    id
+}
+
+pub fn event<S: App + std.Storable>(id: u64, json: [u8]) needs { Browser } {
+    let answer = std.hot.with_box_mut<Running<S>, str>(id) { mut r =>
+        let e = std.json.decode_bytes<Event>(json) ?? Event { msg: "" }
+        let asks = App.on<S>(mut r.state, e)
+        reply(mut r, move asks)
+    }
+    Browser.answer(std.bytes.of_str(answer))
+}

@@ -29,7 +29,7 @@ it is, yarpod runs `podio` as a command, as it does today.
 ## Alternatives rejected
 
 - **Keep adapting yarpod to the command.** Each convention costs a
-  workaround in `src/ingest`, and two of them already lose something: the
+  workaround in `blood/src/ingest`, and two of them already lose something: the
   settings that do not carry into the prep folder, and the bleeps that
   cannot be corrected.
 

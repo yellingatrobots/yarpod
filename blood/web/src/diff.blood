@@ -1,0 +1,177 @@
+namespace web
+
+/// A change of the page. An id names a node of the browser: this side gives them out, the script keeps them.
+@derive(Eq, Show, std.Json) pub enum Op {
+    Create { id: u64, tag: str }
+    Bind { id: u64, selector: str }
+    Text { id: u64, value: str }
+    SetText { id: u64, value: str }
+    Set { id: u64, name: str, value: str }
+    Unset { id: u64, name: str }
+    /// Replaces what the node listened to for this event.
+    Listen { id: u64, event: str, msg: str }
+    Unlisten { id: u64, event: str }
+    /// Puts `id` in `parent` before `before`, or last when that is 0. A node that is in the page moves.
+    Insert { parent: u64, id: u64, before: u64 }
+    Remove { id: u64 }
+}
+
+/// The page as it was last drawn, each node with its id.
+pub struct Drawn { id: u64, node: Shown }
+enum Shown { Text(str), El { tag: str, key: str, attrs: Vec<Attr>, on: Vec<On>, children: Vec<Drawn> } }
+
+pub struct Page { next: u64, root: Vec<Drawn> }
+/// Nothing drawn yet. Id 1 is the element that the page is put in.
+pub fn Page.new() -> Page { Page { next: 2, root: [] } }
+
+/// Draws `nodes` in place of what was there, and says what changed.
+pub fn Page.draw(mut p: Page, move nodes: Vec<Node>) -> Vec<Op> {
+    let ops: Vec<Op> = []
+    let old = std.mem.take(mut p.root)
+    p.root = children(mut p.next, 1, move old, move nodes, mut ops)
+    ops
+}
+
+fn create(mut next: u64, move n: Node, mut ops: Vec<Op>) -> Drawn {
+    let id = next
+    next += 1
+    match move n {
+        .Text(s) => {
+            ops.push(.Text { id, value: s.clone() })
+            Drawn { id, node: .Text(move s) }
+        }
+        .El(e) => {
+            let Element { tag, key, attrs, on, children: kids } = move e
+            if tag.is_empty() {
+                assert kids.is_empty()
+                ops.push(.Bind { id, selector: key.clone() })
+            } else { ops.push(.Create { id, tag: tag.clone() }) }
+            for a in attrs { ops.push(.Set { id, name: a.name.clone(), value: a.value.clone() }) }
+            for o in on { ops.push(.Listen { id, event: o.event.clone(), msg: o.msg.clone() }) }
+            let drawn = children(mut next, id, [], move kids, mut ops)
+            Drawn { id, node: .El { tag, key, attrs, on, children: move drawn } }
+        }
+    }
+}
+
+/// Whether `n` can be drawn by changing what `d` is: the same kind of node, under the same key.
+fn same(d: Drawn, n: Node) -> bool {
+    match n {
+        .Text(_) => d.node is .Text(_)
+        .El(e) => match d.node {
+            .El { tag, key, .. } => tag == e.tag && key == e.key
+            .Text(_) => false
+        }
+    }
+}
+
+fn update(mut next: u64, move d: Drawn, move n: Node, mut ops: Vec<Op>) -> Drawn {
+    let Drawn { id, node } = move d
+    match move n {
+        .Text(s) => {
+            if !(node is .Text(was) && was == s) { ops.push(.SetText { id, value: s.clone() }) }
+            Drawn { id, node: .Text(move s) }
+        }
+        .El(e) => {
+            let Element { tag, key, attrs, on, children: kids } = move e
+            match move node {
+                .El { attrs: had, on: heard, children: old, .. } => {
+                    for a in attrs {
+                        if !had.contains(a) { ops.push(.Set { id, name: a.name.clone(), value: a.value.clone() }) }
+                    }
+                    for a in had {
+                        if !attrs.any({ b => b.name == a.name }) { ops.push(.Unset { id, name: a.name.clone() }) }
+                    }
+                    for o in on {
+                        if !heard.contains(o) { ops.push(.Listen { id, event: o.event.clone(), msg: o.msg.clone() }) }
+                    }
+                    for o in heard {
+                        if !on.any({ b => b.event == o.event }) { ops.push(.Unlisten { id, event: o.event.clone() }) }
+                    }
+                    let drawn = children(mut next, id, move old, move kids, mut ops)
+                    Drawn { id, node: .El { tag, key, attrs, on, children: move drawn } }
+                }
+                .Text(_) => create(mut next, .El(Element { tag, key, attrs, on, children: move kids }), mut ops)
+            }
+        }
+    }
+}
+
+/// The children of `parent`, drawn from the old ones where they can be. One that stays in its place among
+/// the others is not moved: a moved field loses the cursor.
+fn children(mut next: u64, parent: u64, move old: Vec<Drawn>, move nodes: Vec<Node>, mut ops: Vec<Op>) -> Vec<Drawn> {
+    let left: Vec<Option<Drawn>> = [.Some(move d) for d in move old]
+    // Which old node each new one takes: the first that is the same and not taken.
+    let from: Vec<Option<u64>> = []
+    let start: u64 = 0
+    let taken: Vec<bool> = Vec.filled(left.len(), false)
+    for n in nodes {
+        let found: Option<u64> = .None
+        for i in start..left.len() {
+            if !taken[i] && left[i] is .Some(d) && same(d, n) {
+                found = .Some(i)
+                break
+            }
+        }
+        if found is .Some(i) { taken[i] = true }
+        while start < taken.len() && taken[start] { start += 1 }
+        from.push(found)
+    }
+    for i in 0..left.len() {
+        if !taken[i] && left[i] is .Some(d) { ops.push(.Remove { id: d.id }) }
+    }
+    let stays = longest_rising(from)
+    let out: Vec<Drawn> = []
+    let moved: Vec<bool> = []
+    let at: u64 = 0
+    for n in move nodes {
+        let drawn = match from[at] {
+            .Some(i) => match (std.Vec.replace(mut left, i, .None) ?? .None) {
+                .Some(d) => update(mut next, move d, move n, mut ops)
+                .None => create(mut next, move n, mut ops)
+            }
+            .None => create(mut next, move n, mut ops)
+        }
+        moved.push(!stays[at])
+        out.push(move drawn)
+        at += 1
+    }
+    // From the last to the first, so that the node each goes before is in its place already.
+    let before: u64 = 0
+    let i = out.len()
+    while i > 0 {
+        i -= 1
+        if out[i].node is .El { tag, .. } && tag.is_empty() { continue }
+        if moved[i] { ops.push(.Insert { parent, id: out[i].id, before }) }
+        before = out[i].id
+    }
+    out
+}
+
+/// Which of these are in a longest run that only rises: those nodes stay, and the others go around them.
+fn longest_rising(from: [Option<u64>]) -> Vec<bool> {
+    let n = from.len()
+    let prev: Vec<u64> = Vec.filled(n, n)
+    // tails[k]: where the run of k + 1 with the smallest end ends.
+    let tails: Vec<u64> = []
+    for i in 0..n {
+        let .Some(v) = from[i] else { continue }
+        let lo: u64 = 0
+        let hi = tails.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if (from[tails[mid]] ?? 0) < v { lo = mid + 1 } else { hi = mid }
+        }
+        if lo > 0 { prev[i] = tails[lo - 1] }
+        if lo == tails.len() { tails.push(i) } else { tails[lo] = i }
+    }
+    let stays: Vec<bool> = Vec.filled(n, false)
+    if tails.len() > 0 {
+        let i = tails[tails.len() - 1]
+        while i < n {
+            stays[i] = true
+            i = prev[i]
+        }
+    }
+    stays
+}

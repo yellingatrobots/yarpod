@@ -1,0 +1,53 @@
+namespace web
+
+// A page as a value. A program draws the whole of it from its state; `diff` finds what changed, and the
+// script in the page (js/page.js) carries that out. No node of the browser is ever seen from here.
+
+@derive(Eq, Show) pub struct Attr { pub name: str, pub value: str }
+/// What the program is told when this happens: `msg` comes back as it was given, with the event's facts.
+@derive(Eq, Show) pub struct On { pub event: str, pub msg: str }
+
+pub struct Element {
+    pub tag: str
+    /// Tells brothers apart when they move; empty for one that is known by its place.
+    pub key: str = ""
+    pub attrs: Vec<Attr> = []
+    pub on: Vec<On> = []
+    pub children: Vec<Node> = []
+}
+pub enum Node { Text(str), El(Element) }
+
+pub fn text(s: str) -> Node { .Text(s.clone()) }
+pub fn el(tag: str, move children: Vec<Node>) -> Element { Element { tag: tag.clone(), children } }
+
+/// Project attributes and listeners onto a node of the original HTML. A
+/// binding owns neither the node nor its children. The empty tag (not an
+/// HTML element name) distinguishes it from nodes owned by this page.
+pub fn bind(selector: str) -> Element {
+    assert !selector.is_empty()
+    Element { tag: "", key: selector.clone() }
+}
+/// A live property rather than an attribute, including the initial false
+/// of e.g. a button disabled in the original document.
+pub fn Element.prop(move e: Element, name: str, value: str) -> Element {
+    Element.with(move e, ".$name", value)
+}
+pub fn Element.with(move e: Element, name: str, value: str) -> Element {
+    e.attrs.push(Attr { name: name.clone(), value: value.clone() })
+    e
+}
+/// An attribute that is there or not, such as `disabled`.
+pub fn Element.flag(move e: Element, name: str, set: bool) -> Element {
+    if set { e.attrs.push(Attr { name: name.clone(), value: "" }) }
+    e
+}
+pub fn Element.class(move e: Element, value: str) -> Element { Element.with(move e, "class", value) }
+pub fn Element.keyed(move e: Element, key: str) -> Element {
+    e.key = key.clone()
+    e
+}
+pub fn Element.when(move e: Element, event: str, msg: str) -> Element {
+    e.on.push(On { event: event.clone(), msg: msg.clone() })
+    e
+}
+pub fn Element.node(move e: Element) -> Node { .El(move e) }

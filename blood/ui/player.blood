@@ -1,0 +1,162 @@
+namespace editor
+
+// A SourceBuffer is exclusive through updateend. At most one pair is
+// outstanding. A seek or event during an append changes the next pass;
+// the bytes already in flight are checked against the new keys then.
+struct Chunk { n: i64, track: yarpod.core.Stream, key: str }
+struct Player {
+    out: i64 = 0, rate: i64 = 0, muted: bool = false, ready: bool = false, failed: str = "", frame_error: str = "",
+    pending: Vec<Chunk> = [], loaded: Vec<Chunk> = [], removing: bool = false,
+    target: bool = true, scrub: bool = false, running: bool = false, duration: i64 = 0,
+    pass: Option<yarpod.core.Range> = .None, looping: bool = false, stamp: f64 = 0.0,
+    ended: bool = false, frame_pending: bool = false, without: str = "",
+}
+fn Player.problem(p: Player) -> str { if p.failed != "" { p.failed.clone() } else { p.frame_error.clone() } }
+const TRACKS: [yarpod.core.Stream; 2] = [.Video, .Audio]
+fn open_player(mut asks: Vec<web.Ask>) {
+    ask(mut asks, "open", r#"{"video":"video/mp4; codecs=\"avc1.64001f\"","audio":"audio/mp4; codecs=\"flac\""}"#,
+        "opened")
+}
+fn Player.pause(mut p: Player, mut asks: Vec<web.Ask>) {
+    p.rate = 0;
+    p.running = false;
+    p.scrub = false
+    ask(mut asks, "pause", "null")
+}
+fn Player.position(mut p: Player, mut asks: Vec<web.Ask>, out: i64, frames: i64) {
+    p.out = std.num.clamp(out, 0, frames - 1);
+    p.target = true;
+    p.running = false
+    ask(mut asks, "pause", "null")
+}
+fn Player.seek(mut p: Player, mut asks: Vec<web.Ask>, out: i64, frames: i64) {
+    p.rate = 0;
+    p.looping = false;
+    p.pass = .None;
+    p.scrub = false
+    p.position(mut asks, out, frames)
+}
+fn Player.play(mut p: Player, mut asks: Vec<web.Ask>, rate: i64, frames: i64) {
+    if p.failed != "" { return }
+    if rate < 0 {
+        p.pass = .None;
+        p.looping = false;
+        p.stamp = 0.0
+        ask(mut asks, "pause", "null")
+    } else if p.pass is .Some(r) && (p.out < r.start || p.out >= r.end - 1) { p.position(mut asks, r.start, frames) }
+    else if p.out == frames - 1 { p.position(mut asks, 0, frames) }
+    p.rate = rate;
+    p.running = false;
+    p.scrub = false
+}
+fn Player.replace(mut p: Player, mut asks: Vec<web.Ask>, before: State, after: State) {
+    p.scrub = false;
+    ask(mut asks, "silence", "null")
+    let next = reposition(before, after, p.out)
+    let n = p.out / yarpod.core.CHUNK_FRAMES
+    if next != p.out || TRACKS.any({ t => chunk_key(before.timeline, t, n) != chunk_key(after.timeline, t, n) }) {
+        p.position(mut asks, next, after.timeline.frames)
+    }
+}
+@derive(Copy, std.Json) struct Tick { time: f64, stamp: f64, ended: bool }
+fn Player.tick(mut p: Player, mut asks: Vec<web.Ask>, t: Tick, frames: i64) {
+    p.frame_pending = false
+    if p.rate == 0 || p.target { return }
+    if p.rate < 0 {
+        if p.stamp == 0.0 { p.stamp = t.stamp }
+        if t.stamp - p.stamp < 1000.0 / 12.0 { return }
+        p.position(mut asks, p.out + (p.rate.to_f64() * (t.stamp - p.stamp) * 0.024).round().to_i64(), frames)
+        p.stamp = t.stamp
+        if p.out == 0 { p.pause(mut asks) }
+        return
+    }
+    p.out = std.num.clamp((t.time * 24.0 + 0.0001).floor().to_i64(), 0, frames - 1)
+    if p.pass is .Some(r) && (t.ended || t.time * 24.0 >= r.end.to_f64()) {
+        if p.looping { p.position(mut asks, r.start, frames) }
+        else {
+            p.pause(mut asks);
+            p.position(mut asks, r.end - 1, frames)
+        }
+    } else if t.ended { p.pause(mut asks) }
+}
+fn Player.complete(mut p: Player, track: str) {
+    let .Some(i) = p.pending.find_index({ c => label(c.track) == track }) else {
+        assert false;
+        return
+    }
+    let .Some(chunk) = p.pending.try_remove(i) else {
+        assert false;
+        return
+    }
+    p.loaded.push(chunk)
+}
+// MediaSource can remove one chunk at a time. Wait for its reply before
+// changing duration or requesting more chunks.
+fn Player.evict(mut p: Player, s: State, first: i64, mut asks: Vec<web.Ask>) -> bool {
+    let size = yarpod.core.CHUNK_FRAMES
+    let frames = s.timeline.frames
+    for i in 0..p.loaded.len() {
+        let chunk = p.loaded[i]
+        let n = chunk.n
+        if n >= first - 8 && n <= first + 8 && n * size < frames && chunk.key == chunk_key(s.timeline, chunk.track,
+            n) { continue }
+        let track = label(chunk.track)
+        ask(mut asks, "remove", "{\"track\":\"$track\",\"n\":$n,\"start\":${n*2},\"end\":${n*2+2}}", "removed")
+        let _ = p.loaded.try_remove(i)
+        p.removing = true
+        p.ended = false
+        return true
+    }
+    false
+}
+fn Player.pump(mut p: Player, s: State, mut asks: Vec<web.Ask>) {
+    if !p.ready || p.failed != "" { return }
+    if p.rate != 0 && !p.frame_pending {
+        p.frame_pending = true
+        ask(mut asks, "frame", "null", "tick")
+    }
+    if !p.pending.is_empty() || p.removing { return }
+    let size = yarpod.core.CHUNK_FRAMES
+    let frames = s.timeline.frames
+    let first = p.out / size
+    if p.evict(s, first, mut asks) { return }
+    if p.duration != frames {
+        p.duration = frames;
+        ask(mut asks, "duration", num(yarpod.core.frame_to_seconds(frames)))
+    }
+    for i in 0i64..4i64 {
+        let n = if p.rate < 0 { first - i } else { first + i }
+        if n < 0 || n * size >= frames { return }
+        for track in TRACKS {
+            if p.loaded.any({ c => c.n == n && c.track == track }) { continue }
+            let name = label(track)
+            let base = if p.without == "" { "/api" } else { "/api/without/${encoded(p.without)}" }
+            let url = "$base/chunk/$name/$n?rev=${s.revision}"
+            let args =
+                "{\"track\":\"$name\",\"n\":$n,\"start\":${n*2},\"end\":${n*2+2},\"url\":${quoted(url)},\"ms\":30000}"
+            ask(mut asks, "append", args, "loaded:$name")
+            p.pending.push(.{ n, track, key: chunk_key(s.timeline, track, n) })
+            p.ended = false
+        }
+        if !p.pending.is_empty() { return }
+        if (n + 1) * size >= frames && !p.ended {
+            p.ended = true;
+            ask(mut asks, "end", "null")
+        }
+        if i != 0 { continue }
+        if p.target {
+            ask(mut asks, "seek", num(yarpod.core.frame_to_seconds(p.out)))
+            p.target = false
+        }
+        if p.scrub {
+            p.scrub = false
+            ask(mut asks, "scrub",
+                "{\"n\":$n,\"start\":${num(yarpod.core.frame_to_seconds(p.out%size))},\"duration\":${num(1.0/24.0)}}",
+                "heard")
+        }
+        if p.rate > 0 && !p.running {
+            p.running = true;
+            ask(mut asks, "play", "${p.rate}", "playing")
+        }
+    }
+}

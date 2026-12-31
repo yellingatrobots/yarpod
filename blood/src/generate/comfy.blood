@@ -1,0 +1,258 @@
+namespace yarpod.generate
+
+pub const KEY_NAME: str = "COMFY_CLOUD_API_KEY"
+pub fn key_from_dotenv(raw: str) -> Option<str> {
+    for row in raw.split("\n") {
+        let line = row.trim()
+        if line.starts_with("export ") { line = line[7..line.len()].trim() }
+        let .Ok(i) = try line.find("=") else { continue }
+        if line[0..i].trim() != KEY_NAME { continue }
+        let value = line[i + 1..line.len()].trim()
+        if value.len() >= 2 && (value.byte(0) == 34 || value.byte(0) == 39) &&
+            value.byte(0) == value.byte(value.len() - 1) {
+            value = value[1..value.len() - 1].clone()
+        }
+        if value != "" { return .Some(value) }
+    }
+    .None
+}
+// Capture where to look, not what the secrets file contained at startup.
+// A store can then redact with the current key without access to the rest
+// of the process environment.
+pub struct KeySource { priv direct: Option<str>, priv config: str }
+pub fn KeySource.environment() -> KeySource needs { std.sys.Env } {
+    // Empty environment variables mean unset. An explicitly supplied
+    // store secret, on the other hand, must reach redactor_of for validation.
+    let direct = std.sys.Env.var(KEY_NAME)
+    if direct == .Some("") { direct = .None }
+    .{ direct, config: std.sys.Env.var("XDG_CONFIG_HOME") ?? "" }
+}
+pub fn KeySource.fixed(value: Option<str>) -> KeySource { .{ direct: value.clone(), config: "" } }
+pub fn load_api_key() -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } { KeySource.environment().read()? }
+pub fn KeySource.read(source: KeySource) -> str needs { std.sys.Fs } fails { Failure } {
+    if source.direct is .Some(k) { return k.clone() }
+    let config = source.config
+    if config == "" { fail problem("$KEY_NAME is not set and XDG_CONFIG_HOME is unavailable") }
+    let path = std.path.join(config, "sops-nix/secrets/comfy.env")
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        e => fail problem("$KEY_NAME is not set and $path cannot be read: ${file_error(e.kind,"open",path)}")
+    }
+    let .Some(key) = key_from_dotenv(std.text
+        .from_utf8_lossy(bytes)) else { fail problem("$KEY_NAME is missing from $path") }
+    key
+}
+
+@derive(std.Json) pub struct ComfyFile { pub filename: str, pub subfolder: str = "", pub r#type: str = "output" }
+@derive(Copy, std.Json) @std.Json(rename_all: "camelCase") pub enum State { Running, Succeeded, Failed }
+@derive(std.Json) pub struct Status { pub state: State, pub message: str }
+pub struct Comfy { priv origin: str, priv key: str, priv mask: Redactor }
+pub fn Comfy.new(key: str) -> Comfy fails { Failure } {
+    if key == "" { fail problem("assertion failed: the Comfy key is not empty") }
+    .{ origin: "https://cloud.comfy.org", key: key.clone(), mask: redactor_of(key)? }
+}
+priv fn quote(s: str) -> str {
+    let n = 0u64
+    let out = ""
+    for c in s.chars() {
+        n += if c > 65535 { 2u64 } else { 1u64 }
+        if n > 500 { break }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+// encodeURIComponent and URLSearchParams disagree on spaces and punctuation.
+priv fn encoded(s: str, form: bool) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || std.text.is_ascii_digit(c) || c == 45 || c == 95 ||
+            c == 46 || c == 42 ||
+            (!form && (c == 33 || c == 39 || c == 40 || c == 41 || c == 126)) { out.push_byte(c) }
+        else if form && c == 32 { out.push("+") }
+        else { out.push("%${std.text.fmt_hex_u64_upper(c.to_u64(),2)}") }
+    }
+    out
+}
+priv fn timed(move req: http.ClientRequest, ms: u64) -> http.ClientRequest {
+    req.with_timeout(.{ connect_ms: ms, headers_ms: ms, total_ms: ms,
+        idle_ms: ms }).with_max_response_bytes(256 * 1024 * 1024)
+}
+priv fn send(c: Comfy, move req: http.ClientRequest, path: str, ms: u64) -> http.ClientResponse needs { http.Client }
+    fails { Failure } {
+    let method = if req.method == .Get { "GET" } else { "POST" }
+    let rated = try { req.with_header("X-API-Key", c.key)? } catch {
+        _ => fail problem("invalid Comfy key header")
+    }
+    try { http.Client.execute(timed(move rated, ms))? } catch {
+        e =>
+        fail problem(c.mask.redact("$method $path got no answer within ${ms/1000} s or failed: ${e.describe()}"))
+    }
+}
+priv fn answer(c: Comfy, move req: http.ClientRequest, path: str, ms: u64) -> std.json.Value needs { http.Client }
+    fails { Failure } {
+    let method = if req.method == .Get { "GET" } else { "POST" }
+    let resp = send(c, move req, path, ms)?
+    let status = resp.status
+    // Fetch's Response.text consumes a leading UTF-8 byte order mark.
+    let raw = std.text.from_utf8_lossy(resp.body)
+    if raw.starts_with("\u{feff}") { raw = raw[3..raw.len()].clone() }
+    let safe = c.mask.redact(raw)
+    if status >= 400 && status < 500 {
+        fail Failure { error: "ComfyRejection", message: "Comfy Cloud HTTP $status: ${quote(safe)}",
+            status: .Some(status), body: .Some(safe) }
+    }
+    let detail = c.mask.redact("$method $path answered HTTP $status")
+    if !resp.is_ok() { fail problem("$detail: ${quote(safe)}") }
+    let .Ok(decoded) = try std.json.Value
+        .parse(raw) else { fail problem("$detail with a body that is not JSON: ${quote(safe)}") }
+    if !decoded.is_object() && !decoded.is_array() { return .Object { keys: std.buf.new<str>(),
+            values: std.buf.new<std.json.Value>() } }
+    c.mask.value(decoded)
+}
+priv fn get(c: Comfy, path: str, ms: u64) -> std.json.Value needs { http.Client } fails { Failure } {
+    answer(c, http.ClientRequest.get("${c.origin}$path"), path, ms)?
+}
+priv fn post(c: Comfy, path: str, payload: str) -> std.json.Value needs { http.Client } fails { Failure } {
+    answer(c, http.ClientRequest.post("${c.origin}$path").with_json_body(payload), path, 60000)?
+}
+pub fn Comfy.submit(c: Comfy, graph: Map<str, Node>) -> str needs { http.Client } fails { Failure } {
+    let payload =
+        "{\"prompt\":${yarpod.js.stringify(graph)},\"extra_data\":{\"api_key_comfy_org\":${std.json.encode(c.key)}}}"
+    let value = try { post(c, "/api/prompt", payload)? } catch {
+        e => {
+            let .Some(code) = e.status else { fail e }
+            match code {
+                400 | 401 | 402 | 403 | 404 | 405 | 413 | 415 | 422 | 429 => fail e,
+                _ => fail problem(
+                    "POST /api/prompt answered HTTP $code, which does not say that nothing was submitted: ${quote(e.body ?? "")}"),
+            }
+        }
+    }
+    let id = text(value, "prompt_id")
+    if id == "" { fail problem(
+            "POST /api/prompt was answered as a success but with no prompt_id: ${quote(yarpod.js.stringify(value))}") }
+    id
+}
+pub fn Comfy.status(c: Comfy, id: str) -> Status needs { http.Client } fails { Failure } {
+    let v = get(c, "/api/job/${encoded(id,false)}/status", 60000)?
+    let status = string_of(v, "status")
+    let message = field(v, "error_message").as_str() ?? status.clone()
+    let state: State = match status {
+        "success" | "completed" => .Succeeded,
+        "error" | "failed" | "non_retryable_error" | "lost" | "cancelled" => .Failed,
+        _ => .Running,
+    }
+    .{ state, message }
+}
+pub fn Comfy.error_of(c: Comfy, id: str) -> Option<str> needs { http.Client } fails { Failure } {
+    let v = get(c, "/api/jobs/${encoded(id,false)}", 60000)?
+    let message = text(field(v, "execution_error"), "exception_message")
+    if message == "" { .None } else { .Some(message) }
+}
+priv fn output(mut files: Vec<ComfyFile>, v: std.json.Value) {
+    if v.get_view("filename") is .Some(.Str(name)) {
+        files.push(.{ filename: name.clone(), subfolder: text(v, "subfolder"), r#type: field(v,
+                "type").as_str() ?? "output" })
+    }
+}
+pub fn Comfy.outputs_of(c: Comfy, id: str, save: str) -> Vec<ComfyFile> needs { http.Client } fails { Failure } {
+    let v = get(c, "/api/jobs/${encoded(id,false)}", 60000)?
+    let files: Vec<ComfyFile> = []
+    // Object.values(saveNode).flat() accepts both named groups and arrays.
+    match field(field(v, "outputs"), save) {
+        .Object { values, .. } | .List(values) => for i in 0..values.len() {
+            let item = values.get(i)
+            if item is .List(items) { for j in 0..items.len() { output(mut files, items.get(j)) } }
+            else { output(mut files, item) }
+        },
+        _ => (),
+    }
+    files
+}
+pub fn Comfy.cancel(c: Comfy, id: str) needs { http.Client } fails { Failure } {
+    let _ = post(c, "/api/queue", "{\"delete\":[${std.json.encode(id)}]}")?
+}
+pub fn Comfy.balance_cents(c: Comfy) -> f64 needs { http.Client } fails { Failure } {
+    let v = get(c, "/api/billing/balance", 15000)?
+    if field(v, "effective_balance_cents").as_f64() is .Some(n) && n.is_finite() && text(v,
+        "currency") == "usd" { return n }
+    fail problem("Comfy's answer does not say what the balance is in US cents")
+}
+pub fn Comfy.upload(c: Comfy, path: str) -> str needs { http.Client, std.sys.Fs, std.sys.Random } fails { Failure } {
+    let mime = match std.text.lower(extension(path)) {
+        ".png" => "image/png",
+        ".jpg" | ".jpeg" => "image/jpeg",
+        ".webp" => "image/webp",
+        _ => fail problem(c.mask.redact("a still is a png, jpg or webp: $path")),
+    }
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        e => fail problem(c.mask.redact(file_error(e.kind, "open", path)))
+    }
+    let name = (std.path.file_name(path) ?? "").replace("\"", "%22").replace("\n", "%0A").replace("\r", "%0D")
+    let random = try { std.sys.Random.bytes(18)? } catch {
+        e => fail problem(e.message())
+    }
+    let boundary = "----yarpod-${std.enc.hex_str(random)}"
+    let form = std.bytes.Bytes.new()
+    form
+        .push_str(
+        "--$boundary\r\nContent-Disposition: form-data; name=\"image\"; filename=\"$name\"\r\nContent-Type: $mime\r\n\r\n")
+    form.push_bytes(bytes)
+    form
+        .push_str(
+        "\r\n--$boundary\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n--$boundary\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n--$boundary--\r\n")
+    let req = http.ClientRequest.post("${c.origin}/api/upload/image").with_bytes_body(std.bytes.Bytes
+        .into_vec(move form))
+    let sent = try { req.with_header("Content-Type", "multipart/form-data; boundary=$boundary")? } catch {
+        _ => fail problem("invalid upload boundary")
+    }
+    let v = answer(c, move sent, "/api/upload/image", 120000)?
+    let image = text(v, "name")
+    if image == "" { fail problem("the upload's answer has no file name") }
+    image
+}
+// The signed URL is a new fetch. It has its own five-minute deadline and
+// follows at most twenty redirects. Build a fresh GET without credentials
+// on every hop. Loopback fixtures may never redirect outside their origin.
+priv fn storage(c: Comfy, signed: str) -> http.ClientResponse needs { http.Client, std.sys.Clock } fails { Failure } {
+    let url = try { http.parse_url(signed)? } catch {
+        _ => fail problem(c.mask.redact("Failed to parse URL from $signed"))
+    }
+    let started = std.sys.Clock.now()
+    for _ in 0..21 {
+        if c.origin.starts_with("http://") {
+            if http.origin(url) != c.origin { fail problem("redirect left the test server") }
+        } else if url.scheme != .Https { fail problem("fetch failed") }
+        let elapsed = (std.sys.Clock.now() - started) / 1000000
+        if elapsed >= 300000 { fail problem("The operation was aborted due to timeout") }
+        let req = timed(http.ClientRequest.get(http.url_text(url)), 300000 - elapsed)
+        let resp = try { http.Client.execute(req)? } catch {
+            e => fail problem(c.mask.redact(e.describe()))
+        }
+        if !http.is_redirect(resp.status) { return resp }
+        let .Some(next) = resp.header("location") else { return resp }
+        url = try { http.resolve_location(url, next)? } catch {
+            _ => fail problem("fetch failed")
+        }
+    }
+    fail problem("fetch failed")
+}
+pub fn Comfy.download(c: Comfy, file: ComfyFile, target: str) needs { http.Client, std.sys.Fs, std.sys.Clock }
+    fails { Failure } {
+    let path =
+        "/api/view?filename=${encoded(file.filename,true)}&subfolder=${encoded(file.subfolder,true)}&type=${encoded(file.r#type,true)}"
+    let redirect = send(c, http.ClientRequest.get("${c.origin}$path"), path, 60000)?
+    let status = redirect.status
+    let location = redirect.header("location")
+    if !http.is_redirect(status) ||
+        location.is_none() { fail problem("expected a redirect to the output, got HTTP $status") }
+    let resp = storage(c, location ?? "")?
+    if !resp.is_ok() { fail problem("downloading the output failed with HTTP ${resp.status}") }
+    try {
+        let fd = std.sys.Fs.open(target, .CreateNew)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.write_all(fd, resp.body)?
+    } catch {
+        e => fail problem(c.mask.redact(file_error(e.kind, "open", target)))
+    }
+}

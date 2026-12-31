@@ -1,0 +1,28 @@
+namespace yarpod.server
+
+test "a podio row preserves the device number as text and all spaces inside its name"(seed: u64, mut t: std.Tape) {
+    let mark = if t.pick(2) == 0 { "*" } else { " " }
+    let spaces = " ".repeat(t.pick(8))
+    let id = "${"0".repeat(t.pick(15))}${t.pick(1000)}"
+    let name = "Mic${spaces}🎙"
+    let actual = devices_of("bad line\n$mark$spaces$id  $name\u{a0}\n* 9   ignored\n")
+    let expected: Vec<std.json.Value> = [obj([("id", json(id)), ("name", json(name))])]
+    assert actual == json(expected)
+}
+
+test "an old prepped recording still names its original WAV"(seed: u64, mut t: std.Tape) {
+    let stem = "/show/a take-${t.pick(1000)}"
+    assert raw_path("${stem}_prepped.wav")? == "$stem.wav"
+    assert raw_path("${stem}_prepped_take.wav")? == "${stem}_prepped_take.wav"
+}
+
+test "only the live recording trims after keeping two thousand units" {
+    let body = "q".repeat(1999)
+    let tail = "voice🪐$body "
+    let e = diagnostic("error", tail)
+    assert e.quoted == .Some("\"error: \\ude90$body\"")
+    let wrapped = contextual("before ", e, " after")
+    assert wrapped.quoted == .Some("\"before error: \\ude90$body after\"")
+    let live = diagnostic("error", tail, true)
+    assert live.quoted.is_none() && live.message == "error: $body"
+}

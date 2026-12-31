@@ -1,0 +1,28 @@
+namespace yarpod.core
+
+test "one owner's change adds one undo; a job never adds another"(seed: u64, mut t: std.Tape) {
+    let index = t.pick(1000)
+    let text = "{\"type\":\"episode-started\",\"revision\":0,\"decisions\":[]}\n"
+    text
+        .push(
+        "{\"type\":\"change\",\"revision\":1,\"ops\":[{\"op\":\"put\",\"decision\":{\"id\":\"x\",\"at\":$index}}]}\n")
+    text
+        .push(
+        "{\"type\":\"change\",\"revision\":2,\"job\":\"j\",\"ops\":[{\"op\":\"put\",\"decision\":{\"id\":\"x\",\"at\":${index+1}}}]}\n")
+    let h = project_history(read_events(text)?.events)?
+    assert h.undo.len() == 1 && h.undo[0].revision == 1 && h.redo.is_empty()
+}
+
+test "prompt names use case-sensitive context and Unicode word boundaries" {
+    assert character_name("İ-ΟΣ AΣ́B") == "i̇_ος_aσ́b"
+    assert called_name("ﬁlm_ßeta") == "FIlm SSeta"
+    let found = characters_in("Joshְ and Red", ["red", "josh"])
+    assert found.len() == 2 && found[0] == 1 && found[1] == 0
+}
+
+test "field order is not a change but a missing field is" {
+    let a = std.json.Value.parse(r#"{"id":"d","title":null}"#)?
+    let b = std.json.Value.parse(r#"{"title":null,"id":"d"}"#)?
+    let c = std.json.Value.parse(r#"{"id":"d"}"#)?
+    assert same(a, b) && !same(a, c)
+}

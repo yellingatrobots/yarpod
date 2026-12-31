@@ -1,0 +1,200 @@
+namespace yarpod.core
+
+@derive(std.Json) pub struct Moved {
+    pub was: std.json.Value, @std.Json(rename: "is") pub now: std.json.Value,
+}
+@derive(std.Json) pub struct HistoryEntry {
+    pub revision: i64, pub line: u64, pub before: Vec<std.json.Value>, pub after: Vec<std.json.Value>,
+    pub carried: Option<Map<str, str>>, pub moved: Map<str, Moved>, pub label: str,
+}
+@derive(std.Json) pub struct History { pub undo: Vec<HistoryEntry> = [], pub redo: Vec<HistoryEntry> = [] }
+
+// A change of member order alone is not an edit. A missing key and a null
+// value, however, are different: that distinction survives old log versions.
+pub fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    if a == b { return true }
+    if a.is_number() && b.is_number() { return a.as_f64() == b.as_f64() }
+    if a.len() != b.len() { return false }
+    if a is .List(left) && b is .List(right) {
+        for i in 0..left.len() { if !same(left.get(i), right.get(i)) { return false } }
+        return true
+    }
+    if a is .Object { keys, values } && b.is_object() {
+        for i in 0..keys.len() {
+            let .Some(other) = b.get_view(keys.get(i)) else { return false }
+            if !same(values.get(i), other) { return false }
+        }
+        return true
+    }
+    false
+}
+priv fn same_key(a: std.json.Value, b: std.json.Value, key: str) -> bool {
+    let .Some(x) = a.get_view(key) else { return b.get_view(key).is_none() }
+    let .Some(y) = b.get_view(key) else { return false }
+    same(x, y)
+}
+priv fn find_raw(ds: Vec<std.json.Value>, id: str) -> Option<view std.json.Value> {
+    let i = ds.find_index { d => raw_id(d) == id }?
+    ds.get_view(i)
+}
+priv fn changed_ids(a: Vec<std.json.Value>, b: Vec<std.json.Value>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for d in a {
+        let id = raw_id(d)
+        if find_raw(b, id) is .Some(other) && same(d, other) { continue }
+        if !ids.contains(id) { ids.push(move id) }
+    }
+    for d in b {
+        let id = raw_id(d)
+        if find_raw(a, id).is_none() && !ids.contains(id) { ids.push(move id) }
+    }
+    ids
+}
+priv fn name_of(d: std.json.Value) -> str {
+    if string_field(d, "title") is .Some(s) && !s.is_empty() { return "“$s”" }
+    let kind = string_field(d, "kind") ?? "decision"
+    match kind {
+        "coldOpen" => "cold open",
+        "notes" => "show notes",
+        "picture" => "picture override",
+        _ => kind,
+    }
+}
+priv fn field_name(name: str) -> str {
+    match name {
+        "at" | "range" => "position",
+        "coverPrompt" => "cover prompt",
+        "model" => "video model",
+        "motionPrompt" => "motion prompt",
+        "musicHeadFrames" => "sting",
+        "seconds" => "video length",
+        "still" => "picked still",
+        "stillPrompt" => "still prompt",
+        "stop" => "Stop",
+        "thumbnailPrompt" => "thumbnail prompt",
+        "voiceOver" => "voice-over",
+        _ => name.clone(),
+    }
+}
+priv fn key_union(a: std.json.Value, b: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    if a is .Object { keys, .. } { for k in keys.view_of() { names.push(k.clone()) } }
+    if b is .Object { keys, .. } { for k in keys.view_of() { if !names.contains(k) { names.push(k.clone()) } } }
+    names
+}
+priv fn changed_fields(a: std.json.Value, b: std.json.Value) -> Vec<str> {
+    let changed: Vec<str> = []
+    for key in key_union(a, b) {
+        if same_key(a, b, key) { continue }
+        if key == "slot" && a.get_view(key) is .Some(x) && x.is_object() && b.get_view(key) is .Some(y) &&
+            y.is_object() {
+            changed.append_move(changed_fields(x, y))
+        } else { changed.push(key.clone()) }
+    }
+    changed
+}
+priv fn label_of(f: std.json.Value, ops: Vec<DecisionOp>, ids: Vec<str>, before: Vec<std.json.Value>,
+    after: Vec<std.json.Value>) -> str {
+    if f.get_view("proposal") is .Some(v) && v.is_number() { return "proposal ${v.encode()} applied" }
+    let id = ids[ids.len() - 1].clone()
+    if !ops.is_empty() {
+        let named = match ops[ops.len() - 1] {
+            .Put(d) => raw_id(d),
+            .Remove(s) => s.clone()
+        }
+        if ids.contains(named) { id = named }
+    }
+    let .Some(was) = find_raw(before, id) else {
+        let .Some(added) = find_raw(after, id) else {
+            assert false;
+            return ""
+        }
+        return "${name_of(added)} added"
+    }
+    let .Some(now) = find_raw(after, id) else { return "${name_of(was)} removed" }
+    if field(f, "enhanced") == .Bool(true) { return "Enhance of ${name_of(now)}" }
+    let changed = changed_fields(was, now)
+    let what = if changed.len() == 1 { "${field_name(changed[0])} of " } else { "" }
+    "${what}${name_of(now)} changed"
+}
+priv fn carried_of(f: std.json.Value) -> Option<Map<str, str>> {
+    let .Some(.Object { keys, values }) = f.get_view("carried") else { return .None }
+    let carried = Map.new<str, str>()
+    for i in 0..keys.len() { if values.get(i) is .Str(to) { carried.insert(keys.get(i).clone(), to.clone()) } }
+    .Some(carried)
+}
+priv fn turned_round(carried: Map<str, str>) -> Map<str, str> {
+    let inverse = Map.new<str, str>()
+    carried.for_each { left, right => inverse.insert(right.clone(), left.clone()) }
+    inverse
+}
+priv fn segment_place(s: std.json.Value) -> std.json.Value {
+    let place = Map.new<str, std.json.Value>()
+    let stop = field(s, "stop")
+    if !stop.is_null() { place.insert("stop", move stop) }
+    else if s.get_view("at").is_some() { place.insert("stop", field(s, "at")) }
+    if s.get_view("at").is_some() { place.insert("at", field(s, "at")) }
+    let audio = field(s, "audio")
+    place.insert("audio", if audio.is_null() { as_json(default_cut_audio()) } else { audio })
+    as_json(place)
+}
+priv fn moved_in(before: Vec<std.json.Value>, after: Vec<std.json.Value>, own: Vec<str>) -> Map<str, Moved> {
+    let moved = Map.new<str, Moved>()
+    for d in before {
+        if string_field(d, "kind") != .Some("segment") { continue }
+        let id = raw_id(d)
+        if own.contains(id) { continue }
+        let .Some(s) = find_raw(after, id) else { continue }
+        let was = segment_place(d)
+        let now = segment_place(s)
+        if !same(was, now) { moved.insert(move id, Moved { was, now }) }
+    }
+    moved
+}
+priv fn transfer(mut source: Vec<HistoryEntry>, mut target: Vec<HistoryEntry>, f: std.json.Value, undo: bool,
+    before: Vec<std.json.Value>, after: Vec<std.json.Value>) fails { EventError } {
+    let key = if undo { "undoes" } else { "redoes" }
+    let revision = integer(field(f, key))
+    if source.is_empty() || revision != .Some(source[source.len() - 1].revision) {
+        fail EventError { message: "revision ${js_field(f, key)} is not the next to undo or do again" }
+    }
+    let .Some(entry) = source.try_pop() else {
+        assert false;
+        return
+    }
+    entry.moved = moved_in(before, after, changed_ids(entry.before, entry.after))
+    entry.carried = carried_of(f)
+    if undo && entry.carried is .Some(moves) { entry.carried = .Some(turned_round(moves)) }
+    target.push(move entry)
+}
+priv fn history_event(mut history: History, mut current: Option<Vec<std.json.Value>>, e: StoredEvent)
+    fails { EventError } {
+    if e.kind == START { current = .Some(start_of(e)?.decisions) }
+    if e.kind != CHANGE { return }
+    let .Some(before) = std.mem.replace(mut current, .None) else { return }
+    let change = change_of(e)?
+    let after = apply_ops(before, change.ops)?
+    let f = e.fields
+    if f.get_view("undoes").is_some() {
+        transfer(mut history.undo, mut history.redo, f, true, before, after)?
+    } else if f.get_view("redoes").is_some() {
+        transfer(mut history.redo, mut history.undo, f, false, before, after)?
+    } else if f.get_view("job").is_none() {
+        let ids = changed_ids(before, after)
+        if !ids.is_empty() {
+            let label = label_of(f, change.ops, ids, before, after)
+            history.undo.push(HistoryEntry {
+                revision: change.revision, line: e.line, before, after: after.clone(),
+                carried: carried_of(f), moved: Map.new<str, Moved>(), label,
+            })
+            history.redo.clear()
+        }
+    }
+    current = .Some(after)
+}
+pub fn project_history(events: [StoredEvent]) -> History fails { EventError } {
+    let history = History {}
+    let current: Option<Vec<std.json.Value>> = .None
+    replay_events(events) { e => try history_event(mut history, mut current, e) }?
+    history
+}

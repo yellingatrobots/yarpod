@@ -1,0 +1,184 @@
+namespace yarpod.server
+
+// The list projection comes from the log. Live jobs supply only the fields
+// that can change between log entries, in the same order as their SSE notice.
+@derive(std.Json) priv struct LiveJob {
+    @std.Json(rename: "type") tag: str = "job", job: str, kind: yarpod.core.WorkKind,
+    @std.Json(omit_empty) slot: Option<str> = .None,
+    state: yarpod.core.WorkState = .Running,
+    @std.Json(omit_empty) progress: Option<f64> = .None,
+    @std.Json(omit_empty) message: Option<str> = .None,
+    @std.Json(omit_empty) result: Option<std.json.Value> = .None,
+}
+priv struct Jobs { live: Vec<LiveJob> = [], counts: Map<str, u64> }
+priv fn current_line(a: App) -> u64 {
+    let last = 0u64
+    for e in a.store.events { if e.kind == "change" && number(e.fields,
+            "revision") == a.store.revision { last = e.line } }
+    last
+}
+priv fn decisions_at(a: App, revision: i64) -> Decisions needs { http.Client } fails { Failure } {
+    let past = try { yarpod.core.project_decisions_at(a.store.events, a.options.defaults, revision)? } catch {
+        e => fail problem(e.message)
+    }
+    let .Some(s) = past else { fail problem("the event log has no revision $revision") }
+    parse(a.options, s.decisions)?
+}
+priv fn timeline_at(a: App, revision: i64) -> yarpod.core.Timeline needs { http.Client } fails { Failure } {
+    if revision == a.store.revision { return a.timeline.clone() }
+    derive(a.options, decisions_at(a, revision)?)?
+}
+priv fn in_log(dir: str, path: str) -> str {
+    if path.starts_with("$dir/") { path[dir.len() + 1..path.len()].clone() } else { path.clone() }
+}
+priv fn from_log(dir: str, path: str) -> str {
+    if path.starts_with("/") { path.clone() } else { std.path.join(dir, path) }
+}
+priv fn live(app: App, job: str) -> Option<LiveJob> {
+    for event in app.jobs.live { if event.job == job { return .Some(event.clone()) } }
+    .None
+}
+priv fn running(app: App, kind: yarpod.core.WorkKind) -> Option<str> {
+    for event in app.jobs.live {
+        if event.kind == kind && event.state == .Running { return .Some(event.job.clone()) }
+    }
+    .None
+}
+priv fn alone(a: App, kind: yarpod.core.WorkKind) fails { Failure } {
+    if running(a, kind) is .Some(job) { fail reject(409, "$job is still running") }
+}
+priv fn job_name(mut a: App, kind: str) -> str {
+    let prefix = if a.options.job_run is .Some(run) { "$kind-$run" } else { kind.clone() }
+    let count = a.jobs.counts.get(kind) ?? 0
+    while true {
+        count += 1
+        let job = "$prefix-$count"
+        if a.store.events.any({ e => text(e.fields, "job") == job }) { continue }
+        a.jobs.counts.insert(kind.clone(), count)
+        return job
+    }
+    assert false;
+    ""
+}
+priv fn tell(mut app: App, move event: LiveJob) {
+    let running = event.state == .Running
+    app.notices.push(json(event))
+    if app.jobs.live.find_index({ existing => existing.job == event.job }) is .Some(index) {
+        app.jobs.live[index] = move event
+    } else { app.jobs.live.push(move event) }
+    if running { return }
+    while app.jobs.live.len() > 200 {
+        let .Some(index) = app.jobs.live.find_index({ job => job.state != .Running }) else { break }
+        let _ = app.jobs.live.try_remove(index)
+    }
+}
+priv fn running_job(mut app: App, kind: yarpod.core.WorkKind, job: str, slot: Option<str>) {
+    let progress: Option<f64> = if kind is .Render | .Stills { .Some(0.0) } else { .None }
+    tell(mut app, LiveJob { job: job.clone(), kind, slot: slot.clone(), progress })
+}
+priv fn progress(mut app: App, job: str, fraction: f64, message: Option<str>) {
+    let .Some(event) = live(app, job) else { return }
+    if event.state != .Running { return }
+    let next = (std.num.clamp(fraction, 0.0, 1.0) * 100.0).floor() / 100.0
+    let further = event.progress is .Some(previous) && next > previous
+    if !further && message.is_none() { return }
+    if further { event.progress = .Some(next) }
+    if message.is_some() { event.message = message.clone() }
+    tell(mut app, move event)
+}
+priv fn report_end(mut app: App, job: str, end: Result<std.json.Value, Failure>) needs { std.sys.Stdio } {
+    let .Some(current) = live(app, job) else { return }
+    let event = LiveJob { job: job.clone(), kind: current.kind, slot: current.slot }
+    match end {
+        .Err(error) => {
+            std.sys.Stdio.eprintln("$job failed: ${error.message}")
+            event.state = .Failed
+            event.message = .Some(error.message.clone())
+        },
+        .Ok(value) => {
+            event.state = .Done
+            if current.progress.is_some() { event.progress = .Some(1.0) }
+            event.result = .Some(value.clone())
+        },
+    }
+    tell(mut app, move event)
+}
+priv fn record_end(mut a: App, job: str, kind: str, end: Result<std.json.Value, Failure>) needs { std.sys.Fs,
+    std.sys.Stdio, std.sys.Clock } {
+    if end is .Err(e) && e.quoted is .Some(q) {
+        a.store.diagnostics.insert(job.clone(), .{ display: e.message.clone(), quoted: q.clone() })
+    }
+    let base = obj([("type", .Str("$kind-ended")), ("job", json(job))])
+    let entry = match end {
+        .Ok(v) => obj([("result", v.clone())]),
+        .Err(e) => obj([("error", json(e.message))])
+    }
+    let result = try {
+        a.store.record([patch(base, entry)])?;
+        end.clone()
+    } catch {
+        Failure { message, .. } => .Err(problem(message)),
+        std.sys.IoError { kind: k, path } => .Err(problem(io_message(.{ kind: k, path }))),
+    }
+    report_end(mut a, job, result)
+}
+priv fn schedule(mut a: App, job: str, method: str, move args: Vec<std.json.Value>, data: std.json.Value) {
+    let details = patch(obj([("job", json(job))]), data)
+    a.waiting.push(.{ key: "job/$job", method: method.clone(), args, data: details })
+}
+priv fn job_id(job: str) -> std.json.Value { obj([("job", json(job))]) }
+priv fn reserve(mut a: App, kind: yarpod.core.WorkKind, request: std.json.Value) -> str needs { std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    alone(a, kind)?
+    let name = kind.name()
+    let job = job_name(mut a, name)
+    let event = patch(obj([("type", .Str("$name-requested")), ("job", json(job))]), request)
+    a.store.record([event])?
+    running_job(mut a, kind, job, .None)
+    job
+}
+priv fn completed(mut a: App, c: Call, result: Result<std.json.Value, Failure>) -> Option<std.json.Value>
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let job = text(c.data, "job")
+    if c.method == "generate.stills" { return .Some(stills_done(mut a, job, result)?) }
+    if c.method == "master" &&
+        result is .Err(e) { fail contextual("the render is at ${text(c.data,"mov")}, but it was not mastered: ", e) }
+    let v = match result {
+        .Ok(value) => value.clone(),
+        .Err(e) => fail e.clone()
+    }
+    match c.method {
+        "learn.readState" | "learn.draftLesson" | "learn.replay" => learn_step(mut a, c, v)?,
+        "voice.finalize" | "voice.measure" => finalized(mut a, c, v)?,
+        "saveAssets" => .Some(v),
+        "writeNotes" => .Some(notes_done(mut a, job, c.data, v)?),
+        "propose" => .Some(proposed(mut a, job, c.data, v)?),
+        "renderFinal" => rendered(mut a, job, decode(c.data)?)?,
+        "master" => .Some(mastered(a.options, decode(c.data)?, decode(v)?)?),
+        _ => fail problem("unhandled completion: ${c.method}"),
+    }
+}
+priv fn finish_job(mut a: App, c: Call, result: Result<std.json.Value, Failure>) needs { http.Client, std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio } {
+    let job = text(c.data, "job")
+    let .Some(event) = live(a, job) else { return }
+    if event.kind == .Video {
+        let measured: Option<std.json.Value> = if c.method == "probe" { .Some(field(c.data, "credits")) } else { .None }
+        video_done(mut a, job, result, measured);
+        return
+    }
+    if event.kind == .Bakeoff {
+        bakeoff_done(mut a, c, result);
+        return
+    }
+    let outcome: Result<std.json.Value, Failure> = try {
+        let .Some(value) = completed(mut a, c, result)? else { return }
+        .Ok(value)
+    } catch {
+        Failure { status, message, allow, quoted } => .Err(Failure { status, message, allow, quoted }),
+        std.sys.IoError { kind, path } => .Err(problem(io_message(.{ kind, path })))
+    }
+    if event.kind == .Stills { report_end(mut a, job, outcome) }
+    else { record_end(mut a, job, event.kind.name(), outcome) }
+}

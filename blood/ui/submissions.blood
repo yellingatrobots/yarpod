@@ -1,0 +1,331 @@
+namespace editor
+
+// A response belongs to the slot and prompt that were clicked. The selection
+// can have moved, and SSE can report completion before the HTTP answer.
+struct Submission { kind: str, owner: str, key: str, serial: u64 }
+struct Destination { url: str, owner: str = "" }
+struct Work {
+    queue: Vec<Waiting> = [], picking: str = "",
+    serial: u64 = 0, pending: Vec<Submission> = [], errors: Map<str, str> = Map.new<str, str>(),
+    setups: Map<str, yarpod.core.Setup> = Map.new<str, yarpod.core.Setup>(), note: str = "", render: str = "",
+    refusal: bool = false, tracks_open: bool = false,
+    lesson: str = "", dismissed: bool = false, notes: str = "", bake: str = "",
+}
+fn Work.dismiss(mut w: Work, mut asks: Vec<web.Ask>) -> bool {
+    if w.tracks_open {
+        w.tracks_open = false
+        asks.push(.Reflect { selector: "#track-menu", name: ".open", value: "false" })
+        asks.push(.Focus { selector: "#track-menu summary" });
+        return true
+    }
+    if !w.refusal { return false }
+    w.refusal = false;
+    true
+}
+fn Work.busy(w: Work, key: str) -> bool { w.pending.any({ j => j.key == key }) }
+fn Book.running(book: Book, kind: str) -> bool { book.list.any({ j => j.kind == kind && j.state == "running" }) }
+fn Work.start(mut w: Work, mut asks: Vec<web.Ask>, kind: str, to: Destination, body: str) {
+    let owner = to.owner;
+    let key = "$kind:$owner";
+    if w.busy(key) { return }
+    w.serial += 1;
+    w.pending.push(Submission { kind: kind.clone(), owner: owner.clone(), key: key.clone(), serial: w.serial })
+    w.errors.insert(key, "");
+    request(mut asks, to.url, "submission:${w.serial}", body)
+}
+fn art_in(ds: [yarpod.core.Decision]) -> yarpod.core.Art {
+    for d in ds { if d is .Art(art) { return art.clone() } }
+    let .Art(art) = yarpod.core.empty_art() else {
+        assert false;
+        return .{ base: .{ id: "art" }, cover_prompt: "", thumbnail_prompt: "" }
+    };
+    art.clone()
+}
+fn art_prompt(ds: [yarpod.core.Decision], key: str) -> str {
+    let art = art_in(ds)
+    if key == "cover" { art.cover_prompt } else { art.thumbnail_prompt }
+}
+fn with_prompt(ds: [yarpod.core.Decision], key: str, text: str) -> yarpod.core.Decision {
+    let art = art_in(ds)
+    if key == "cover" { art.cover_prompt = text.clone() } else { art.thumbnail_prompt = text.clone() }
+    .Art(art)
+}
+fn still_options(p: yarpod.core.Preferences, plain: bool) -> str {
+    let n = if plain { 1i64 } else { p.stills_count }
+    let choice = if plain { yarpod.core.all_variety("off") } else { p.stills_variety.clone() }
+    "\"count\":$n,\"variety\":${std.json.encode(choice)}"
+}
+fn Editor.art_action(mut a: Editor, s: State, e: web.Event, act: str, mut asks: Vec<web.Ask>) {
+    let key = data(e, "art");
+    if !(key is "cover" | "thumbnail") { return }
+    let name = "${key}Prompt";
+    let action = data(e, "artAct")
+    if act == "change" || action == "undo" {
+        let text = e.value.clone()
+        if action == "undo" {
+            let .Some(fields) = s.undo.get_view("art") else {
+                a.notify(mut asks, "No prompt edit to undo");
+                return
+            }
+            text = fields.get(name) ?? {
+                a.notify(mut asks, "No prompt edit to undo");
+                return
+            }
+        }
+        a.write_art(s, key, text, mut asks);
+        return
+    }
+    if a.work.art_busy(key, action == "enhance") { return }
+    let count = if action == "stills" { "[data-art=$key] [name=stillCount]" } else { "" }
+    ask(mut asks, "fields", "{\"text\":\"#art-$key-prompt\",\"number\":${quoted(count)}}", "art-fields:$key:$action")
+}
+// Capture the prompt and number on this click, even if a preference did
+// not change or a previous attempt to save the prompt was refused.
+fn Editor.art_fields(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    if !e.ok {
+        a.notify(mut asks, e.value);
+        return
+    }
+    let parts = e.msg.split(":");
+    let key = parts[1];
+    let action = parts[2]
+    if a.work.art_busy(key, action == "enhance") { return }
+    let values = decode<std.json.Value>(e.value)?;
+    let prompt = string(values, "text")
+    if prompt.trim() == "" {
+        a.notify(mut asks, "Write a prompt first.");
+        return
+    }
+    let n = valid_count(field(values, "number"))
+    if action == "stills" && n.is_none() { return }
+    let .Some(s) = a.state.take() else { return };
+    let .Some(p) = a.place.take() else {
+        assert false;
+        return
+    }
+    if n is .Some(count) {
+        p.preferences.stills_count = count;
+        a.at.prefer(mut asks, "stillsCount", "$count")
+        a.art = art_form(p.preferences, a.slots.variety, s, a.gallery)
+    }
+    if !a.saving { a.write_art(s, key, prompt, mut asks) }
+    if a.saving { a.work.queue.push(.Art { key: key.clone(), action: action.clone(), preferences: p.preferences.clone(),
+            prompt: prompt.clone() }) }
+    else { a.ask_art(s, p.preferences, key, action, mut asks) }
+    a.state = .Some(move s);
+    a.place = .Some(move p)
+}
+fn Editor.ask_art(mut a: Editor, s: State, p: yarpod.core.Preferences, key: str, action: str, mut asks: Vec<web.Ask>) {
+    let prompt = art_prompt(s.decisions, key)
+    let name = "${key}Prompt"
+    if prompt.trim() == "" {
+        a.notify(mut asks, "Write a prompt first.");
+        return
+    }
+    a.gallery.message.insert(key.clone(), "")
+    if action == "enhance" {
+        a.work.start(mut asks, "art-enhance", .{ url: "/api/enhance", owner: key.clone() },
+            "{\"text\":${quoted(prompt)},\"target\":\"still\",\"decision\":\"art\",\"prompt\":\"$name\"}")
+    } else if action is "stills" | "plain" {
+        let title = if key == "cover" { p.cover_title } else { p.thumbnail_title }
+        a.work.start(mut asks, "art-stills", .{ url: "/api/art/$key/stills", owner: key.clone() },
+            "{\"prompt\":${quoted(prompt)},${still_options(p,action=="plain")},\"title\":$title}")
+    }
+}
+fn bake_inputs(id: str,
+    slot: yarpod.core.Slot) -> str { "${quoted(id)}:${std.json.encode(slot.still)}:${quoted(slot.motion_prompt)}" }
+fn valid_count(value: std.json.Value) -> Option<i64> {
+    let n = value.as_f64()?
+    if n < 1.0 || n > yarpod.core.STILLS_COUNT_MAX.to_f64() || n.fract() != 0.0 { return .None }
+    .Some(n.to_i64())
+}
+fn count_help() -> str { "Choose 1 to ${yarpod.core.STILLS_COUNT_MAX} stills." }
+// Read the live number at the click; a new preference is a separate change.
+fn Editor.generate_count(mut a: Editor, mut asks: Vec<web.Ask>, value: std.json.Value) {
+    let count = valid_count(value) ?? 0
+    let .Some(s) = a.state.take() else { return };
+    let .Some(p) = a.place else {
+        assert false;
+        return
+    }
+    let prefs = p.preferences.clone();
+    prefs.stills_count = count
+    a.slot_action(s, prefs, "stills", mut asks);
+    a.state = .Some(move s)
+}
+fn Editor.slot_action(mut a: Editor, s: State, p: yarpod.core.Preferences, act: str, mut asks: Vec<web.Ask>) {
+    let .Some(d) = s.decision(a.current) else { return };
+    let .Some(slot) = slotted(d) else { return }
+    let id = a.current.clone()
+    if a.saving && act != "run-bakeoff" {
+        if !a.work.queue.any({ x => x is .Slot { owner, action, .. } && owner == id && action == act }) {
+            a.work.queue.push(.Slot { owner: id, action: act.clone(), count: p.stills_count })
+        }
+        return
+    }
+    if act == "setup" {
+        let .Some(c) = yarpod.core.setup_context(s.decisions, d) else { return }
+        a.work.start(mut asks, "setup", .{ url: "/api/setup/${encoded(c.segment)}", owner: c.key.clone() }, "");
+        return
+    }
+    let seed = slot.still.clone() ?? ""
+    let seconds = if act == "run-bakeoff" { a.slots.seconds } else { duration(d, slot) }
+    let motion = act is "video" | "run-bakeoff" | "motionPrompt"
+    let prompt = if motion { slot.motion_prompt.clone() } else { slot.still_prompt.clone() }
+    if act == "run-bakeoff" {
+        a.slots.picker = false
+        if a.work.bake != bake_inputs(id, slot) {
+            a.notify(mut asks, "Slot inputs changed. Check them before starting the bake-off.");
+            return
+        }
+    }
+    if prompt.trim() == "" {
+        a.notify(mut asks, "Write a prompt first.");
+        return
+    }
+    let url = "/api/slots/${encoded(id)}"
+    if act is "stillPrompt" | "motionPrompt" {
+        let target = if motion { "video" } else { "still" }
+        let extra = if motion && seed != "" { ",\"still\":${quoted(seed)}" } else { "" }
+        if motion { extra.push(",\"seconds\":$seconds") }
+        a.work.start(mut asks, act, .{ url: "/api/enhance", owner: id.clone() },
+            "{\"text\":${quoted(prompt)},\"target\":\"$target\"$extra,\"decision\":${quoted(id)},\"prompt\":\"$act\"}")
+    } else if !motion {
+        if act == "stills" && p.stills_count == 0 {
+            a.notify(mut asks, count_help());
+            return
+        }
+        a.work.start(mut asks, "stills", .{ url: "$url/stills", owner: id.clone() },
+            "{\"prompt\":${quoted(prompt)},${still_options(p,act=="plain")}}")
+    } else { a.motion_request(s, d, slot, seconds, act == "run-bakeoff", mut asks) }
+}
+fn Editor.motion_request(mut a: Editor, s: State, d: yarpod.core.Decision, slot: yarpod.core.Slot, seconds: i64,
+    bakeoff: bool, mut asks: Vec<web.Ask>) {
+    let seed = slot.still.clone() ?? ""
+    let prompt = slot.motion_prompt
+    let id = a.current.clone()
+    let .Some(i) = a.slots.model(slot, seconds) else {
+        a.notify(mut asks, "A still, model and current price are required.");
+        return
+    }
+    if a.ledger.is_none() || a.gallery.seed(s, d, seed) == "" {
+        a.notify(mut asks, "A still, model and current price are required.");
+        return
+    }
+    let body = "{\"prompt\":${quoted(prompt)},\"still\":${quoted(seed)},\"seconds\":$seconds"
+    if bakeoff {
+        let choices = a.slots.choices
+        if choices.len() < 2 || choices.len() > 12 || choices.any({ id => !a.slots.models.any({ m => m.id == id &&
+                    m.price(seconds).is_some() }) }) {
+            a.notify(mut asks, "Choose 2–12 models for this length.");
+            return
+        }
+        a.work.start(mut asks, "bakeoff", .{ url: "/api/bakeoff", owner: id.clone() },
+            "$body,\"slot\":${quoted(id)},\"models\":${std.json.encode(choices)}}")
+    } else {
+        let model = a.slots.models[i];
+        if model.price(seconds).is_none() {
+            a.notify(mut asks, "Choose a model that supports this length.");
+            return
+        }
+        a.work.start(mut asks, "video", .{ url: "/api/slots/${encoded(id)}/video", owner: id.clone() },
+            "$body,\"model\":${quoted(model.id)}}")
+    }
+}
+fn Editor.submit(mut a: Editor, e: web.Event, act: str, mut asks: Vec<web.Ask>) {
+    match act {
+        "note-draft" => a.work.note = e.value.clone(),
+        "propose" => a.work.start(mut asks, "starting-point", .{ url: "/api/starting-point" },
+            "{\"note\":${quoted(a.work.note.trim())}}"),
+        "render" => a.work.start(mut asks, "render", .{ url: "/api/render" }, r#"{"master":true}"#),
+        "close-error" => a.work.refusal = false,
+        "save" => a.work.start(mut asks, "save", .{ url: "/api/save" }, "{}"),
+        "learn" => a.work.start(mut asks, "learn", .{ url: "/api/learn" }, r#"{"replay":true}"#),
+        "accept-lesson" => {
+            let .Some(waiting) = a.learn else { return }
+            let id = waiting.result.lesson
+            if id == "" { return }
+            a.work.lesson = "Updating instructions…";
+            a.work.start(mut asks, act, .{ url: "/api/learn/accept" }, "{\"lesson\":${quoted(id)}}")
+        },
+        "dismiss-lesson" => {
+            let job = if a.learn is .Some(waiting) { waiting.job.clone() } else { "" }
+            a.work.start(mut asks, act, .{ url: "/api/learn/dismiss" }, "{\"job\":${quoted(job)}}")
+        },
+        _ => (),
+    }
+}
+fn Editor.show_panel(mut a: Editor, mut asks: Vec<web.Ask>, panel: Option<yarpod.core.Panel>) {
+    if a.place.take() is .Some(p) {
+        if p.open.panel != panel {
+            p.open.panel = panel;
+            a.at.step(mut asks, "view", std.json.encode(p.open))
+        }
+        a.place = .Some(move p)
+    }
+}
+fn Editor.submitted(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    let .Some(i) = a.work.pending.find_index({ j => e.msg == "submission:${j.serial}" }) else { return }
+    let .Some(j) = a.work.pending.try_remove(i) else { return }
+    let kind = j.kind;
+    let owner = j.owner
+    if !e.ok {
+        a.work.errors.insert(j.key.clone(), e.value.clone())
+        match kind {
+            "setup" => (),
+            "alter" => {
+                a.gallery.altering = .None;
+                a.notify(mut asks, e.value)
+            },
+            "render" => {
+                a.work.refusal = true;
+                a.work.render = e.value.clone()
+            },
+            "accept-lesson" => a.work.lesson = e.value.clone(),
+            "notes" => a.work.notes = e.value.clone(),
+            "art-enhance" | "art-stills" => a.gallery.message.insert(owner.clone(), e.value.clone()),
+            "stills" | "video" | "bakeoff" => (),
+            _ => a.notify(mut asks, e.value),
+        }
+        return
+    }
+    if kind == "setup" {
+        a.work.setups.insert(owner.clone(), decode<yarpod.core.Setup>(e.value)?)
+        return
+    }
+    let result = decode<std.json.Value>(e.value)?
+    if kind is "stillPrompt" | "motionPrompt" | "art-enhance" {
+        if result.get_view("state") is .Some(next) { a.apply(decode<State>(next.encode())?, mut asks, "", false) };
+        return
+    }
+    if kind is "dismiss-lesson" | "accept-lesson" {
+        if kind == "accept-lesson" {
+            if !(field(result, "accepted") is .Bool(true)) {
+                a.work.lesson = "Lesson was not accepted.";
+                return
+            }
+            a.notify(mut asks, "Proposer’s instructions updated.")
+        }
+        a.work.dismissed = true
+        if decode<WaitingLesson>(e.value)?.job is .Some(waiting) {
+            a.learn = .Some(waiting.clone())
+            a.work.dismissed = false;
+            a.work.lesson = ""
+        }
+        if a.place is .Some(p) && p.open.panel == .Some(.Lesson) { a.show_panel(mut asks, .None) }
+        return
+    }
+    a.submitted_job(kind, owner, string(result, "job"), mut asks)?
+}
+fn Editor.submitted_job(mut a: Editor, kind: str, owner: str, id: str, mut asks: Vec<web.Ask>) fails { Problem } {
+    if id == "" { fail problem("Missing job identifier.") }
+    let job = id.clone()
+    if kind == "alter" { a.altered(mut asks) }
+    let name = if kind is "art-stills" | "alter" { "stills" } else { kind.clone() }
+    let slot = if kind == "art-stills" { "" } else { owner.clone() }
+    if !a.jobs.list.any({ x => x.job == job }) { a.job_event(mut asks, Job { job, kind: name, slot }, false) }
+    if kind is "save" | "render" {
+        if kind == "render" { a.work.refusal = false };
+        a.show_panel(mut asks, .Some(.Tray))
+    }
+}

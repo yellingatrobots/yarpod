@@ -1,0 +1,94 @@
+namespace yarpod.core
+
+priv fn result_of(v: std.json.Value) -> Map<str, std.json.Value> fails { EventError } {
+    if string_field(v, "model").is_some() && field(v, "seconds").is_number() {
+        let result = Map.new<str, std.json.Value>()
+        result.insert("model", field(v, "model"))
+        result.insert("seconds", field(v, "seconds"))
+        for key in ["refused", "failed", "media"] {
+            let item = field(v, key)
+            if if key == "media" { string_field(item, "path").is_some() } else { item.is_str() } {
+                result.insert(key.clone(), move item)
+                return result
+            }
+        }
+    }
+    fail EventError { message: "a result is of no known kind" }
+}
+priv fn asked_bakeoff(e: StoredEvent, works: Map<str, BakeoffWork>) -> BakeoffWork fails { EventError } {
+    let f = e.fields
+    let legacy = e.kind == "bakeoff"
+    let job = job_name(works, e, legacy)?
+    let seconds = seconds_in(f)?
+    let .Some(.List(models)) = f.get_view("models") else { fail EventError { message: "its models are not a list" } }
+    let work = BakeoffWork {
+        job, slot: string_field(f, "slot"), seconds, still: event_text(f, "still")?,
+        prompt: event_text(f, "prompt")?, time: event_text(f, "time")?, line: e.line, entries: [],
+    }
+    for value in models.view_of() {
+        let .Str(name) = value else { fail EventError { message: "a model is not text" } }
+        work.entries.push(BakeoffEntry { model: name.clone() })
+    }
+    if !legacy { return work }
+    if string_field(f, "error") is .Some(message) {
+        work.state = .Failed
+        work.error = .Some(message.clone())
+    } else {
+        let .Some(.List(results)) = f
+            .get_view("results") else { fail EventError { message: "its results are not a list" } }
+        work.state = .Done
+        for item in results.view_of() {
+            let result = result_of(item)?
+            for entry in mut work.entries {
+                if entry.result.is_none() && string_field(item, "model") == .Some(entry.model.clone()) {
+                    entry.result = .Some(result.clone())
+                }
+            }
+        }
+    }
+    work
+}
+priv enum BakeStep { Sending, Submitted(Submitted), Made(str), Stalled(str), Result(Map<str, std.json.Value>), End }
+priv fn apply_bakeoff(mut works: Map<str, BakeoffWork>, e: StoredEvent) fails { EventError } {
+    let f = e.fields
+    let step: BakeStep = match e.kind {
+        "bakeoff" | "bakeoff-requested" => {
+            let work = asked_bakeoff(e, works)?
+            works.insert(work.job.clone(), move work)
+            return
+        },
+        "bakeoff-submitting" => .Sending,
+        "bakeoff-submitted" => .Submitted(submitted(f)?),
+        "bakeoff-made" => .Made(event_text(f, "file")?),
+        "bakeoff-stalled" => .Stalled(event_text(f, "error")?),
+        "bakeoff-result" => .Result(result_of(field(f, "result"))?),
+        "bakeoff-ended" => .End,
+        _ => return,
+    }
+    let work = open_job(works, f, { w => w.state != .Running })?
+    if step is .End {
+        work.error = event_choice(f, "error")?
+        work.state = if work.error.is_some() { .Failed } else { .Done }
+    } else {
+        let model = if step is .Result(_) { event_text(field(f, "result"), "model")? } else { event_text(f, "model")? }
+        let .Some(i) = work.entries.find_index({ x => x.model == model }) else {
+            fail EventError { message: "${work.job} has no model $model" }
+        }
+        if work.entries[i].result.is_some() { fail EventError { message: "$model has already ended" } }
+        if !(step is .Sending | .Stalled(_)) { work.entries[i].stalled = .None }
+        match move step {
+            .Sending => { work.entries[i].sending = true },
+            .Submitted(s) => { work.entries[i].submitted = .Some(s) },
+            .Made(path) => { work.entries[i].made = .Some(path) },
+            .Stalled(message) => { work.entries[i].stalled = .Some(message) },
+            .Result(r) => { work.entries[i].result = .Some(r) },
+            .End => { assert false },
+        }
+    }
+    works.insert(work.job.clone(), move work)
+}
+pub fn project_bakeoffs(events: [StoredEvent]) -> Vec<BakeoffWork> fails { EventError } {
+    let works = Map.new<str, BakeoffWork>()
+    replay_events(events) { e => try apply_bakeoff(mut works, e) }?
+    works.values()
+}

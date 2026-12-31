@@ -1,0 +1,176 @@
+namespace yarpod.core
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum View { Watch, Review }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Panel { Proposals, Artwork, Lesson, Tray,
+    Shownotes }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Track { JoshCamera, IanCamera, Share, Video,
+    Josh, Ian, Music, Voice }
+pub const PANELS: [Panel; 5] = [.Proposals, .Artwork, .Lesson, .Tray, .Shownotes]
+pub const TRACKS: [Track; 8] = [.JoshCamera, .IanCamera, .Share, .Video, .Josh, .Ian, .Music, .Voice]
+pub const PROMPTS: [str; 4] = ["stillPrompt", "motionPrompt", "coverPrompt", "thumbnailPrompt"]
+@derive(Copy, std.Json) pub struct Marks { pub start: i64, pub end: Option<i64> }
+@derive(Copy, std.Json) pub struct Roll { pub before: f64, pub after: f64 }
+pub const ROLL_SECONDS_DEFAULT: f64 = 2.0
+pub const ROLL_SECONDS_MIN: f64 = 0.25
+pub const ROLL_SECONDS_MAX: f64 = 30.0
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Preferences {
+    pub stills_count: i64 = STILLS_COUNT_DEFAULT, pub stills_variety: Variety,
+    pub cut_roll: Roll, pub transition_roll: Roll, pub hidden_tracks: Vec<Track> = [],
+    pub cover_title: bool = true, pub thumbnail_title: bool = true,
+}
+@derive(Copy, std.Json) pub struct OpenView {
+    @std.Json(rename: "view") pub page: View = .Watch, pub script: bool = false, pub panel: Option<Panel> = .None,
+}
+@derive(std.Json) pub struct Place {
+    pub decision: Option<str> = .None, pub marks: Option<Marks> = .None,
+    @std.Json(flatten) pub open: OpenView, pub preferences: Preferences,
+}
+pub fn default_preferences() -> Preferences {
+    let roll = Roll { before: ROLL_SECONDS_DEFAULT, after: ROLL_SECONDS_DEFAULT }
+    Preferences { stills_variety: all_variety(RANDOM), cut_roll: roll, transition_roll: roll }
+}
+priv fn safe_frame(v: std.json.Value) -> Option<i64> {
+    let i = integer(v)?
+    if i < 0 || i > 9007199254740991 { .None } else { .Some(i) }
+}
+// An explicit null clears the marks; an invalid value is not a command.
+pub fn marks_of(v: std.json.Value) -> Option<Option<Marks>> {
+    if v.is_null() { return .Some(.None) }
+    let start = safe_frame(v.get_view("start")?)?
+    let value = v.get_view("end")?
+    if value.is_null() { return .Some(.Some(Marks { start, end: .None })) }
+    let end = safe_frame(value)?
+    if end > start { .Some(.Some(Marks { start, end: .Some(end) })) } else { .None }
+}
+priv fn roll_seconds(value: std.json.Value) -> Option<f64> {
+    let n = value.as_f64()?
+    if n >= ROLL_SECONDS_MIN && n <= ROLL_SECONDS_MAX && (n * 4.0).fract() == 0.0 { .Some(n) } else { .None }
+}
+priv fn roll_of(v: std.json.Value) -> Option<Roll> {
+    .Some(Roll { before: roll_seconds(v.get_view("before")?)?, after: roll_seconds(v.get_view("after")?)? })
+}
+pub enum Preference { Count(i64), Variety(Variety), Cut(Roll), Transition(Roll), Hidden(Vec<Track>), Cover(bool),
+    Thumbnail(bool) }
+pub fn preference_of(name: str, v: std.json.Value) -> Option<Preference> {
+    match name {
+        "stillsCount" => {
+            let n = integer(v)?
+            if n >= 1 && n <= STILLS_COUNT_MAX { .Some(.Count(n)) } else { .None }
+        },
+        "stillsVariety" => .Some(.Variety(variety_of(v)?)),
+        "cutRoll" => .Some(.Cut(roll_of(v)?)),
+        "transitionRoll" => .Some(.Transition(roll_of(v)?)),
+        "coverTitle" => .Some(.Cover(v.as_bool()?)),
+        "thumbnailTitle" => .Some(.Thumbnail(v.as_bool()?)),
+        "hiddenTracks" => {
+            let .List(items) = v else { return .None }
+            let tracks: Vec<Track> = []
+            for track in TRACKS {
+                let key = as_json(track)
+                for item in items.view_of() { if item == key {
+                        tracks.push(track);
+                        break
+                    } }
+            }
+            if tracks.len() == items.len() { .Some(.Hidden(tracks)) } else { .None }
+        },
+        _ => .None,
+    }
+}
+priv fn Preferences.apply(mut p: Preferences, move choice: Preference) {
+    match move choice {
+        .Count(n) => { p.stills_count = n },
+        .Variety(v) => { p.stills_variety = v },
+        .Cut(r) => { p.cut_roll = r },
+        .Transition(r) => { p.transition_roll = r },
+        .Hidden(t) => { p.hidden_tracks = t },
+        .Cover(b) => { p.cover_title = b },
+        .Thumbnail(b) => { p.thumbnail_title = b },
+    }
+}
+pub fn view_of(v: std.json.Value) -> Option<OpenView> {
+    let page: View = match string_field(v, "view")? {
+        "watch" => .Watch,
+        "review" => .Review,
+        _ => return .None
+    }
+    let script = v.get_view("script")?.as_bool()?
+    let p = v.get_view("panel")?
+    if p.is_null() { return .Some(OpenView { page, script }) }
+    for panel in PANELS {
+        if p == as_json(panel) { return .Some(OpenView { page, script, panel: .Some(panel) }) }
+    }
+    .None
+}
+priv fn changed_decision(f: std.json.Value) -> Option<str> {
+    for key in ["job", "proposal", "enhanced", "written", "carried"] { if f.get_view(key).is_some() { return .None } }
+    let .List(ops) = f.get_view("ops")? else { return .None }
+    if ops.len() == 0 { return .None }
+    let last = ops.get(ops.len() - 1)
+    if string_field(last, "op")? != "put" { return .None }
+    string_field(last.get_view("decision")?, "id")
+}
+pub fn project_place(events: [StoredEvent], exists: str -> bool) -> Place {
+    let place = Place { open: OpenView {}, preferences: default_preferences() }
+    for e in events {
+        let f = e.fields
+        match e.kind {
+            "decision-selected" | "change" => {
+                let id = if e.kind == CHANGE { changed_decision(f) } else { string_field(f, "decision") }
+                if id is .Some(s) && exists(s) { place.decision = .Some(s.clone()) }
+            },
+            "marks-set" => { place.marks = marks_of(field(f, "marks")) ?? .None },
+            "view-opened" => { if view_of(f) is .Some(v) { place.open = v } },
+            "preference-set" => {
+                if string_field(f, "name") is .Some(key) && preference_of(key, field(f, "value")) is .Some(p) {
+                    place.preferences.apply(p.clone())
+                }
+            },
+            _ => (),
+        }
+    }
+    place
+}
+
+priv struct Prompts { texts: Map<str, Vec<str>> }
+priv fn see_prompts(mut said: Map<str, Prompts>, d: std.json.Value) {
+    let .Some(id) = string_field(d, "id") else { return }
+    let slot = field(d, "slot")
+    let holder = if slot.is_object() { slot } else { d }
+    let prompts = said.lookup(id) ?? Prompts { texts: Map.new<str, Vec<str>>() }
+    for name in PROMPTS {
+        let .Some(text) = string_field(holder, name) else { continue }
+        let texts = prompts.texts.lookup(name) ?? []
+        let n = texts.len()
+        if n > 0 && texts[n - 1] == text { continue }
+        if n > 1 && texts[n - 2] == text { texts.truncate(n - 1) } else { texts.push(move text) }
+        prompts.texts.insert(name.clone(), move texts)
+    }
+    if prompts.texts.len() != 0 { said.insert(id.clone(), move prompts) }
+}
+// The previous prompts go along with the contents of a slot. Art belongs
+// to the owner, not to the applied proposal.
+pub fn project_undo(events: [StoredEvent]) -> Map<str, Map<str, str>> {
+    let said = Map.new<str, Prompts>()
+    for e in events {
+        if moves_of(e) is .Some(.Object { keys, values }) {
+            let next = Map.new<str, Prompts>()
+            for i in 0..keys.len() {
+                if values.get(i) is .Str(to) && said.lookup(keys.get(i)) is .Some(p) { next.insert(to.clone(),
+                        p.clone()) }
+            }
+            if said.lookup(ART_ID) is .Some(art) { next.insert(ART_ID.clone(), art.clone()) }
+            said = move next
+        }
+        each_put(e) { d => see_prompts(mut said, d) }
+    }
+    let undo = Map.new<str, Map<str, str>>()
+    said.for_each { id, prompts =>
+        let previous = Map.new<str, str>()
+        prompts.texts.for_each { name, texts =>
+            if texts.len() > 1 { previous.insert(name.clone(), texts[texts.len() - 2].clone()) }
+        }
+        if previous.len() > 0 { undo.insert(id.clone(), move previous) }
+    }
+    undo
+}

@@ -1,0 +1,72 @@
+namespace yarpod.generate
+
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct BakeoffRequest {
+    pub model_ids: Vec<str>, pub still: str, pub motion_prompt: str, pub seconds: i64, pub out_dir: str, pub name: str,
+    pub label: Option<str> = .None,
+}
+@derive(std.Json) pub struct BakeoffTask { pub job: Job, pub request: VideoRequest, pub reserved: Reserved,
+    pub image: str }
+priv fn release_all(mut ledger: Ledger, holds: Vec<Reserved>, reason: str, watch: Notice -> Result<(), Failure>)
+    fails { Failure } {
+    for hold in holds { ledger.release(hold.reservation, reason) { e => watch(.Entry(e.clone())) }? }
+}
+// Check the entire set, then reserve the entire set, then upload exactly once.
+// A refusal of any reservation puts back everything held for earlier models.
+pub fn start_bakeoff(mut jobs: Jobs, c: Catalogue, r: BakeoffRequest, mut ledger: Ledger,
+    watch: Notice -> Result<(), Failure>, tell: Job -> ()) -> Vec<BakeoffTask>
+    needs { std.sys.Clock, VideoClient } fails { Failure } {
+    if r.model_ids.is_empty() { fail problem("a bake-off needs at least one model") }
+    let ids = Set.new<str>()
+    for id in r.model_ids {
+        if !ids.insert(id.clone()) { fail problem("a bake-off runs each model once; one is listed twice") }
+    }
+    let requests: Vec<VideoRequest> = []
+    for id in r.model_ids {
+        let one = VideoRequest { model_id: id.clone(), still: r.still.clone(), motion_prompt: r.motion_prompt.clone(),
+            seconds: r.seconds, out_dir: r.out_dir.clone(), name: "${r.name}_$id", label: r.label.clone() }
+        let _ = check_video_request(c, one)?
+        requests.push(one)
+    }
+    let holds: Vec<Reserved> = []
+    for one in requests {
+        let m = model_of(c, one.model_id)?
+        let hold = try { reserve_video(c, m, one, mut ledger, watch)? } catch {
+            e => {
+                release_all(mut ledger, holds, "the bake-off did not fit under the ceiling", watch)?
+                fail e
+            }
+        }
+        holds.push(hold)
+    }
+    let image = try { VideoClient.upload(r.still)? } catch {
+        e => {
+            release_all(mut ledger, holds, "the still could not be uploaded", watch)?
+            fail e
+        }
+    }
+    let tasks: Vec<BakeoffTask> = []
+    for i in 0..requests.len() {
+        let model = model_of(c, requests[i].model_id)?
+        let job = jobs.add(.Video, model.name, tell)
+        tasks.push(.{ job, request: requests[i].clone(), reserved: holds[i].clone(), image: image.clone() })
+    }
+    tasks
+}
+pub fn run_model(c: Catalogue, t: BakeoffTask, seed: f64, mut ledger: Ledger,
+    watch: Notice -> Result<(), Failure>, ended: Result<VideoOutcome, Failure> -> Result<(), Failure>) -> JobEnd
+    needs { std.sys.Clock, VideoClient } fails { Failure } {
+    let model = model_of(c, t.request.model_id)?
+    let result = try animate(model, t.request, t.image, t.reserved, seed, mut ledger, watch)
+    ended(result)?
+    match move result {
+        .Err(e) => .Failed(e.message),
+        .Ok(outcome) => {
+            let refused: Option<str> = if outcome is .Refused { words, .. } { .Some(words.clone()) } else { .None }
+            let value = std.json.Value.parse(std.json.encode(outcome)) ?? {
+                assert false;
+                return .Failed("invalid outcome")
+            }
+            .Completed { result: value, refused }
+        },
+    }
+}

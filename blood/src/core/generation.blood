@@ -1,0 +1,255 @@
+namespace yarpod.core
+
+// Projections only. A replay never contacts a provider, looks for a file or
+// decides that a job has been lost because its result has not arrived yet.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase")
+pub enum WorkState { Waiting, Running, Done, Failed, Interrupted }
+@derive(std.Json) pub struct Target {
+    @std.Json(omit_empty) pub slot: Option<str> = .None,
+    @std.Json(omit_empty) pub art: Option<str> = .None,
+}
+@derive(std.Json) pub struct CandidatesFile { pub dir: str, pub name: str }
+@derive(std.Json) pub struct StillsSet {
+    @std.Json(rename: "for") pub target: Target, pub job: str, pub state: WorkState,
+    pub prompt: str, pub sent: str, pub directions: Vec<str> = [], pub references: Vec<str> = [],
+    @std.Json(omit_empty, rename: "from") pub source: Option<str> = .None,
+    @std.Json(omit_empty) pub title: Option<str> = .None,
+    pub time: str, pub candidates: Vec<Option<Map<str, str>>>,
+    @std.Json(omit_empty) pub error: Option<str> = .None,
+    pub line: u64, pub files: Option<CandidatesFile> = .None,
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Submitted { pub comfy_job: str, pub credits: f64 }
+@derive(std.Json) pub struct VideoWork {
+    pub job: str, pub slot: str, pub model: str, pub seconds: i64, pub still: str,
+    pub prompt: str, pub name: str, pub time: str, pub line: u64,
+    pub sending: bool = false, pub submitted: Option<Submitted> = .None,
+    pub made: Option<str> = .None, pub filed: Option<str> = .None, pub stalled: Option<str> = .None,
+    pub outcome: Option<Map<str, std.json.Value>> = .None,
+}
+@derive(std.Json) pub struct BakeoffEntry {
+    pub model: str, pub sending: bool = false, pub submitted: Option<Submitted> = .None,
+    pub made: Option<str> = .None, pub stalled: Option<str> = .None,
+    pub result: Option<Map<str, std.json.Value>> = .None,
+}
+@derive(std.Json) pub struct BakeoffWork {
+    pub job: str, pub slot: Option<str>, pub still: str, pub prompt: str, pub seconds: i64,
+    pub time: str, pub line: u64, pub state: WorkState = .Running,
+    @std.Json(omit_empty) pub error: Option<str> = .None, pub entries: Vec<BakeoffEntry>,
+}
+
+priv fn event_text(f: std.json.Value, key: str) -> str fails { EventError } {
+    let .Some(s) = string_field(f, key) else { fail EventError { message: "its $key is not text" } }
+    s
+}
+priv fn event_choice(f: std.json.Value, key: str) -> Option<str> fails { EventError } {
+    if f.get_view(key).is_none() { .None } else { .Some(event_text(f, key)?) }
+}
+priv fn count_of(f: std.json.Value, key: str, min: i64) -> u64 fails { EventError } {
+    let i = integer(field(f, key)) ?? -1
+    if i < min || i > 9007199254740991 { fail EventError { message: "its $key is not a whole number from $min" } }
+    i.to_u64()
+}
+priv fn credits_of(f: std.json.Value) -> f64 fails { EventError } {
+    let n = field(f, "credits").as_f64() ?? -1.0
+    if n < 0.0 { fail EventError { message: "its credits are not an amount" } }
+    n
+}
+priv fn seconds_in(f: std.json.Value) -> i64 fails { EventError } {
+    let .Some(n) = video_seconds_of(field(f,
+        "seconds")) else { fail EventError { message: "its seconds are no length a video is made in" } }
+    n
+}
+priv fn submitted(f: std.json.Value) -> Submitted fails { EventError } {
+    Submitted { comfy_job: event_text(f, "comfyJob")?, credits: credits_of(f)? }
+}
+priv fn texts_of(f: std.json.Value, key: str) -> Vec<str> fails { EventError } {
+    let .Some(v) = f.get_view(key) else { return [] }
+    let .List(items) = v else { fail EventError { message: "its $key are not a list" } }
+    let texts: Vec<str> = []
+    for item in items.view_of() {
+        let .Str(s) = item else { fail EventError { message: "one of its $key is not text" } }
+        texts.push(s.clone())
+    }
+    texts
+}
+priv fn target_of(v: std.json.Value) -> Target fails { EventError } {
+    if string_field(v, "slot") is .Some(slot) { return Target { slot: .Some(slot.clone()) } }
+    if string_field(v, "art") is .Some(art) && (art == "cover" || art == "thumbnail") {
+        return Target { art: .Some(art.clone()) }
+    }
+    fail EventError { message: "it is for neither a slot nor the art" }
+}
+priv fn candidate(key: str, move value: str) -> Map<str, str> {
+    let result = Map.new<str, str>()
+    result.insert(key.clone(), move value)
+    result
+}
+priv fn made(f: std.json.Value) -> Map<str, str> fails { EventError } {
+    let result = candidate("file", event_text(f, "file")?)
+    result.insert("reply", event_text(f, "reply")?)
+    result
+}
+priv fn candidate_of(v: std.json.Value) -> Map<str, str> fails { EventError } {
+    if string_field(v, "file").is_some() && string_field(v, "reply").is_some() { return made(v)? }
+    for key in ["refused", "failed"] {
+        if string_field(v, key) is .Some(s) { return candidate(key, s.clone()) }
+    }
+    fail EventError { message: "a candidate is of no known kind" }
+}
+priv fn job_name<T>(jobs: Map<str, T>, e: StoredEvent, legacy: bool) -> str fails { EventError } {
+    let job = event_text(e.fields, "job")?
+    if !jobs.contains(job) { return job }
+    if legacy { return "$job@${e.line}" }
+    fail EventError { message: "$job was already asked for" }
+}
+priv fn open_job<T: std.Clone>(jobs: Map<str, T>, f: std.json.Value, ended: T -> bool) -> T fails { EventError } {
+    let job = event_text(f, "job")?
+    let .Some(work) = jobs.lookup(job) else { fail EventError { message: "$job was not asked for" } }
+    if ended(work) { fail EventError { message: "$job has already ended" } }
+    work
+}
+
+pub fn stills_ended(set: StillsSet) -> bool { set.state is .Done | .Failed | .Interrupted }
+pub fn is_first_set(sets: Vec<StillsSet>) -> bool {
+    for set in sets {
+        if !stills_ended(set) { return false }
+        for c in set.candidates {
+            if c is .Some(p) && (p.contains("file") || p.contains("lost")) { return false }
+        }
+    }
+    true
+}
+priv fn asked_stills(e: StoredEvent, sets: Map<str, StillsSet>) -> StillsSet fails { EventError } {
+    let f = e.fields
+    let legacy = e.kind == "stills"
+    let job = job_name(sets, e, legacy)?
+    let target = target_of(field(f, "for"))?
+    let prompt = event_text(f, "prompt")?
+    let sent = event_text(f, "sent")?
+    if legacy {
+        let time = event_text(f, "time")?
+        let error = string_field(f, "error")
+        let candidates: Vec<Option<Map<str, str>>> = []
+        if error.is_none() {
+            let .Some(.List(items)) = f
+                .get_view("candidates") else { fail EventError { message: "its candidates are not a list" } }
+            for v in items.view_of() { candidates.push(.Some(candidate_of(v)?)) }
+        }
+        let state: WorkState = if error.is_some() { .Failed } else { .Done }
+        return StillsSet { target, job, prompt, sent, time, line: e.line, candidates, state, error }
+    }
+    let directions = texts_of(f, "directions")?
+    let references = texts_of(f, "references")?
+    let source = event_choice(f, "from")?
+    let title = event_choice(f, "title")?
+    let time = event_text(f, "time")?
+    let count = count_of(f, "count", 1)?
+    let files = CandidatesFile { dir: event_text(f, "dir")?, name: event_text(f, "name")? }
+    StillsSet {
+        target, job, prompt, sent, directions, references, source, title, time, line: e.line,
+        state: .Waiting, candidates: Vec.filled(count, .None), files: .Some(files),
+    }
+}
+priv fn apply_stills(mut sets: Map<str, StillsSet>, e: StoredEvent) fails { EventError } {
+    let f = e.fields
+    if e.kind == "stills" || e.kind == "stills-requested" {
+        let set = asked_stills(e, sets)?
+        sets.insert(set.job.clone(), move set)
+        return
+    }
+    // In the log protocol, a made still's file and reply are read before
+    // looking up the job, whereas a refusal is checked after the lookup.
+    let file: Option<Map<str, str>> = match e.kind {
+        "still-made" => .Some(made(f)?),
+        "stills-started" | "stills-ended" | "stills-interrupted" | "still-refused" | "still-failed" => .None,
+        _ => return,
+    }
+    let set = open_job(sets, f, stills_ended)?
+    match e.kind {
+        "stills-started" => { set.state = .Running },
+        "stills-ended" => {
+            set.error = event_choice(f, "error")?
+            set.state = if set.error.is_some() { .Failed } else { .Done }
+        },
+        "stills-interrupted" => { set.state = .Interrupted },
+        _ => {
+            let result: Option<Map<str, str>> = match e.kind {
+                "still-refused" => .Some(candidate("refused", event_text(f, "words")?)),
+                "still-failed" => .Some(candidate("failed", event_text(f, "error")?)),
+                _ => file,
+            }
+            let i = count_of(f, "index", 0)?
+            if i >= set.candidates.len() { fail EventError { message: "${set.job} has no alternate $i" } }
+            if set.candidates[i].is_some() { fail EventError { message: "alternate $i has already ended" } }
+            set.candidates[i] = result
+        },
+    }
+    sets.insert(set.job.clone(), move set)
+}
+pub fn project_stills(events: [StoredEvent]) -> Vec<StillsSet> fails { EventError } {
+    let sets = Map.new<str, StillsSet>()
+    replay_events(events) { e => try apply_stills(mut sets, e) }?
+    sets.values()
+}
+
+priv fn outcome_of(v: std.json.Value) -> Map<str, std.json.Value> fails { EventError } {
+    let outcome = Map.new<str, std.json.Value>()
+    for key in ["file", "refused", "failed"] {
+        if string_field(v, key) is .Some(s) {
+            outcome.insert(key.clone(), .Str(s.clone()))
+            if key == "file" {
+                if !(v.get_view("credits") is .Some(.Null)) { let _ = credits_of(v)? }
+                outcome.insert("credits", field(v, "credits"))
+            }
+            return outcome
+        }
+    }
+    fail EventError { message: "its outcome is of no known kind" }
+}
+priv fn apply_video(mut videos: Map<str, VideoWork>, e: StoredEvent) fails { EventError } {
+    let f = e.fields
+    if e.kind == "video" || e.kind == "video-requested" {
+        let legacy = e.kind == "video"
+        let job = job_name(videos, e, legacy)?
+        let name = if legacy { "" } else { event_text(f, "name")? }
+        let seconds = seconds_in(f)?
+        let video = VideoWork {
+            job: job.clone(), slot: event_text(f, "slot")?, model: event_text(f, "model")?, seconds,
+            still: event_text(f, "still")?, prompt: event_text(f, "prompt")?, name, time: event_text(f, "time")?,
+            line: e.line,
+        }
+        if legacy { video.outcome = .Some(outcome_of(field(f, "outcome"))?) }
+        videos.insert(move job, move video)
+        return
+    }
+    match e.kind {
+        "video-submitting" | "video-submitted" | "video-made" | "video-filed" | "video-stalled" | "video-ended" => (),
+        _ => return,
+    }
+    let video = open_job(videos, f, { v => v.outcome.is_some() })?
+    match e.kind {
+        "video-submitting" => { video.sending = true },
+        "video-submitted" => {
+            if video.submitted.is_some() { fail EventError { message: "${video.job} was already submitted" } }
+            video.stalled = .None
+            video.submitted = .Some(submitted(f)?)
+        },
+        "video-made" => {
+            video.stalled = .None;
+            video.made = .Some(event_text(f, "file")?)
+        },
+        "video-filed" => {
+            video.stalled = .None;
+            video.filed = .Some(event_text(f, "file")?)
+        },
+        "video-stalled" => { video.stalled = .Some(event_text(f, "error")?) },
+        _ => { video.outcome = .Some(outcome_of(field(f, "outcome"))?) },
+    }
+    videos.insert(video.job.clone(), move video)
+}
+pub fn project_videos(events: [StoredEvent]) -> Vec<VideoWork> fails { EventError } {
+    let videos = Map.new<str, VideoWork>()
+    replay_events(events) { e => try apply_video(mut videos, e) }?
+    videos.values()
+}

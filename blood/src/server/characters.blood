@@ -1,0 +1,85 @@
+namespace yarpod.server
+
+priv fn file_stem(path: str) -> str {
+    let name = std.path.file_name(path) ?? ""
+    let .Ok(suffix) = try std.path.extension(name) else { return name }
+    name[0..name.len() - suffix.len() - 1].clone()
+}
+priv fn picture(path: str) -> bool { ext(path) is "jpeg" | "jpg" | "png" | "webp" }
+priv fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => [],
+        _ => ?
+    }
+}
+priv struct Cast { names: Vec<str> = [], paths: Vec<str> = [] }
+priv fn cast(library: str, kind: str) -> Cast needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "$library/CHARACTER_REF/$kind"
+    let files = entries(dir)?
+    files.sort_by { left, right => std.slice.cmp(yarpod.js.units(left.name), yarpod.js.units(right.name)) }
+    let result = Cast {}
+    for file in files {
+        if file.name.starts_with(".") || !picture(file.name) { continue }
+        let name = yarpod.core.character_name(file_stem(file.name))
+        if name == "title" { continue }
+        result.names.push(name)
+        result.paths.push("$dir/${file.name}")
+    }
+    result
+}
+priv fn characters(library: str) -> std.json.Value needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let result = obj([])
+    let kinds: Vec<str> = ["plushies", "normal"]
+    let groups = std.tasks.par_map(kinds.view_of()) { key => try cast(library, key) }
+    for index in 0..kinds.len() {
+        let key = kinds[index]
+        let found = groups[index].clone()?
+        let names = found.names.map { name => obj([("name", json(name))]) }
+        result = patch(result, obj([(key.clone(), json(names))]))
+    }
+    result
+}
+priv fn references(library: str, kind: str, prompt: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = cast(library, if kind == "cover" { "plushies" } else { "normal" })?
+    let indices = yarpod.core.characters_in(prompt, found.names)
+    indices.map { i => found.paths[i].clone() }
+}
+priv fn stem(words: str) -> str {
+    let lower = std.text.lower(words)
+    let result = ""
+    let separator = false
+    for c in lower.chars() {
+        if !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) {
+            separator = true;
+            continue
+        }
+        if separator && result.len() > 0 { result.push("_") }
+        separator = false
+        if result.len() >= 48 { break }
+        std.text.push_char(mut result, c)
+        if result.len() >= 48 { break }
+    }
+    result
+}
+priv fn stem_of(decision: yarpod.core.Decision) -> str {
+    let .Segment(segment) = decision else { return "closing" }
+    let title = stem(segment.title)
+    if title != "" { return title }
+    let id = stem(segment.base.id)
+    if id == "" { "slot" } else { id }
+}
+priv fn scratch(o: Options, kind: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Failure } {
+    std.sys.Fs.make_dir_all(o.dirs.generated)?
+    let id = try { std.sys.Random.bytes(6)? } catch {
+        e => fail problem(e.message())
+    }
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let suffix = ""
+    for b in id {
+        let i = b.to_u64() % 62;
+        suffix.push(alphabet[i..i + 1])
+    }
+    let path = "${o.dirs.generated}/$kind-$suffix"
+    std.sys.Fs.create_dir_mode(path, 0o700)?
+    path
+}

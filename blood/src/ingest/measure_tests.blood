@@ -1,0 +1,24 @@
+namespace yarpod.ingest
+
+test "tick divisions keep exactly the whole frames"(seed: u64, mut t: std.Tape) {
+    let ticks = t.pick(1099511627776)
+    let stream = std.json.Value.parse("{\"duration_ts\":$ticks,\"time_base\":\"1001/24000\"}")?
+    assert sound_frames(stream) == .Some((ticks * 1001 / 1000).to_i64())
+}
+test "a black stretch through the last reported frame includes it" {
+    let active = active_ranges("black_start:1 black_end:1.958333", 48)?
+    assert active == [yarpod.core.range(0, 24)]
+}
+test "silence cannot determine the order" {
+    let a = talking_of([-70.0, -70.0, -70.0])
+    assert first_of(a, a, [0, 0, 0, 0, 0, 0])? == .None
+}
+test "a change of pixel format alone changes the picture" {
+    let frames = frames_of_scan("a", "width=1|height=2|pix_fmt=a\nwidth=1|height=2|pix_fmt=b")?
+    assert first_change(frames).is_some()
+}
+test "a partial window is not a clap" {
+    let d = clap_detector()
+    for _i in 0..239u64 { d.push(32767) }
+    assert d.finish().is_empty()
+}

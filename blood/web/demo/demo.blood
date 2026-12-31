@@ -1,0 +1,37 @@
+namespace web.demo
+
+@derive(Copy, std.Json) enum Msg { Add, Typed, Swap, Asked, Told }
+struct Demo { count: u64, name: str, rows: Vec<str>, told: str }
+
+fn on(m: Msg) -> str { std.json.encode(m) }
+
+impl web.App for Demo {
+    fn draw(s: Demo) -> Vec<web.Node> {
+        let rows = [web.Element.node(web.Element.keyed(web.el("li", [web.text(r)]), r)) for r in s.rows]
+        [
+            web.Element.node(web.el("h1", [web.text("Hello ${s.name}, ${s.count}")])),
+            web.Element.node(web.el("button", [web.text("Add")]).when("click", on(.Add)).with("id", "add")),
+            web.Element.node(web.el("button", [web.text("Swap")]).when("click", on(.Swap)).with("id", "swap")),
+            web.Element.node(web.el("button", [web.text("Ask")]).when("click", on(.Asked)).with("id", "ask")),
+            web.Element.node(web.el("input", []).when("input", on(.Typed)).with("value", s.name).with("id", "name")),
+            web.Element.node(web.el("ul", move rows)),
+            web.Element.node(web.el("p", [web.text(s.told)]).with("id", "told")),
+        ]
+    }
+    fn on(mut s: Demo, e: web.Event) -> Vec<web.Ask> {
+        let asks: Vec<web.Ask> = []
+        match std.json.decode<Msg>(e.msg) ?? .Told {
+            .Add => s.count += 1
+            .Typed => s.name = e.value.clone()
+            .Swap => s.rows.reverse()
+            .Asked => asks.push(.Host { name: "greet", body: std.json.encode(s.name), then: on(.Told) })
+            .Told => s.told = e.value.clone()
+        }
+        asks
+    }
+}
+
+@export("page_start") pub fn page_start() -> u64 needs { web.Browser } {
+    web.start(Demo { count: 0, name: "Ana 🦊", rows: ["one", "two", "three"], told: "" }, [])
+}
+@export("page_event") pub fn page_event(id: u64, json: [u8]) needs { web.Browser } { web.event<Demo>(id, json) }

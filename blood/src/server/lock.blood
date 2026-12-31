@@ -1,0 +1,78 @@
+namespace yarpod.server
+
+@derive(std.Json) pub struct Holder { pub pid: u64, pub url: str }
+pub struct Lock { pub path: str, pub took_over: Option<Holder>, priv text: str }
+priv fn exclusive(path: str, content: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)? } catch {
+        std.sys.IoError { kind: .Exists, .. } => return false,
+        _ => ?,
+    }
+    defer std.sys.Fs.close(move fd)?
+    try {
+        std.sys.Fs.write_all(fd, content)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch {
+        e => {
+            std.sys.Fs.remove(path)?;
+            fail e
+        }
+    }
+    true
+}
+priv fn read_lock(path: str) -> Option<(str, Holder)> needs { std.sys.Fs, std.sys.Clock } fails { Failure,
+    std.sys.IoError } {
+    for _ in 0..5 {
+        let .Some(raw) = read_if_present(path)? else { return .None }
+        let s = std.text.from_utf8_lossy(raw)
+        if (try std.json.decode<Holder>(s)) is .Ok(h) && h.pid > 0 && h.url != "" { return .Some((s, h)) }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail problem(
+        "$path does not say which server holds this episode; if no yarpod has it open, delete that file and start again")
+}
+priv fn alive(pid: u64) -> bool needs { std.sys.Process } fails { Failure } {
+    try {
+        std.sys.Process.kill(pid, 0)?;
+        true
+    } catch {
+        e => {
+            if e.code == std.os.ESRCH { return false }
+            if e.code == std.os.EPERM { return true }
+            fail problem("cannot inspect process $pid: $e")
+        }
+    }
+}
+// Two starts racing to replace a dead owner must not unlink the winner.
+priv fn take_over(path: str, stale: str, content: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process }
+    fails { Failure, std.sys.IoError } {
+    let gate = "$path.takeover"
+    if !exclusive(gate, "${std.sys.Process.pid()}\n")? {
+        fail problem(
+            "another yarpod is taking this episode over ($gate); start again. If none is running, delete that file")
+    }
+    defer std.sys.Fs.remove(gate)?
+    let .Some(now) = read_lock(path)? else { return false }
+    if now.0 != stale { return false }
+    std.sys.Fs.remove(path)?
+    exclusive(path, content)?
+}
+pub fn acquire_lock(dir: str, url: str) -> Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Failure,
+    std.sys.IoError } {
+    let path = "$dir/server.lock"
+    let holder = Holder { pid: std.sys.Process.pid().to_u64(), url: url.clone() }
+    let content = "${std.json.encode(holder)}\n"
+    for _ in 0..3 {
+        if exclusive(path, content)? { return .{ path, took_over: .None, text: content } }
+        let .Some(found) = read_lock(path)? else { continue }
+        if alive(found.1.pid)? {
+            fail problem(
+                "this episode is already open at ${found.1.url} (process ${found.1.pid}); use that one, or stop it first. Its lock is $path")
+        }
+        if take_over(path, found.0, content)? { return .{ path, took_over: .Some(found.1), text: content } }
+    }
+    fail problem("$path changed hands 3 times while it was being taken; start again")
+}
+pub fn Lock.release(move lock: Lock) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if read_if_present(lock.path)? is .Some(bytes) &&
+        std.text.from_utf8_lossy(bytes) == lock.text { std.sys.Fs.remove(lock.path)? }
+}

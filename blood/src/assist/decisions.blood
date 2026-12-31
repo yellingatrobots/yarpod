@@ -1,0 +1,194 @@
+namespace yarpod.assist
+
+pub fn proposal_schema() -> std.json.Value {
+    let turns = array_of(integer_type())
+    let fields: Vec<(str, std.json.Value)> = [("start", number_type()), ("end", number_type()), ("turns",
+            turns.clone()), ("reason", string_type())]
+    let interval = schema(fields)
+    let segment = schema([("at", number_type()), ("title", string_type()), ("turns", turns), ("reason", string_type())])
+    let choice = record([("type", .Str("string")), ("enum", json<Vec<str>>(["certain", "judgment"]))])
+    fields.push(("certainty", choice))
+    schema([("coldOpen", array_of(interval)), ("show", interval), ("segments", array_of(segment)), ("cuts",
+            array_of(schema(fields)))])
+}
+@derive(std.Json) pub struct Evidence { pub turns: Vec<f64>, pub reason: str }
+@derive(std.Json) pub struct Interval { pub start: f64, pub end: f64, @std.Json(flatten) pub evidence: Evidence }
+@derive(std.Json) pub struct DraftCut { @std.Json(flatten) pub interval: Interval,
+    pub certainty: yarpod.core.Certainty }
+@derive(std.Json) pub struct Topic { pub at: f64, pub title: str, @std.Json(flatten) pub evidence: Evidence }
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Draft {
+    pub cold_open: Vec<Interval>, pub show: Interval, pub segments: Vec<Topic>, pub cuts: Vec<DraftCut>,
+}
+@derive(std.Json) pub struct Repaired {
+    pub decisions: Vec<yarpod.core.Decision> = [], pub dropped: Vec<str> = [], pub clamped: Vec<str> = [],
+}
+priv fn supported(talk: Conversation, item: Evidence) -> bool fails { Failure } {
+    !line(item.reason)?.is_empty() && !item.turns.is_empty() && item.turns.all({ n => n >= 1.0 &&
+            n <= talk.turns.len().to_f64() })
+}
+priv fn far(talk: Conversation, at: f64) -> bool { at < -5.0 || at > yarpod.core.frame_to_seconds(talk.frames) + 5.0 }
+priv fn boundary(key: str, at: f64, limit: i64, mut log: Repaired) -> i64 {
+    if at >= 0.0 && at <= yarpod.core.frame_to_seconds(limit) { return yarpod.core.seconds_to_frame(at) }
+    let frame = if at < 0.0 { 0i64 } else { limit }
+    let to = yarpod.js.number(yarpod.core.frame_to_seconds(frame))
+    log.clamped.push("$key: ${yarpod.js.number(at)} s clamped to $to s")
+    frame
+}
+priv fn interval_of(talk: Conversation, item: Interval, key: str, mut log: Repaired,
+    keep_until: Option<i64>) -> Option<yarpod.core.Range> fails { Failure } {
+    if !supported(talk, item.evidence)? || item.start >= item.end || far(talk, item.start) || far(talk,
+        item.end) { return .None }
+    let limit = keep_until ?? talk.frames
+    let first = boundary("${key}.start", item.start, limit, mut log)
+    let last = boundary("${key}.end", item.end, limit, mut log)
+    if first >= last { return .None }
+    let start = snap(talk, first)
+    let end = if last == limit { last } else { boundary("${key}.end", yarpod.core.frame_to_seconds(snap(talk, last)),
+            limit, mut log) }
+    if start < end { return .Some(yarpod.core.range(start, end)) }
+    // Never let snapping close a playable show or cold open.
+    if keep_until.is_some() { .Some(yarpod.core.range(first, last)) } else { .None }
+}
+priv fn default_cover(talk: Conversation, cut: yarpod.core.Range) -> yarpod.core.Cover {
+    let frames = yarpod.core.COVER_LEG_FRAMES_DEFAULT
+    let lead = 0i64
+    for turn in talk.turns {
+        if turn.range.start >= cut.start { break }
+        if turn.range.end <= cut.start - frames { continue }
+        for word in turn.words {
+            if word.range.start >= cut.start - frames &&
+                word.range.start < cut.start { lead += if turn.host == .Ian { 1 } else { -1 } }
+        }
+    }
+    let host: yarpod.core.Host = if lead > 0 { .Ian } else { .Josh }
+    .{ before: .{ host, frames }, after: .{ host: host.other(), frames } }
+}
+priv fn proposed(id: str, reason: str) -> yarpod.core.Base fails { Failure } {
+    .{ id: id.clone(), origin: .Proposer, reason: line(reason)? }
+}
+@derive(Copy) priv struct Parent { range: yarpod.core.Range, remaining: i64 }
+priv fn cuts_of(talk: Conversation, draft: Draft, spans: Vec<yarpod.core.Range>,
+    mut log: Repaired) -> Vec<yarpod.core.Cut> fails { Failure } {
+    let cuts: Vec<yarpod.core.Cut> = []
+    let parents: Vec<Parent> = []
+    for r in spans { parents.push(Parent { range: r, remaining: r.length() }) }
+    for priority in [yarpod.core.Certainty.Certain, yarpod.core.Certainty.Judgment] {
+        for i in 0..draft.cuts.len() {
+            let item = draft.cuts[i]
+            if item.certainty != priority { continue }
+            let key = "cuts[$i]"
+            let .Some(cut) = interval_of(talk, item.interval, key, mut log, .None)? else {
+                log.dropped.push("$key: invalid range, reason or turn numbers")
+                continue
+            }
+            if parents.find_index({ p => cut.inside(p.range) }) is .Some(at) && parents[at].remaining > cut.length() {
+                if cuts.any({ c => c.range.overlaps(cut) }) {
+                    log.dropped.push("$key: overlaps another cut");
+                    continue
+                }
+                parents[at].remaining -= cut.length()
+                let base = proposed("cut-${cut.start}", item.interval.evidence.reason)?
+                cuts.push(yarpod.core.Cut { base, range: cut, cover: .Some(default_cover(talk, cut)),
+                    certainty: priority, audio: yarpod.core.default_cut_audio() })
+            } else { log.dropped.push("$key: outside or removes the whole show or cold open") }
+        }
+    }
+    cuts.sort_by_key { c => c.range.start }
+    cuts
+}
+priv fn segments_of(talk: Conversation, draft: Draft, show: yarpod.core.Range, cuts: Vec<yarpod.core.Cut>,
+    mut log: Repaired) -> Vec<yarpod.core.Segment> fails { Failure } {
+    let segments: Vec<yarpod.core.Segment> = []
+    for i in 0..draft.segments.len() {
+        let item = draft.segments[i]
+        let title = line(item.title)?
+        let key = "segments[$i]"
+        if title.is_empty() || !supported(talk, item.evidence)? {
+            log.dropped.push("$key: invalid title, reason or turn numbers");
+            continue
+        }
+        if far(talk, item.at) {
+            log.dropped.push("$key: ${yarpod.js.number(item.at)} s is far outside the recording");
+            continue
+        }
+        let frame = boundary("${key}.at", item.at, talk.frames - 1, mut log)
+        let at = if frame == talk.frames - 1 { frame } else { snap(talk, frame) }
+        if !show.contains(at) ||
+            cuts.any({ c => c.range.contains(at) }) { log.dropped.push("$key: outside show or inside a cut") }
+        else if segments.any({ s => s.at == at }) { log.dropped.push("$key: duplicate segment") }
+        else {
+            let base = proposed("segment-$at", item.evidence.reason)?
+            segments.push(yarpod.core.Segment { base, stop: at, at, title, slot: yarpod.core.empty_slot(),
+                audio: yarpod.core.default_cut_audio() })
+        }
+    }
+    segments.sort_by_key { s => s.at }
+    segments
+}
+priv fn check_proposal(frames: i64, spans: Vec<yarpod.core.Range>, cuts: Vec<yarpod.core.Cut>,
+    segments: Vec<yarpod.core.Segment>, ds: Vec<yarpod.core.Decision>) {
+    assert spans.len() == 1 || (spans.len() == 2 && spans[1].end <= spans[0].start)
+    for r in spans { assert r.start >= 0 && r.start < r.end && r.end <= frames }
+    let ids = Set.new<str>()
+    let shows = 0u64
+    let opens = 0u64
+    for d in ds {
+        let fresh = ids.insert(d.id().to_owned())
+        assert fresh && !d.id().is_empty()
+        match d {
+            .Show(x) => {
+                shows += 1;
+                assert !x.base.reason.is_empty()
+            },
+            .ColdOpen(x) => {
+                opens += 1;
+                assert !x.base.reason.is_empty()
+            },
+            .Cut(x) => { assert !x.base.reason.is_empty() },
+            .Segment(x) => { assert !x.base.reason.is_empty() },
+            _ => { assert false },
+        }
+    }
+    assert shows == 1 && opens <= 1
+    let through = 0i64
+    for cut in cuts {
+        assert cut.range.length() > 0 && spans.any({ r => cut.range.inside(r) }) && through <= cut.range.start
+        through = cut.range.end
+        let .Some(cover) = cut.cover else {
+            assert false;
+            continue
+        }
+        assert cover.before.frames >= 0 && cover.after.frames >= 0
+    }
+    let last = -1i64
+    for s in segments {
+        assert s.at > last && spans[0].contains(s.at) && !cuts.any({ c => c.range.contains(s.at) })
+        assert s.slot.music_head_frames >= yarpod.core.MUSIC_HEAD_FRAMES_MIN
+        last = s.at
+    }
+}
+pub fn repair(episode: yarpod.core.Episode, talk: Conversation, draft: Draft) -> Repaired fails { Failure } {
+    assert episode.frames > 0 && episode.frames == talk.frames
+    let log = Repaired {}
+    let wanted = interval_of(talk, draft.show, "show", mut log, .Some(talk.frames))?
+    if wanted.is_none() { log.dropped.push("show: invalid range, reason or turn numbers; kept the whole recording") }
+    let show = wanted ?? yarpod.core.range(0, episode.frames)
+    let spans: Vec<yarpod.core.Range> = [show]
+    for i in 0..draft.cold_open.len() {
+        let item = draft.cold_open[i]
+        let key = "coldOpen[$i]"
+        if interval_of(talk, item, key, mut log, .Some(show.start))? is .Some(cold) && spans.len() == 1 {
+            spans.push(cold)
+            log.decisions.push(.ColdOpen(.{ base: proposed("cold-open", item.evidence.reason)?, range: cold }))
+        } else { log.dropped.push("$key: invalid, duplicate or not before show") }
+    }
+    let reason = if wanted.is_some() { draft.show.evidence.reason
+            .clone() } else { "No usable show boundaries; keep the recording for review." }
+    log.decisions.push(.Show(.{ base: proposed("show", reason)?, range: show }))
+    let cuts = cuts_of(talk, draft, spans, mut log)?
+    let segments = segments_of(talk, draft, show, cuts, mut log)?
+    for segment in segments { log.decisions.push(.Segment(segment.clone())) }
+    for cut in cuts { log.decisions.push(.Cut(cut.clone())) }
+    check_proposal(episode.frames, spans, cuts, segments, log.decisions)
+    log
+}

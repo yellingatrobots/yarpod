@@ -1,0 +1,75 @@
+namespace editor
+
+// A Finalize belongs to one recording, not the current selection. The
+// terminal job and the new decision can arrive in either order. The count
+// belongs to the resulting file, even for a completion seen after a reload.
+@derive(Copy, Eq) enum FinalPhase { Running, Updating, Failed }
+struct Final { id: str, recording: str, serial: u64, job: str, phase: FinalPhase = .Running, error: str = "" }
+struct Finalizer { serial: u64 = 0, submitted: Vec<Final> = [], counts: Map<str, str> = Map.new<str, str>() }
+fn Finalizer.begin(mut f: Finalizer, d: yarpod.core.Decision, mut asks: Vec<web.Ask>, job: str = "") -> Option<u64> {
+    let t = take_of(d)?
+    if job == "" && t.finalized.is_some() { return .None }
+    let id = d.id().to_owned()
+    if f.submitted.find({ p => p.id == id }) is .Some(previous) {
+        if job != "" && previous.phase == .Running { return .None }
+        if job == "" && previous.recording == t.recorded.path && previous.phase != .Failed { return .None }
+    }
+    f.serial += 1;
+    f.submitted.retain { x => x.id != id }
+    if job == "" { request(mut asks, "${route(id)}/finalize", "voice:finalize:${f.serial}", "{}") }
+    f.submitted.push(.{ id, recording: t.recorded.path, serial: f.serial, job: job.clone() })
+    .Some(f.serial)
+}
+fn Finalizer.observe(mut f: Finalizer, j: Job) -> bool {
+    if j.kind != "finalize" || j.state != "done" { return false }
+    let path = string(field(j.result, "media"), "path")
+    if path == "" || f.counts.contains(path) { return false }
+    f.counts.insert(path, bleep_count(j.result));
+    true
+}
+fn Finalizer.failed(mut f: Finalizer, serial: u64, why: str) -> Option<str> {
+    let i = f.submitted.find_index({ p => p.serial == serial && p.phase == .Running })?
+    f.submitted[i].phase = .Failed;
+    f.submitted[i].error = why.clone()
+    .Some(f.submitted[i].id.clone())
+}
+fn Finalizer.finish(mut f: Finalizer, j: Job, serial: u64 = 0) -> Option<str> {
+    let _ = f.observe(j)
+    if j.state == "running" { return .None }
+    let i = f.submitted.find_index({ p => p.phase == .Running && (if serial == 0 { p.job != "" &&
+                p.job == j.job } else { p.serial == serial }) })?
+    if j.state != "done" {
+        let token = f.submitted[i].serial
+        return f.failed(token, if j.message != "" { j.message.clone() } else { "Finalize failed" })
+    }
+    f.submitted[i].phase = .Updating;
+    .Some(f.submitted[i].id.clone())
+}
+fn Finalizer.view(f: Finalizer, d: yarpod.core.Decision) -> str {
+    let .Some(t) = take_of(d) else { return "" }
+    if t.finalized is .Some(file) {
+        let count = if f.counts.lookup(file.path) is .Some(words) { " · $words" } else { "" }
+        return "<b>Finalized$count</b>"
+    }
+    let why = ""
+    if f.submitted.find({ p => p.id == d.id() && p.recording == t.recorded.path }) is .Some(p) {
+        if p.phase == .Running { return "<small>Finalizing…</small>" }
+        if p.phase == .Updating { return "<small>Updating slot…</small>" }
+        if p.error != "" { why = "<p role='alert'>${esc(p.error)}</p>" }
+    }
+    "<small>Not finalized</small><button class='primary' id='finalize'>Finalize</button>$why"
+}
+fn Editor.final_reply(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    let token = std.num.parse_u64(e.msg[15..e.msg.len()]) ?? { fail problem("Missing Finalize request") }
+    if !e.ok {
+        let _ = a.voice.finalize.failed(token, e.value);
+        return
+    }
+    let job = string(decode<std.json.Value>(e.value)?, "job")
+    let .Some(i) = a.voice.finalize.submitted.find_index({ p => p.serial == token }) else { return }
+    a.voice.finalize.submitted[i].job = job.clone()
+    let id = a.voice.finalize.submitted[i].id.clone()
+    if a.jobs.list.find({ j => j.job == job }) is .Some(known) {
+        let _ = a.voice.finalize.finish(known)
+    } else { a.job_event(mut asks, Job { job, kind: "finalize", slot: id }, false) }
+}

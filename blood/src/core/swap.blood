@@ -1,0 +1,113 @@
+namespace yarpod.core
+
+@derive(std.Json) pub struct Swap {
+    pub ops: Vec<DecisionOp> = [], @std.Json(omit_empty) pub carried: Option<Map<str, str>> = .None,
+    pub kept: Vec<str> = [],
+}
+@derive(Copy, Eq) pub enum Direction { Undo, Redo }
+@derive(std.Json) pub struct Kept { pub decisions: Vec<std.json.Value>, pub id: str }
+priv fn fields_map(v: std.json.Value) -> Map<str, std.json.Value> {
+    let fields = Map.new<str, std.json.Value>()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { fields.insert(keys.get(i).clone(), values.get(i).clone()) }
+    }
+    fields
+}
+priv fn patch(now: std.json.Value, changes: std.json.Value) -> std.json.Value {
+    let fields = fields_map(now)
+    if changes is .Object { keys, values } {
+        for i in 0..keys.len() { fields.insert(keys.get(i).clone(), values.get(i).clone()) }
+    }
+    as_json(fields)
+}
+// Change only fields that are still as this edit left them. In particular a
+// trim can be undone without losing a later finalization of that recording.
+priv fn merge_back(now: std.json.Value, left: std.json.Value, right: std.json.Value) -> std.json.Value {
+    let merged = fields_map(now)
+    for key in key_union(left, right) {
+        if same_key(left, right, key) { continue }
+        let current = field(now, key)
+        let a = field(left, key)
+        let b = field(right, key)
+        let voice = key == "voiceOver" && same_key(a, current, "recorded") && same_key(b, current, "recorded")
+        if (key == "slot" || voice) && a.is_object() && b.is_object() && current.is_object() {
+            merged.insert(key.clone(), merge_back(current, a, b))
+        } else if same_key(now, left, key) {
+            if right.get_view(key).is_none() { let _ = merged.shift_remove(key) }
+            else { merged.insert(key.clone(), move b) }
+        }
+    }
+    as_json(merged)
+}
+priv fn closing_raw(v: std.json.Value) -> bool { string_field(v, "kind") == .Some("closing") }
+priv fn swap_edit(entry: HistoryEntry, current: Vec<std.json.Value>, left: Vec<std.json.Value>,
+    right: Vec<std.json.Value>, used: Set<str>) -> Swap {
+    let result = Swap {}
+    entry.moved.for_each { id, place =>
+        if find_raw(current, id) is .Some(now) && same(segment_place(now), place.now) {
+            result.ops.push(.Put(patch(now, place.was)))
+        }
+    }
+    for id in changed_ids(left, right) {
+        let a = find_raw(left, id)
+        let b = find_raw(right, id)
+        if find_raw(current, id) is .Some(now) {
+            if a is .Some(x) && b is .Some(y) { result.ops.push(.Put(merge_back(now, x, y))) }
+            else if a is .Some(x) && same(now, x) && !used.contains(id) { result.ops.push(.Remove(id.clone())) }
+            else {
+                result.ops.push(.Put(now.to_owned()))
+                result.kept.push(name_of(now))
+            }
+        } else if a.is_none() && b is .Some(y) {
+            if closing_raw(y) && current.find_index(closing_raw) is .Some(i) { result.kept.push(name_of(current[i])) }
+            else { result.ops.push(.Put(y.to_owned())) }
+        }
+    }
+    result
+}
+priv fn owners(d: std.json.Value) -> bool {
+    match string_field(d, "kind") ?? "" {
+        "art" | "mute" | "notes" | "opening" => true,
+        _ => false
+    }
+}
+priv fn swap_proposal(current: Vec<std.json.Value>, left: Vec<std.json.Value>, right: Vec<std.json.Value>,
+    moves: Map<str, str>, used: Set<str>, keep: (Vec<std.json.Value>, std.json.Value) -> Kept) -> Swap {
+    let carried = Map.new<str, str>()
+    moves.for_each { a, b => if find_raw(right, b).is_some() { carried.insert(a.clone(), b.clone()) } }
+    let sources = turned_round(carried)
+    let next: Vec<std.json.Value> = []
+    for d in right {
+        if owners(d) { continue }
+        if sources.get_view(raw_id(d)) is .Some(id) && find_raw(current, id) is .Some(source) &&
+            source.get_view("slot") is .Some(slot) {
+            next.push(patch(d, property("slot", slot.to_owned())))
+        } else { next.push(d.clone()) }
+    }
+    let result = Swap {}
+    for d in current {
+        let id = raw_id(d)
+        result.ops.push(.Remove(id.clone()))
+        if d.get_view("slot").is_none() || carried.contains(id) { continue }
+        if !moves.contains(id) && !used.contains(id) && find_raw(left, id) is .Some(old) && same_key(d, old,
+            "slot") { continue }
+        let stays = keep(next, d)
+        next = stays.decisions
+        carried.insert(move id, stays.id)
+        result.kept.push(name_of(d))
+    }
+    for d in move next { result.ops.push(.Put(move d)) }
+    for d in current { if owners(d) { result.ops.push(.Put(d.clone())) } }
+    result.carried = .Some(carried)
+    result
+}
+pub fn swap_of(entry: HistoryEntry, direction: Direction, current: Vec<std.json.Value>, used: Set<str>,
+    keep: (Vec<std.json.Value>, std.json.Value) -> Kept) -> Swap {
+    let left = if direction == .Undo { entry.after } else { entry.before }
+    let right = if direction == .Undo { entry.before } else { entry.after }
+    if entry.carried is .Some(carried) {
+        let moves = if direction == .Redo { carried.clone() } else { turned_round(carried) }
+        return swap_proposal(current, left, right, moves, used, keep)
+    }
+    swap_edit(entry, current, left, right, used)
+}

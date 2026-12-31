@@ -1,0 +1,172 @@
+namespace editor
+
+// A projection accepts both SSE and list answers. A late list supplies the
+// time and current slot name without undoing a completion or its progress.
+@derive(std.Json) struct Job {
+    job: str, kind: str, state: str = "running", time: str = "9", slot: str = "",
+    progress: Option<f64> = .None, message: str = "", result: std.json.Value = .Null,
+}
+struct Book { list: Vec<Job> = [], charge: u64 = 0 }
+fn Book.receive(mut book: Book, move next: Job, snapshot: bool) -> bool {
+    if book.list.find_index({ j => j.job == next.job }) is .Some(i) {
+        let old = book.list[i]
+        if !snapshot || next.time == "9" { next.time = old.time.clone() }
+        if (!snapshot && old.slot != "") || next.slot == "" { next.slot = old.slot.clone() }
+        if old.state == "done" || (snapshot && next.state == "running") || (old.state == "failed" &&
+            next.state == "failed") {
+            book.list[i].slot = next.slot.clone();
+            book.list[i].time = next.time.clone();
+            return false
+        }
+        book.list[i] = move next
+    } else { book.list.push(move next) }
+    true
+}
+fn bleep_count(v: std.json.Value) -> str {
+    let n = integer(v, "bleeps");
+    if n == 1 { "1 word bleeped" } else { "$n words bleeped" }
+}
+fn saved_words(v: std.json.Value) -> str {
+    let files = items(field(v, "files"));
+    let n = files.filter({ x => string(x, "was") == "copied" }).len()
+    let count = field(v, "archived").len();
+    let tail = if count == 0 { "" } else { ", $count archived" }
+    if n == 0 { return if files
+            .is_empty() { "Nothing to save" } else { "All ${files.len()} files were there already$tail" } }
+    let noun = if n == 1 { "file" } else { "files" }
+    "$n $noun copied, ${files.len()-n} there already$tail"
+}
+fn job_detail(j: Job) -> str {
+    if j.state != "done" { return esc(j.message) }
+    let result = j.result
+    match j.kind {
+        "learn" => if string(result,
+            "lesson") == "" { "Nothing to learn." } else { "Draft ${esc(string(result,"lesson"))}" },
+        "notes" => "${integer(result,"chapters")} chapters",
+        "starting-point" => "Proposal ${integer(result,"proposal")}",
+        "voice-over" => "Take placed",
+        "finalize" => "${bleep_count(result)}<code>${esc(string(field(result,"media"),"path"))}</code>",
+        "video" => if result
+            .get_view("media") is .Some(m) { "<span title=\"${esc(string(m,"path"))}\">Video in slot</span>" } else {
+            esc(string(result, "refused")) },
+        "stills" => {
+            let set = items(field(result, "candidates"));
+            "${set.filter({c=>c.get_view("file").is_some()}).len()} of ${set.len()} stills ready"
+        },
+        "bakeoff" => {
+            let set = items(result);
+            "${set.filter({c=>c.get_view("media").is_some()}).len()} of ${set.len()} videos ready"
+        },
+        "render" => {
+            let end = if string(result, "final") == "" { string(result, "mastered") } else { string(result, "final") }
+            let extra = if string(result, "mastered") == "" { "" } else { "<code>${esc(end)}</code>" }
+            "Revision ${integer(result,"revision")}<code>${esc(string(result,"mov"))}</code>$extra"
+        },
+        "save" => {
+            let body = saved_words(result)
+            for f in items(field(result, "files")) { if string(f,
+                    "was") == "copied" { body.push("<code>${esc(string(f,"file"))}</code>") } }
+            for f in items(field(result,
+                "archived")) { body
+                    .push("<small>Archived ${esc(string(f,"from"))}</small><code>${esc(string(f,"to"))}</code>") }
+            if result.get_view("note").is_some() { body.push("<p role='alert'>${esc(string(result,"note"))}</p>") }
+            body
+        },
+        _ => esc(j.message),
+    }
+}
+fn Book.draw(book: Book, s: State, mut nodes: Vec<web.Node>) {
+    let order: Vec<u64> = [];
+    for i in 0..book.list.len() { order.push(i) };
+    order.reverse()
+    order.sort_by { a, b => book.list[b].time.cmp(book.list[a].time) }
+    let active = 0u64;
+    let rows = "";
+    let saving = false;
+    let final = "";
+    let proposing = false
+    for running in [true, false] { for i in order {
+            let j = book.list[i];
+            if running != (j.state == "running") { continue }
+            let state = if j.state == "done" && j.kind == "video" &&
+                j.result.get_view("refused").is_some() { "refused" } else { esc(j.state) }
+            if running {
+                active += 1
+                if j.kind == "save" { saving = true }
+                if j.kind == "starting-point" { proposing = true }
+                if j.kind == "render" { final = if j.message != "" { j.message
+                            .clone() } else { "Rendering ${((j.progress ?? 0.0)*100.0).round().to_i64()}%" } }
+            }
+            let progress = "";
+            let percent = ""
+            if j.progress is .Some(f) {
+                percent = " · ${(f*100.0).round().to_i64()}%"
+                if running { progress = "<progress max='1' value='${num(f)}'></progress>" }
+            }
+            let owner = if j.slot != "" &&
+                s
+                .decision(j.slot) is .Some(d) {
+                "<button data-act='inspect' data-id=\"${esc(j.slot)}\">Open · ${esc(name_of(d))}</button>" } else { "" }
+            rows
+                .push(
+                "<article class='$state'><div class='row'><b>${esc(job_label(j.kind))}</b><span>$state$percent</span></div>$progress<div>${job_detail(j)}</div>$owner</article>")
+        } }
+    let disabled = saving || final != ""
+    nodes.push(.El(bind("#jobs .count").prop("textContent", "$active").prop("class.busy", "${active>0}")))
+    nodes.push(html("#job-list", if rows == "" { "No jobs yet." } else { rows }))
+    nodes.push(.El(bind("#render").prop("disabled", "$disabled").prop("textContent",
+        if final == "" { "Render & master" } else { final })))
+    nodes.push(.El(bind("#save").prop("disabled", "$disabled").prop("textContent",
+        if saving { "Saving…" } else { "Save episode" })))
+    nodes.push(.El(bind("#propose").prop("disabled", "$proposing").prop("textContent",
+        if proposing { "Running…" } else { "Run again" })))
+    nodes.push(prop("#starting", "class.busy", "$proposing"));
+    nodes.push(text("#starting span", if proposing { "Proposing…" } else { "Starting point" }))
+}
+fn Editor.job_event(mut a: Editor, mut asks: Vec<web.Ask>, j: Job, snapshot: bool) {
+    let changed = a.jobs.receive(j.clone(), snapshot)
+    if j.kind == "voice-over" { a.voice.observe(j, a.jobs, mut asks) }
+    if j.kind == "finalize" && a.jobs.list.find({ x => x.job == j.job }) is .Some(known) {
+        if snapshot && known.state == "running" && a.state is .Some(s) && s.decision(known.slot) is .Some(d) {
+            let _ = a.voice.finalize.begin(d, mut asks, known.job)
+        } else { let _ = a.voice.finalize.finish(known) }
+    }
+    if changed && j.kind == "notes" {
+        if j.state == "running" { a.work.notes = "" }
+        if j.state == "failed" { a.work.notes = if j.message == "" { "The show notes were not written." } else {
+                j.message.clone() } }
+    }
+    if changed && j.kind == "render" && j.state == "running" { a.work.refusal = false }
+    if snapshot || !changed { return }
+    if j.kind == "stills" { a.gallery.stills.refresh(mut asks) }
+    if j.kind is "video" | "bakeoff" {
+        a.gallery.videos.refresh(mut asks);
+        a.jobs.charge += 1
+        asks.push(.After { ms: if j.state == "running" { 1000 } else { 0 }, then: "ledger:${a.jobs.charge}" })
+        if j.state != "running" {
+            get(mut asks, "balance");
+            asks.push(.After { ms: 10000, then: "balance:${a.jobs.charge}" })
+        }
+    }
+    if j.state == "done" && j.kind == "learn" {
+        a.work.dismissed = false;
+        a.work.lesson = ""
+        let result = std.json.decode<Lesson>(j.result.encode()) ?? Lesson {}
+        a.learn = .Some(.{ job: j.job.clone(), result })
+        if a.voice.phase != "" || a.dialog != "" || (a.place is .Some(p) && p.open.panel.is_some()) { a.notify(mut asks,
+                "Learn finished · Review lesson") }
+        else { a.show_panel(mut asks, .Some(.Lesson)) }
+    }
+    if j.state == "done" && j.kind == "starting-point" && a.place is .Some(p) &&
+        p.open.panel == .Some(.Proposals) { a.proposals.refresh(mut asks) }
+    if j.state == "done" && j.kind == "save" {
+        let note = string(j.result, "note");
+        let tail = if note == "" { "" } else { " $note" }
+        a.notify(mut asks, "${saved_words(j.result)}.$tail");
+        return
+    }
+    let tray = a.place is .Some(p) && p.open.panel == .Some(.Tray)
+    if j.state == "failed" { a.notify(mut asks, "${job_label(j.kind)}: ${j.message}") }
+    else if j.state == "done" && !tray && !(j.kind is "learn" | "voice-over") { a.notify(mut asks,
+            "${job_label(j.kind)} finished · See Jobs") }
+}

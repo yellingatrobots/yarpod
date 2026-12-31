@@ -1,0 +1,78 @@
+namespace stage
+
+@derive(std.Json) enum Pictures {
+    Count { value: std.json.Value }
+    Arrow { key: str, at: u64, n: u64 }
+    File { sets: Vec<editor.Set>, job: Option<str>, index: u64 }
+    Busy { set: editor.Set }
+    Status { set: editor.Set, stamp: str, start: i64, now: i64 }
+    Plan { sets: Vec<editor.Set>, count: i64, variety: yarpod.core.Variety }
+    Of { sets: Vec<editor.Set>, target: yarpod.core.Target }
+    StillTiles { set: editor.Set, state: editor.State }
+    ArtTiles { set: editor.Set, state: editor.State, busy: bool }
+    Filed { key: str, file: str }
+    Prompt { decisions: Vec<yarpod.core.Decision>, key: str }
+    Rewrite { decisions: Vec<yarpod.core.Decision>, key: str, text: str }
+    Movies { videos: editor.VideoList, owner: str }
+    MovieTile { take: editor.Movie, n: u64, name: str, stamp: str, selected: Option<str> }
+    Tiles { owner: str, tiles: Vec<str> }
+    Draw { owner: str, sets: Vec<editor.Set>, tiles: Vec<Vec<str>>, state: editor.State }
+}
+fn pictures(mut g: editor.Gallery, move call: Pictures) -> str {
+    match move call {
+        .Count { value } => std.json.encode(editor.valid_count(value).is_some()),
+        .Arrow { key, at, n } => std.json.encode(editor.photo_index(editor.photo_key(std.text.lower(key)), at, n)),
+        .File { sets, job, index } => {
+            let .Some(id) = job else { return "null" }
+            let .Some(set) = sets.find({ s => s.job == id }) else { return "null" }
+            std.json.encode(set.file(index))
+        },
+        .Busy { set } => std.json.encode(set.busy()),
+        .Status { set, stamp, start, now } => std.json.encode(set.status(stamp, editor.elapsed(start, now))),
+        .Plan { sets, count, variety } => std.json.encode(editor.still_plan(count, variety,
+            !sets.any({ s => s.started() }))),
+        .Of { sets, target } => {
+            let indexes: Vec<u64> = []
+            for i in 0..sets.len() { if sets[i].target.slot == target.slot &&
+                    sets[i].target.art == target.art { indexes.push(i) } }
+            std.json.encode(indexes)
+        },
+        .StillTiles { set, state } => std.json.encode(g.section(state, set, "own", "").tiles),
+        .ArtTiles { set, state, busy } => {
+            g.filing = if busy { [set.target.art.clone() ?? ""] } else { [] }
+            std.json.encode(g.section(state, set, "art", "").tiles)
+        },
+        .Filed { key, file } => editor.quoted(editor.art_filed(key, file)),
+        .Prompt { decisions, key } => editor.quoted(editor.art_prompt(decisions, key)),
+        .Rewrite { decisions, key, text } => std.json.encode(editor.with_prompt(decisions, key, text)),
+        .Movies { videos, owner } => {
+            let made = editor.Movies {}
+            std.json.encode(made.takes(videos, owner, g.stamps))
+        },
+        .MovieTile { take, n, name, stamp, selected } => editor.quoted(take.tile(n, name, stamp,
+            selected is .Some(path) && path == take.file)),
+        .Tiles { owner, tiles } => {
+            let shelf = g.shelves.remove("") ?? editor.Shelf {}
+            let t = shelf.shown.remove("") ?? editor.Tiles {}
+            let patch = t.update(owner, move tiles)
+            shelf.shown.insert("", move t);
+            g.shelves.insert("", move shelf)
+            std.json.encode(patch)
+        },
+        .Draw { owner, sets, tiles, state } => {
+            let shelf = g.shelves.remove("") ?? editor.Shelf {}
+            let rows: Vec<editor.Section> = []
+            for i in 0..sets.len() {
+                let row = g.section(state, sets[i], "own", "")
+                // The gallery API takes tiles from a callback, before the
+                // slot marks its selection. The tests supply that callback.
+                row.tiles = tiles[i].clone();
+                row.marks = [];
+                rows.push(move row)
+            }
+            let display = shelf.update(owner, move rows)
+            g.shelves.insert("", move shelf);
+            std.json.encode(display)
+        },
+    }
+}

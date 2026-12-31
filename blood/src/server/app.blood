@@ -1,0 +1,105 @@
+namespace yarpod.server
+
+priv struct App {
+    options: Options, store: Store, decisions: Decisions, timeline: yarpod.core.Timeline,
+    notices: Vec<std.json.Value> = [],
+    preview: Preview = Preview {}, waiting: Vec<Call> = [], serial: u64 = 0,
+    take: Option<Take> = .None, provider: Option<Provider> = .None, account: Option<yarpod.generate.Comfy> = .None,
+    jobs: Jobs, unwritten: Map<str, str>, proposals: Map<i64, Proposal>, heard: Option<str> = .None,
+}
+priv fn dep(options: Options, method: str, move args: Vec<std.json.Value>) -> std.json.Value needs { http.Client }
+    fails { Failure } {
+    let .Some(port) = options.rpc else { fail problem("$method is unavailable") }
+    call(port, method, move args)?
+}
+
+// The event log and the injected reference core need the original field order.
+// Keep that encoding with its parsed decisions, never parse it again to derive.
+priv struct Decisions { items: Vec<yarpod.core.Decision>, wire: Vec<std.json.Value> }
+priv fn decision_by_id(decisions: Decisions, id: str) -> Option<view yarpod.core.Decision> from { decisions } {
+    for decision in decisions.items { if decision.id() == id { return .Some(decision) } }
+    .None
+}
+priv fn decision_json(decision: yarpod.core.Decision) -> std.json.Value {
+    // The tagged enum emits its discriminator first. decisions.json puts the
+    // three common decision fields before it.
+    let base = decision.base()
+    patch(obj([("id", json(base.id)), ("origin", json(base.origin)), ("reason", json(base.reason))]), json(decision))
+}
+priv fn defaults_of(options: Options, wire: Vec<std.json.Value>) -> Decisions fails { Failure } {
+    let items = if options.native_core {
+        try { yarpod.core.parse_decisions(json(wire), options.episode)? } catch {
+            error => fail problem(error.message)
+        }
+    } else { decode<Vec<yarpod.core.Decision>>(json(wire))? }
+    .{ items, wire: wire.clone() }
+}
+priv fn parse(options: Options, input: Vec<std.json.Value>) -> Decisions needs { http.Client } fails { Failure } {
+    if !options.native_core {
+        let answer = dep(options, "parseDecisions", [json(input), json(options.episode)])?
+        return .{ items: decode(answer)?, wire: decode(answer)? }
+    }
+    let items = try { yarpod.core.parse_decisions(json(input), options.episode)? } catch {
+        error => fail reject(422, error.message)
+    }
+    let wire = items.map { decision => decision_json(decision) }
+    .{ items, wire }
+}
+priv fn derive(options: Options, decisions: Decisions) -> yarpod.core.Timeline needs { http.Client } fails { Failure } {
+    if options.native_core { return yarpod.core.derive(options.episode, decisions.items) }
+    decode(dep(options, "derive", [json(options.episode), json(decisions.wire)])?)?
+}
+priv fn start(move options: Options) -> App needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Client,
+    std.sys.Process, std.sys.Random } fails { Failure, std.sys.IoError } {
+    let provider: Option<Provider> = .None
+    if options.rpc.is_none() { provider = .Some(open_provider()?) }
+    let store = open_store(options)?
+    let decisions = if store.saved is .Some(previous) {
+        let saved = previous.clone()
+        fit_saved(options, mut store, saved)?
+    } else { defaults_of(options, options.defaults)? }
+    let timeline = derive(options, decisions)?
+    let app = App { options, store, decisions, timeline, provider, unwritten: Map.new<str, str>(),
+        jobs: Jobs { counts: Map.new<str, u64>() }, proposals: Map.new<i64, Proposal>() }
+    if app.provider.is_some() { open_credits(mut app)? }
+    resume(mut app)?
+    app
+}
+priv fn notice(app: App) -> std.json.Value { obj([("type", .Str("state")), ("revision", json(app.store.revision))]) }
+priv fn history(app: App) -> yarpod.core.History fails { Failure } {
+    try { yarpod.core.project_history(app.store.events)? } catch {
+        error => fail problem(error.message)
+    }
+}
+priv fn last_label(entries: Vec<yarpod.core.HistoryEntry>) -> std.json.Value {
+    if entries.is_empty() { .Null } else { .Str(entries[entries.len() - 1].label.clone()) }
+}
+priv fn state(app: App) -> std.json.Value fails { Failure } {
+    let changes = history(app)?
+    let labels = obj([("undo", last_label(changes.undo)), ("redo", last_label(changes.redo))])
+    obj([
+        ("revision", json(app.store.revision)), ("episode", episode_view(app.options.episode)),
+        ("decisions", json(app.decisions.wire)), ("timeline", json(app.timeline)),
+        ("undo", json(yarpod.core.project_undo(app.store.events))), ("history", labels),
+    ])
+}
+priv fn mutate(mut app: App, ops: Vec<yarpod.core.DecisionOp>, by: std.json.Value, browser: bool) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let decisions = parse(app.options, apply(app.decisions.wire, ops)?)?
+    if browser { confined(app.options, app.decisions.items, decisions.items)? }
+    let timeline = derive(app.options, decisions)?
+    if app.options.commit_hook {
+        let request = obj([("revision", json(app.store.revision + 1)), ("decisions", json(decisions.wire)), ("ops",
+                json(ops))])
+        let _ = dep(app.options, "store.commit", [if by.is_null() { request } else { patch(request, obj([("by",
+                        by.clone())])) }])?
+    }
+    app.store.commit(decisions.wire, ops, by)?
+    app.decisions = decisions
+    app.timeline = timeline
+    app.preview.without.clear()
+    app.heard = .None
+    let change = notice(app)
+    app.notices.push(change)
+    state(app)?
+}

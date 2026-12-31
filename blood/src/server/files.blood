@@ -1,0 +1,134 @@
+namespace yarpod.server
+
+priv fn real_path(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        // resolve alone accepts a missing tail. Check that the entire name exists.
+        let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        .Some(std.sys.Fs.resolve(path)?)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => .None,
+        _ => ?
+    }
+}
+priv fn inside(real: str, root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(dir) = real_path(root)? else { return false }
+    real == dir || real.starts_with("$dir/")
+}
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind == .File
+}
+priv fn ext(path: str) -> str { std.text.lower(std.path.extension(path) ?? "") }
+priv fn media_type(path: str) -> Option<str> {
+    match ext(path) {
+        "jpeg" | "jpg" => .Some("image/jpeg"),
+        "mov" => .Some("video/quicktime"),
+        "mp4" => .Some("video/mp4"),
+        "png" => .Some("image/png"),
+        "wav" => .Some("audio/wav"),
+        "webm" => .Some("video/webm"),
+        "webp" => .Some("image/webp"),
+        _ => .None,
+    }
+}
+priv fn media_inside(o: Options, path: str, generated_only: bool = false) -> str needs { std.sys.Fs } fails { Failure,
+    std.sys.IoError } {
+    if !path.starts_with("/") || path.contains("\x00") { fail reject(400, "path is not an absolute path") }
+    let .Some(real) = real_path(path)? else { fail reject(404, "no such file: $path") }
+    let allowed = if generated_only { inside(real, o.dirs.generated)? } else {
+        inside(real, o.dir)? || inside(real, o.dirs.assets)? || inside(real, library_assets(o))?
+    }
+    if !allowed { fail reject(403, "$path is outside the episode's folders") }
+    if media_type(real).is_none() { fail reject(403, "$path is not a picture, a video or a recording") }
+    if !is_file(real)? { fail reject(404, "no such file: $path") }
+    real
+}
+priv fn slot_paths(decisions: Vec<yarpod.core.Decision>) -> Vec<str> {
+    let paths: Vec<str> = []
+    for decision in decisions {
+        let .Some(slot) = decision.slot() else { continue }
+        if slot.video is .Some(video) { paths.push(video.path.clone()) }
+        if slot.voice_over is .Some(voice) {
+            paths.push(voice.recorded.path.clone())
+            if voice.finalized is .Some(media) { paths.push(media.path.clone()) }
+        }
+        if slot.still is .Some(path) { paths.push(path.clone()) }
+    }
+    paths
+}
+priv fn confined(o: Options, before: Vec<yarpod.core.Decision>, after: Vec<yarpod.core.Decision>) needs { std.sys.Fs }
+    fails { Failure, std.sys.IoError } {
+    let held = slot_paths(before)
+    for path in slot_paths(after) {
+        if held.contains(path) { continue }
+        if !path.starts_with("/") || path.contains("\x00") { fail reject(422,
+                "a slot's media is not an absolute path: $path") }
+        let .Some(real) = real_path(path)? else { fail reject(422,
+                "a slot's media names a file that does not exist: $path") }
+        if !inside(real, o.dir)? && !inside(real, o.dirs.assets)? && !inside(real, o.dirs.library)? {
+            fail reject(403, "a slot's media is outside the episode's state folder and the library: $path")
+        }
+        if !is_file(real)? { fail reject(422, "a slot's media is not a file: $path") }
+    }
+    // Even a previously accepted recording may have become a link since.
+    for decision in after {
+        let .Some(slot) = decision.slot() else { continue }
+        let .Some(voice) = slot.voice_over else { continue }
+        let .Some(media) = voice.finalized else { continue }
+        let raw = voice.recorded.path.clone()
+        let done = media.path.clone()
+        if !raw.starts_with("/") || !done.starts_with("/") || raw.contains("\x00") || done.contains("\x00") { continue }
+        if real_path(raw)? is .Some(source) && real_path(done)? is .Some(finalized) && source == finalized {
+            fail reject(400,
+                "${json(decision.id()).encode()} has a voice-over whose finalized, $done, is the same file as its recorded, $raw")
+        }
+    }
+}
+// The open descriptor, not the name, owns the stream through the last
+// write. pkg/http returns a half-open interval; Content-Range is inclusive.
+priv fn media_head(mut p: Peer, path: str, mime: str, render_ms: Option<i64>) -> http.Response needs { std.sys.Fs }
+    fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd)?
+    if info.kind != .File { fail std.sys.io_of(std.os.EINVAL, path) }
+    let headers = "Cache-Control: no-store\r\nAccept-Ranges: bytes\r\n"
+    let status: u16 = match http.parse_byte_range(p.range, info.len) {
+        .Satisfied(r) => {
+            p.offset = r.start;
+            p.length = r.end
+            headers.push("Content-Range: bytes ${r.start}-${r.end-1}/${info.len}\r\n")
+            206
+        },
+        .Unsatisfiable => {
+            headers.push("Content-Range: bytes */${info.len}\r\n");
+            416
+        },
+        .None | .Ignore => {
+            p.length = info.len;
+            200
+        },
+    }
+    let reply = http.Response { status, content_type: mime.clone(), headers, body: .SizedEmpty(p.length - p.offset) }
+    if render_ms is .Some(ms) { reply = reply.with_header("X-Render-Ms", "$ms") }
+    let old = std.mem.replace(mut p.file, .Some(move fd))
+    if move old is .Some(other) {
+        std.sys.Fs.close_quiet(move other);
+        assert false
+    }
+    reply
+}
+// Do not queue more on a socket with an outstanding partial write. One
+// block per pass leaves the owner free to answer commands between reads.
+priv fn read_block(mut p: Peer) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !p.tx.is_empty() || p.offset >= p.length { return }
+    let .Some(file) = p.file else {
+        assert false;
+        return
+    }
+    let n = std.sys.Fs.read_at(file, p.offset, std.num.min(65536u64, p.length - p.offset), mut p.tx)?
+    if n == 0 {
+        p.drop = true;
+        return
+    } // A shortened file cannot fulfil the advertised length.
+    p.offset += n
+}

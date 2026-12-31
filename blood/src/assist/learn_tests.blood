@@ -1,0 +1,35 @@
+namespace yarpod.assist
+
+test "walking the diff recovers both sequences, including repeated lines"(seed: u64, mut t: std.Tape) {
+    let before: Vec<str> = []
+    let after: Vec<str> = []
+    for _i in 0..t.pick(18) { before.push("${t.pick(4)}") }
+    for _i in 0..t.pick(18) { after.push("${t.pick(4)}") }
+    let a: Vec<str> = []
+    let b: Vec<str> = []
+    for op in line_ops(before, after)? {
+        if op.tag != "+" { a.push(op.line.clone()) }
+        if op.tag != "-" { b.push(op.line.clone()) }
+    }
+    assert a == before && b == after
+}
+test "score pairs each side once regardless of ids"(seed: u64, mut t: std.Tape) {
+    let a: Vec<Entry> = []
+    let b: Vec<Entry> = []
+    for i in 0..t.pick(16) {
+        let at = t.pick(100).to_i64()
+        let base = yarpod.core.Base { id: "a$i" }
+        a.push(Entry { base, range: yarpod.core.range(at, at) })
+    }
+    for i in 0..t.pick(16) {
+        let at = t.pick(100).to_i64()
+        let base = yarpod.core.Base { id: "b$i" }
+        b.push(Entry { base, range: yarpod.core.range(at, at) })
+    }
+    let result = tally(a, b)
+    assert result.matched + result.extra == a.len()
+    assert result.matched + result.missing == b.len()
+}
+test "the diff removes first on a tie" {
+    assert diff_of("before\n", "after\n", "a")? == "--- a\n+++ a (proposed)\n@@ -1,1 +1,1 @@\n-before\n+after\n"
+}

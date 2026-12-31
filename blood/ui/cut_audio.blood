@@ -1,0 +1,140 @@
+namespace editor
+
+fn join_of(d: yarpod.core.Decision) -> Option<yarpod.core.Cut> {
+    if d is .Cut(c) { return .Some(c.clone()) }
+    if d is .Segment(slot) && (slot.stop < slot.at ||
+        slot.slot.video.is_some()) { return .Some(yarpod.core.segment_cut(slot)) }
+    .None
+}
+fn resume(s: State, at: i64) -> i64 {
+    for shot in s.timeline.shots {
+        if shot.out.start == at && shot.source is .Clip { .. } && shot.decision is .Some(id) &&
+            s.decision(id) is .Some(.Segment(_)) { return shot.out.end }
+    }
+    at
+}
+fn audio_edge(v: Viewport, h: yarpod.core.Host, edge: str, at: i64) -> str {
+    let x = v.position(at.to_f64());
+    if x < 0.0 || x > 1.0 { return "" }
+    let name = if edge == "in" { "Stop" } else { "Start" }
+    let text = if v.span <= 240.0 { name.clone() } else { "" }
+    "<span class='audio-edge $edge' data-css='left:${num(x*100.0)}%' title='${host(h)} audio · $name · ${tc(at)}'>$text</span>"
+}
+struct Join { at: i64, first: yarpod.core.Cut, last: yarpod.core.Cut }
+@derive(std.Json) struct AudioMark { edge: str, at: i64 }
+fn audio_marks(s: State, h: yarpod.core.Host, spans: [Heard]) -> Vec<AudioMark> {
+    let joins: Vec<Join> = []
+    let cuts = yarpod.core.segment_cuts(s.decisions)
+    for d in s.decisions { if d is .Cut(c) { cuts.push(c.clone()) } }
+    for m in s.timeline.markers {
+        let .Some(c) = cuts.find({ x => x.base.id == m.decision }) else { continue }
+        if joins.find_index({ j => j.at == m.out }) is .Some(i) {
+            if c.range.start < joins[i].first.range.start { joins[i].first = c.clone() }
+            else if c.range.end > joins[i].last.range.end { joins[i].last = c.clone() }
+        } else { joins.push(.{ at: m.out, first: c.clone(), last: c.clone() }) }
+    }
+    let marks: Vec<AudioMark> = []
+    for j in joins {
+        let stop = j.first.audio.of(h).stop;
+        let start = j.last.audio.of(h).start
+        if stop == 0 && start == 0 { continue }
+        let after = resume(s, j.at);
+        let end: Option<i64> = .None;
+        let begin: Option<i64> = .None
+        for span in spans {
+            let clock = span.start - span.out.start
+            if clock == j.first.range.start - j.at && span.out.end <= j.at + std.num.max(0,
+                stop) { end = .Some(span.out.end) }
+            if begin.is_none() && clock == j.last.range.end - after && span.out.start >= after + std.num.min(0,
+                start) { begin = .Some(span.out.start) }
+        }
+        if end is .Some(n) && n >= j.at + std.num.min(0, stop) { marks.push(.{ edge: "in", at: n }) }
+        if begin is .Some(n) && n <= after + std.num.max(0, start) { marks.push(.{ edge: "out", at: n }) }
+    }
+    marks
+}
+fn section(s: State, at: i64) -> Option<yarpod.core.Range> {
+    for d in s.decisions { if d is .Show(x) | .ColdOpen(x) && x.range.contains(at) { return .Some(x.range) } }
+    .None
+}
+fn segment_limits(s: State, slot: yarpod.core.Segment) -> yarpod.core.SegmentLimits {
+    let ds = s.decisions.clone();
+    updated(mut ds, .Put(.Segment(slot.clone())))
+    yarpod.core.segment_limits_at(s.episode.parts.map { p => p.offset }, ds, slot)
+}
+// Only the two outside edges in a run of touching cuts can be heard.
+fn limits(s: State, cut: yarpod.core.Cut, h: yarpod.core.Host) -> yarpod.core.AudioLimits {
+    let .Some(container) = section(s, cut.range.start) else { return .{} }
+    let cuts = yarpod.core.segment_cuts(s.decisions)
+    for d in s.decisions { if d is .Cut(c) { cuts.push(c.clone()) } }
+    cuts.retain { x => x.base.id != cut.base.id && container.contains(x.range.start) }
+    cuts.sort_by { a, b => a.range.start.cmp(b.range.start) }
+    let first = cut.clone();
+    let last = cut.clone()
+    for i in 0..cuts.len() {
+        let b = cuts[cuts.len() - i - 1];
+        if b.range.end == first.range.start { first = b.clone() }
+        if cuts[i].range.start == last.range.end { last = cuts[i].clone() }
+    }
+    let start = first.range.start;
+    let end = last.range.end
+    let lo = container.start;
+    let hi = container.end;
+    let video = 0i64
+    for p in s.episode.parts {
+        if p.offset < start { lo = std.num.max(lo, p.offset) };
+        if p.offset > end { hi = std.num.min(hi, p.offset) }
+    }
+    for d in s.decisions { if d is .Segment(x) && x.slot.video is .Some(v) {
+            if x.at < start { lo = std.num.max(lo, x.at) };
+            if x.at > end { hi = std.num.min(hi, x.at) }
+            if x.at == end && s.decisions.any({ item => item is .Show(show) &&
+                    show.range == container }) { video = v.frames }
+        } }
+    let late = 0i64;
+    let early = 0i64
+    for c in cuts {
+        if c.range.end < start && c.range.end >= lo {
+            lo = c.range.end;
+            late = std.num.max(0, c.audio.of(h).start)
+        }
+        if c.range.start > end && c.range.start <= hi {
+            hi = c.range.start;
+            early = std.num.max(0, -c.audio.of(h).stop)
+        }
+    }
+    let stop = first.audio.of(h).stop;
+    let begin = last.audio.of(h).start
+    let left = std.num.max(0, std.num.max(start - lo - late, std.num.min(-stop, (start - lo + 1) / 2)))
+    let right = std.num.max(0, std.num.max(hi - end - early, std.num.min(begin, (hi - end) / 2)))
+    if s.decision(cut.base.id) is .Some(.Cut(was)) && was.range == cut.range {
+        for span in heard(s, h) {
+            let to = span.start + span.out.length()
+            if lo <= span.start && to <= start { left = start - span.start }
+            if end <= span.start && to <= hi { right = to - end }
+        }
+    }
+    let leading = first.base.id == cut.base.id;
+    let trailing = last.base.id == cut.base.id
+    let run = if video > 0 { std.num.max(video / 2, video - std.num.max(0,
+            -begin)) } else if trailing { right } else { std.num.min(right, std.num.max(0, begin)) }
+    let lead = if video > 0 { video - std.num.min(video / 2, std.num.max(0,
+            stop)) } else if leading { left } else { std.num.min(left, std.num.max(0, -stop)) }
+    .{ stop: if leading { .Some(.{ min: -left, max: run }) } else { .None }, start: if trailing { .Some(.{ min: -lead,
+                max: right }) } else { .None } }
+}
+fn bounds(s: State, d: yarpod.core.Decision, c: yarpod.core.Cut, h: yarpod.core.Host) -> yarpod.core.AudioLimits {
+    if d is .Segment(slot) {
+        let both = segment_limits(s, slot).audio;
+        return if h == .Josh { both.josh } else { both.ian }
+    }
+    limits(s, c, h)
+}
+fn heard_audio(s: State, d: yarpod.core.Decision, c: yarpod.core.Cut, h: yarpod.core.Host) -> yarpod.core.CutAudio {
+    let a = c.audio.of(h);
+    let b = bounds(s, d, c, h)
+    let stop = if b.stop is .Some(l) { std.num.clamp(a.stop, l.min, l.max) } else { 0i64 }
+    let start = if b.start is .Some(l) { std.num.clamp(a.start, l.min, l.max) } else { 0i64 }
+    if d is .Cut(_) && stop > start { if stop > 0 { start = stop } else { stop = start } }
+    .{ stop, start }
+}

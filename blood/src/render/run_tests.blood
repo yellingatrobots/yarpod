@@ -1,0 +1,32 @@
+namespace yarpod.render
+
+test "a batch covers every frame once per stream, including its short tail"(seed: u64, mut t: std.Tape) {
+    let n = 1 + t.pick(480).to_i64()
+    let jobs = requests(0, 1 + (n - 1) / CHUNK, n)
+    let next = 0i64
+    for i in 0..jobs.len() {
+        if i % 2 == 0 {
+            assert jobs[i].kind == .Video && jobs[i].range.start == next
+            next = jobs[i].range.end
+        } else { assert jobs[i].kind == .Audio && jobs[i].range == jobs[i - 1].range }
+    }
+    assert next == n
+}
+
+test "the last numeric progress line must reach the requested end" {
+    check_end("out_time_us=0\nout_time_us=41667\nprogress=end\n", 1)?
+    let short = try check_end("out_time_us=125000\n", 4)
+    assert short is .Err(e) && e.message == "ffmpeg reported out_time_us=125000, expected 4 frames (166667 us)"
+    assert short_track("[aost#0:1/pcm_s16le @ 0x7] Empty output stream\n") == .Some(1)
+}
+
+test "only whole-sample PCM rates may seek" {
+    assert seekable("pcm_s16le,44100\n") && seekable("pcm_s24be,48000")
+    assert !seekable("aac,44100") && !seekable("pcm_s16le,22050") && !seekable("pcm_,44100")
+}
+
+test "only files named for render keys can be evicted" {
+    let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert cache_entry("$key.mp4") && cache_entry("$key.jpg")
+    assert !cache_entry("$key.mov") && !cache_entry("other.mp4") && !cache_entry("a$key.jpg")
+}

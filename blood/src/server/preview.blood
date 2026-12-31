@@ -1,0 +1,156 @@
+namespace yarpod.server
+
+priv struct Kept { key: str, value: std.json.Value }
+priv struct Omitted { key: str, timeline: yarpod.core.Timeline }
+priv struct Preview {
+    turns: Option<std.json.Value> = .None, peaks: Option<std.json.Value> = .None,
+    without: Vec<Omitted> = [], fine: Vec<Kept> = [], files: Vec<Kept> = [],
+}
+priv fn keep(mut cache: Vec<Kept>, max: u64, key: str, value: std.json.Value) {
+    if cache.len() >= max { let _ = cache.try_remove(0) }
+    cache.push(.{ key: key.clone(), value: value.clone() })
+}
+priv fn cached(mut cache: Vec<Kept>, key: str) -> Option<std.json.Value> {
+    let index = cache.find_index({ e => e.key == key })?
+    let entry = cache.try_remove(index)?
+    let v = entry.value.clone()
+    cache.push(entry)
+    .Some(v)
+}
+priv fn without(mut a: App, id: str) -> yarpod.core.Timeline needs { http.Client } fails { Failure } {
+    if id == "." || id == ".." { fail reject(404, "$id is not the name of a decision") }
+    for item in a.preview.without { if item.key == id { return item.timeline.clone() } }
+    let rest: Vec<std.json.Value> = []
+    for index in 0..a.decisions.items.len() {
+        if a.decisions.items[index].id() != id { rest.push(a.decisions.wire[index].clone()) }
+    }
+    if rest.len() == a.decisions.items.len() { fail reject(404, "there is no decision $id") }
+    let valid = try { parse(a.options, rest)? } catch {
+        e => fail reject(e.status, "decision $id cannot be left out: ${e.message}")
+    }
+    let timeline = derive(a.options, valid)?
+    if a.preview.without.len() >= 4 { let _ = a.preview.without.try_remove(0) }
+    a.preview.without.push(.{ key: id.clone(), timeline: timeline.clone() })
+    timeline
+}
+priv fn whole(query: [(str, str)], name: str, fallback: Option<i64>) -> i64 fails { Failure } {
+    let .Some(s) = http.Form.get_cloned(query, name) else {
+        if fallback is .Some(n) { return n }
+        fail reject(400, "$name is missing")
+    }
+    if !digits(s) { fail reject(400, "$name is not a whole number") }
+    (std.text.parse_u64(s) ?? 0).to_i64()
+}
+priv fn plays_file(timeline: yarpod.core.Timeline, file: str) -> bool {
+    for sound in timeline.sounds {
+        if sound.role != .Host && sound.source is .File { media, .. } && media.path == file { return true }
+    }
+    false
+}
+priv fn audio_preview(mut a: App, path: str, q: [(str, str)]) -> Answer needs { std.sys.Fs, http.Client }
+    fails { Failure, std.sys.IoError } {
+    let episode = json(a.options.episode)
+    if path == "/api/turns" {
+        if a.preview.turns.is_none() {
+            let turns = if a.options.rpc.is_none() { json(yarpod.ingest.turns_of(a.options.episode,
+                    .Held)) } else { dep(a.options, "turnsOf", [episode])? }
+            a.preview.turns = .Some(turns)
+        }
+        return .Reply(response(200, a.preview.turns.clone() ?? .Null))
+    }
+    if path == "/api/peaks" {
+        if a.preview.peaks is .Some(v) { return .Reply(response(200, v)) }
+        return wait_for(mut a, "peaks", "peaksOf", [episode, json(6i64)], .Null)?
+    }
+    if path == "/api/peaks/fine" {
+        let start = whole(q, "start", .None)?
+        let end = whole(q, "end", .None)?
+        if end < start { fail reject(400, "the window ends at $end, before $start") }
+        if end - start > 2880 { fail reject(400, "the window is ${end-start} frames, more than 2880") }
+        let key = "fine/$start/$end"
+        if cached(mut a.preview.fine, key) is .Some(v) { return .Reply(response(200, v)) }
+        if !pending(a, key) && a.waiting.count({ c => c.method == "finePeaksOf" &&
+                !c.started }) >= 32 { fail reject(503, "32 windows of fine peaks are waiting already") }
+        return wait_for(mut a, key, "finePeaksOf", [episode, json(yarpod.core.Range { start, end })], .Null)?
+    }
+    file_peaks(mut a, q)?
+}
+priv fn file_peaks(mut a: App, q: [(str, str)]) -> Answer needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let .Some(file) = http.Form.get_cloned(q, "path") else { fail reject(400, "path is missing") }
+    if !plays_file(a.timeline, file) { fail reject(404,
+            "no sound of the timeline, other than the hosts', plays ${json(file).encode()}") }
+    let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail reject(404,
+            "$file is on the timeline, but the file is not there"),
+        _ => ?,
+    }
+    let key = "file/${stat.modified.ns}/${stat.len}/$file"
+    if cached(mut a.preview.files, key) is .Some(v) { return .Reply(response(200, v)) }
+    if !pending(a, key) && a.waiting.count({ c => c.method == "filePeaksOf" }) >= 32 {
+        fail reject(503,
+            "32 files are waiting to be measured, which is as many as may; ask for ${json(file).encode()} again when one is done")
+    }
+    wait_for(mut a, key, "filePeaksOf", [json(file)], .Null)?
+}
+priv fn preview(mut a: App, path: str, q: [(str, str)]) -> Answer needs { std.sys.Fs, http.Client }
+    fails { Failure, std.sys.IoError } {
+    if path is "/api/turns" | "/api/peaks" | "/api/peaks/fine" | "/api/peaks/file" { return audio_preview(mut a, path,
+            q)? }
+    let cache = json(a.options.dirs.cache)
+    let episode = json(a.options.episode)
+    let revision = a.store.revision
+    if path == "/api/frame" {
+        let out = whole(q, "out", .None)?
+        let width = whole(q, "width", .Some(320))?
+        if width < 16 || width > yarpod.core.OUTPUT_WIDTH { fail reject(400,
+                "width is not from 16 to ${yarpod.core.OUTPUT_WIDTH}") }
+        if out >= a.timeline.frames { fail reject(404, "frame $out is past the end") }
+        let timeline = json(a.timeline)
+        return wait_for(mut a, "frame/$revision/$out/$width", "renderStill", [episode, timeline, json(out), json(width),
+            cache], .Null)?
+    }
+    if path == "/api/share" {
+        let part = http.Form.get_cloned(q, "part")
+        let share = http.Form.get_cloned(q, "share")
+        let media: Option<yarpod.core.Media> = .None
+        for p in a.options.episode.parts {
+            if part != .Some(p.id.clone()) { continue }
+            for s in p.shares { if share == .Some(s.id.clone()) { media = .Some(s.media.clone()) } }
+        }
+        let .Some(m) = media else { fail reject(404, "there is no such screen share") }
+        let frame = whole(q, "frame", .None)?
+        if frame >= m.frames { fail reject(404, "frame $frame is past the end") }
+        return wait_for(mut a, "share/${m.path}/$frame", "renderShare", [json(m), json(frame), cache], .Null)?
+    }
+    let p = path.split("/")
+    let show = "$revision"
+    let timeline = if p[2] == "without" {
+        let id = named(p[3], "the path is not percent-encoded text")?
+        show.push("/without/$id")
+        without(mut a, id)?
+    } else { a.timeline.clone() }
+    if p.len() == 4 { return .Reply(response(200, obj([("revision", json(revision)), ("timeline", json(timeline))]))) }
+    let n = (std.text.parse_u64(p[p.len() - 1]) ?? 0).to_i64()
+    let kind = p[p.len() - 2].clone()
+    let start = n * 48
+    let frames = timeline.frames
+    if start >= frames { fail reject(404, "chunk $n is past the end of the show") }
+    let range = json(yarpod.core.Range { start, end: std.num.min(start + 48, frames) })
+    let request = obj([("range", range), ("kind", json(kind)), ("quality", .Str("preview"))])
+    wait_for(mut a, "chunk/$show/$kind/$n", "renderChunk", [episode, json(timeline), request, cache], json(kind))?
+}
+priv fn preview_result(mut a: App, c: Call, v: std.json.Value) -> Answer {
+    match c.method {
+        "renderChunk" => {
+            let ms = (field(v, "renderMs").as_f64() ?? 0.0).round().to_i64()
+            let mime = if c.data == .Str("video") { "video/mp4" } else { "audio/mp4" }
+            return .Media { path: text(v, "path"), mime, render_ms: .Some(ms) }
+        },
+        "renderStill" | "renderShare" => return .Media { path: text(v, "path"), mime: "image/jpeg" },
+        "peaksOf" => a.preview.peaks = .Some(v.clone()),
+        "finePeaksOf" => keep(mut a.preview.fine, 8, c.key, v),
+        "filePeaksOf" => keep(mut a.preview.files, 64, c.key, v),
+        _ => (),
+    }
+    .Reply(response(200, v))
+}

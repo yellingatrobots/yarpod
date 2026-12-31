@@ -1,0 +1,127 @@
+namespace yarpod.generate
+
+// Exercise the real network client with an isolated account, a synthetic
+// billing clock and a loopback-only origin. The HTTP transport itself keeps
+// its real timeout clock. No live credentials are consulted by this adapter.
+priv struct Trace { records: Vec<LedgerEntry> = [], notices: Vec<std.json.Value> = [], waits: Vec<i64> = [] }
+priv fn observe(mut trace: Trace, stop: str, event: Notice) -> Result<(), Failure> {
+    match event {
+        .Entry(e) => trace.records.push(e.clone()),
+        .Waiting(ms) => trace.waits.push(ms),
+        .Submitting => {
+            trace.notices.push(.Str("submitting"))
+            if stop == "submitting" { return .Err(problem("log full")) }
+        },
+        .Submitted { id, credits } => {
+            let pair = std.buf.new<std.json.Value>()
+            pair.push(.Str(id.clone()))
+            pair.push(std.json.Value.from_f64(credits))
+            trace.notices.push(.List(pair))
+            if stop == "submitted" { return .Err(problem("log full")) }
+        },
+    }
+    .Ok(())
+}
+priv fn exercise(client: Comfy, q: std.json.Value, mut trace: Trace) -> str needs { VideoClient, http.Client,
+    std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Failure, std.sys.IoError } {
+    let r = decode<VideoRequest>(field(q, "request"))?
+    let id = text(q, "job")
+    let stop = text(q, "stop")
+    match text(q, "method") {
+        "balance" => std.json.encode(client.balance_cents()?),
+        "status" => std.json.encode(client.status(id)?),
+        "submit" => std.json.encode(client.submit(Map.new<str, Node>())?),
+        "error" => std.json.encode(client.error_of(id)?),
+        "outputs" => std.json.encode(client.outputs_of(id, text(q, "save"))?),
+        "cancel" => {
+            client.cancel(id)?;
+            "null"
+        },
+        "upload" => std.json.encode(client.upload(r.still)?),
+        "download" => {
+            client.download(decode(field(q, "file"))?, "${r.out_dir}/clip")?;
+            "null"
+        },
+        "video" => {
+            let ledger = Ledger.new(6330.0, [])?
+            let outcome = generate_video(load_catalogue()?, r, 47.0, mut ledger) { event => observe(mut trace, stop,
+                    event) }?
+            std.json.encode(outcome)
+        },
+        "collect" => {
+            let catalogue = load_catalogue()?
+            let model = model_of(catalogue, r.model_id)?
+            let outcome = collect_video(model, r, id, 3.0) { event => observe(mut trace, stop, event) }?
+            std.json.encode(outcome)
+        },
+        "bakeoff" => exercise_bakeoff(move r, decode(field(q, "ceiling"))?, stop, mut trace)?,
+        _ => fail problem("unknown client operation"),
+    }
+}
+priv fn exercise_bakeoff(move r: VideoRequest, ceiling: f64, stop: str, mut trace: Trace) -> str needs { VideoClient,
+    std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let ledger = Ledger.new(ceiling, [])?
+    let catalogue = load_catalogue()?
+    let jobs = Jobs.new(.{})?
+    let ids: Vec<str> = if r.model_id == "" { [] } else { r.model_id.split(",") }
+    let request = BakeoffRequest { model_ids: ids, still: r.still, motion_prompt: r.motion_prompt,
+        seconds: r.seconds, out_dir: r.out_dir, name: r.name }
+    let tasks = start_bakeoff(mut jobs, catalogue, request, mut ledger, { e => observe(mut trace, stop, e) },
+        { _ => () })?
+    for task in tasks {
+        let model = task.request.model_id.clone()
+        let last = std.json.Value.Null
+        let outcome = run_model(catalogue, task, 47.0, mut ledger, { e =>
+            let items = std.buf.new<std.json.Value>()
+            items.push(.Str(model.clone()))
+            match e {
+                .Submitting => items.push(.Str("submitting")),
+                .Submitted { id, credits } => {
+                    items.push(.Str(id.clone()));
+                    items.push(std.json.Value.from_f64(credits))
+                },
+                _ => return observe(mut trace, stop, e),
+            }
+            trace.notices.push(.List(items))
+            .Ok(())
+        }, { result =>
+            let items = std.buf.new<std.json.Value>()
+            items.push(.Str(model.clone()))
+            items.push(.Str(match result {
+                .Ok(.Accepted { .. }) => "accepted",
+                .Ok(.Refused { .. }) => "refused",
+                .Err(_) => "failed"
+            }))
+            last = .List(items)
+            .Ok(())
+        })?
+        trace.notices.push(last)
+        jobs.settle(task.job.id, move outcome) { _ => () }?
+    }
+    std.json.encode(jobs.jobs)
+}
+// A loopback fixture never receives a production key or a caller-supplied host.
+pub fn Comfy.fixture(port: u16) -> Comfy fails { Failure } {
+    let client = Comfy.new("fixture-account")?
+    client.origin = "http://127.0.0.1:$port"
+    client
+}
+pub fn comfy_query(q: std.json.Value) -> str needs { http.Client, std.sys.Fs, std.sys.Process, std.sys.Random,
+    std.sys.Clock } {
+    let trace = Trace {}
+    let result = try {
+        let port = decode<u16>(field(q, "port"))?
+        let client = Comfy.new(text(q, "key"))?
+        client.origin = "http://127.0.0.1:$port"
+        provide { Cloud(client) } {
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.advance(std.time.millis(decode(field(q, "now"))?))
+                "{\"ok\":${exercise(client,q,mut trace)?}}"
+            }
+        }
+    } catch {
+        Failure { error, message, .. } => std.json.encode(Failure { error, message }),
+        std.sys.IoError { kind, path } => std.json.encode(problem("${kind.message()}: $path")),
+    }
+    "{\"result\":$result,\"records\":${std.json.encode(trace.records)},\"notices\":${std.json.encode(trace.notices)},\"waits\":${std.json.encode(trace.waits)}}"
+}

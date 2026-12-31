@@ -1,0 +1,194 @@
+namespace yarpod.server
+
+priv fn bakeoffs(a: App) -> Vec<yarpod.core.BakeoffWork> fails { Failure } {
+    try { yarpod.core.project_bakeoffs(a.store.events)? } catch {
+        e => fail problem(e.message)
+    }
+}
+priv fn bakeoff_work(a: App, job: str) -> yarpod.core.BakeoffWork fails { Failure } {
+    for w in move bakeoffs(a)? { if w.job == job { return w } }
+    fail problem("$job is not in the log")
+}
+priv fn end_model(mut a: App, job: str, model: str, v: std.json.Value) needs { std.sys.Clock, std.sys.Fs,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let work = bakeoff_work(a, job)?
+    let .Some(i) = work.entries.find_index({ e => e.model == model }) else { fail problem("no such model $model") }
+    let entry = work.entries[i]
+    let stamp = if a.options.now is .Some(t) { t.clone() } else { iso(std.sys.Clock.wall().ns / 1000000) }
+    let seconds = try { (std.time.parse_rfc3339(stamp)?.ns - std.time.parse_rfc3339(work.time)?.ns)
+            .to_f64() / 1000000000.0 } catch {
+        _ => fail problem("invalid bake-off timestamp")
+    }
+    let base = obj([("model", json(model))])
+    let how = match text(v, "kind") {
+        "refused" => obj([("refused", field(v, "words"))]),
+        "failed" => {
+            if has(v, "comfyJob") { record_job(mut a, job, "bakeoff-submitted", patch(base, obj([("comfyJob", field(v,
+                        "comfyJob")), ("credits", field(v, "credits"))])))? }
+            if (entry.submitted.is_some() || has(v, "comfyJob")) && field(v, "over") != .Bool(true) {
+                record_job(mut a, job, "bakeoff-stalled", patch(base, obj([("error", field(v, "error"))])))?;
+                return
+            }
+            obj([("failed", field(v, "error"))])
+        },
+        _ => {
+            let file = text(v, "file")
+            if entry.made.is_none() { record_job(mut a, job, "bakeoff-made", patch(base, obj([("file",
+                        json(in_log(a.store.dir, file)))])))? }
+            // Model time ends at download, not after measuring. The job
+            // remains live until every model's probe has also returned.
+            let data = obj([("job", json(job)), ("model", json(model)), ("seconds", json(seconds))])
+            a.serial += 1
+            a.waiting.push(.{ key: "job/$job/probe/${a.serial}", method: "probe", args: [json(file)], data })
+            return
+        },
+    }
+    let result = patch(obj([("model", json(model)), ("seconds", json(seconds))]), how)
+    record_job(mut a, job, "bakeoff-result", obj([("result", result)]))?
+}
+priv fn video_callback(mut a: App, kind: str, job: str, event: str, args: Vec<std.json.Value>) needs { std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let offset = if kind == "bakeoff" { 1u64 } else { 0u64 }
+    let n = if event == "submitting" { 0u64 } else if event == "ended" { 1u64 } else { 2u64 }
+    if n + offset != args.len() { fail problem("invalid $kind callback") }
+    if event == "ended" && offset == 1 {
+        end_model(mut a, job, decode(args[0])?, args[1])?;
+        return
+    }
+    let details = if offset == 1 { obj([("model", args[0].clone())]) } else { obj([]) }
+    if n == 2 { details = patch(details, obj([("comfyJob", args[offset].clone()), ("credits",
+                args[offset + 1].clone())])) }
+    record_job(mut a, job, "$kind-$event", details)?
+}
+priv fn stalled_models(work: yarpod.core.BakeoffWork) -> Vec<str> {
+    let why: Vec<str> = []
+    for e in work.entries { if e.result.is_none() && e.stalled is .Some(error) { why.push("${e.model}: $error") } }
+    why
+}
+priv fn finish_models(mut a: App, job: str) -> std.json.Value needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    let work = bakeoff_work(a, job)?
+    if (try a.unwritten.get(job)) is .Ok(error) {
+        if !work.entries.any({ e => e.sending || e.result.is_some() }) { record_job(mut a, job, "bakeoff-ended",
+                obj([("error", json(error))]))? }
+        fail problem(error)
+    }
+    let stalled = stalled_models(work)
+    if !stalled.is_empty() { fail problem("${std.text.join(stalled,"; ")}. ${yarpod.core.STALLED_NEXT}") }
+    record_job(mut a, job, "bakeoff-ended", .Null)?
+    let results: Vec<std.json.Value> = []
+    for e in work.entries { if e.result is .Some(r) { results.push(json(r)) } }
+    json(results)
+}
+priv fn report_models(mut a: App, job: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if a.waiting.any({ c => text(c.data, "job") == job }) { return }
+    let end: Result<std.json.Value, Failure> = try { .Ok(finish_models(mut a, job)?) } catch {
+        Failure { message, .. } => .Err(problem(message)),
+        std.sys.IoError { kind, path } => .Err(problem(io_message(.{ kind, path })))
+    }
+    report_end(mut a, job, end)
+}
+priv fn bakeoff_done(mut a: App, c: Call, result: Result<std.json.Value, Failure>) needs { std.sys.Clock, std.sys.Fs,
+    std.sys.Stdio } {
+    let job = text(c.data, "job")
+    let why = try {
+        if c.method == "generate.upload" { uploaded(mut a, c, result)? }
+        else if c.method == "probe" {
+            let file = decode<str>(c.args[0])?
+            let how = match result {
+                .Ok(media) => obj([("media", media.clone())]),
+                .Err(e) => obj([("failed", .Str("the video at $file could not be measured: ${e.message}"))]),
+            }
+            let entry = patch(object_without(c.data, ["job"]), how)
+            record_job(mut a, job, "bakeoff-result", obj([("result", entry)]))?
+        } else if c.method is "generate.collect" | "generate.model" {
+            let v = match result {
+                .Ok(value) => value.clone(),
+                .Err(e) => obj([("kind", .Str("failed")), ("error", json(e.message))])
+            }
+            end_model(mut a, job, text(c.data, "model"), v)?
+        } else if result is .Err(e) { fail e.clone() }
+        ""
+    } catch {
+        Failure { message, .. } => message,
+        std.sys.IoError { kind, path } => io_message(.{ kind, path })
+    }
+    if why != "" { a.unwritten.insert(job.clone(), why) }
+    report_models(mut a, job)
+}
+priv fn queue_models(mut a: App, w: yarpod.core.BakeoffWork) needs { http.Client, std.sys.Random, std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let job = w.job
+    let unsent: Vec<str> = []
+    for entry in w.entries {
+        if entry.result.is_some() { continue }
+        let model = entry.model
+        if !entry.sending && entry.submitted.is_none() {
+            unsent.push(model.clone());
+            continue
+        }
+        if entry.made is .Some(raw) && existing(from_log(a.store.dir, raw))? {
+            let found = obj([("file", json(from_log(a.store.dir, raw)))])
+            end_model(mut a, job, model, found)?
+        } else if entry.submitted is .Some(s) {
+            let out = scratch(a.options, "bakeoff")?
+            let req = patch(json(s), obj([("modelId", json(model)), ("seconds", json(w.seconds)), ("outDir", json(out)),
+                ("name", .Str("bakeoff_$model"))]))
+            let data = obj([("job", json(job)), ("model", json(model))])
+            a.waiting.push(.{ key: "job/$job/${a.waiting.len()}", method: "generate.collect", args: [req], data })
+        } else {
+            end_model(mut a, job, model, obj([("kind", .Str("failed")), ("error", .Str(UNCERTAIN)), ("over",
+                    .Bool(true))]))?
+        }
+    }
+    if unsent.is_empty() { return }
+    for model in unsent { release_unsent(mut a, model, job)? }
+    let still = still_of(a.options, from_log(a.store.dir, w.still))?
+    let out = scratch(a.options, "bakeoff")?
+    let req = obj([("modelIds", json(unsent)), ("still", json(still)), ("motionPrompt", json(w.prompt)), ("seconds",
+            json(w.seconds)), ("outDir", json(out)), ("name", .Str("bakeoff")), ("label", json(job))])
+    if a.options.rpc.is_none() { reserve_models(mut a, job, req)? }
+    else { schedule(mut a, job, "generate.bakeoff", [req], .Null) }
+}
+priv fn run_bakeoff(mut a: App, w: yarpod.core.BakeoffWork) needs { http.Client, std.sys.Random, std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio } {
+    running_job(mut a, .Bakeoff, w.job, w.slot)
+    let why = try {
+        queue_models(mut a, w)?;
+        ""
+    } catch {
+        Failure { message, .. } => message,
+        std.sys.IoError { kind, path } => io_message(.{ kind, path })
+    }
+    if why != "" { a.unwritten.insert(w.job.clone(), why) }
+    report_models(mut a, w.job)
+}
+priv fn ask_bakeoff(mut a: App, v: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Random, std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    fields(v)?
+    let models = decode<Vec<std.json.Value>>(field(v, "models")) ?? []
+    if models.is_empty() { fail reject(400, "models is not a list of at least one model") }
+    if models.len() > 12 { fail reject(400, "a bake-off runs at most 12 models") }
+    let ids: Vec<str> = []
+    for item in models {
+        if !(item is .Str(_)) || item == .Str("") { fail reject(400,
+                "models holds something that is not a model's id") }
+        let id = decode<str>(item)?
+        if ids.contains(id) { fail reject(400, "models lists a model twice") }
+        ids.push(id)
+    }
+    let slot = required(v, "slot")?;
+    let still = required(v, "still")?;
+    let prompt = required(v, "prompt")?;
+    let seconds = seconds_of(v)?
+    let _ = slotted(a, slot)?
+    for id in ids { let _ = check_model(a, id, seconds)? }
+    let job = job_name(mut a, "bakeoff")
+    let _ = still_of(a.options, still)?
+    let input = obj([("slot", json(slot)), ("still", json(in_log(a.store.dir, still))), ("prompt", json(prompt)),
+        ("seconds", json(seconds)), ("models", json(ids))])
+    record_job(mut a, job, "bakeoff-requested", input)?
+    let work = bakeoff_work(a, job)?
+    run_bakeoff(mut a, work)
+    job_id(job)
+}

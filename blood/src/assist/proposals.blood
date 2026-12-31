@@ -1,0 +1,46 @@
+namespace yarpod.assist
+
+priv fn row(kind: str, range: yarpod.core.Range, reason: str) -> str fails { Failure } {
+    "$kind\t${yarpod.core.timecode(range.start)}–${yarpod.core.timecode(range.end)}\t${line(reason)?}"
+}
+pub fn table(decisions: Vec<yarpod.core.Decision>) -> str fails { Failure } {
+    let rows: Vec<str> = ["kind\tsource timecode\ttitle or reason"]
+    for d in decisions {
+        match d {
+            .Segment(s) => rows.push("segment\t${yarpod.core.timecode(s.at)}\t${line(s.title)?}"),
+            .Show(x) => rows.push(row("show", x.range, x.base.reason)?),
+            .ColdOpen(x) => rows.push(row("coldOpen", x.range, x.base.reason)?),
+            .Picture(x) => rows.push(row("picture", x.range, x.base.reason)?),
+            .Mute(x) => rows.push(row("mute", x.range, x.base.reason)?),
+            .Cut(c) => {
+                let label = if c.certainty == .Certain { "cut (certain)" } else { "cut (judgment)" }
+                rows.push(row(label, c.range, c.base.reason)?)
+            },
+            _ => (),
+        }
+    }
+    std.text.join(rows, "\n")
+}
+priv fn save(dir: str, proposal: std.json.Value) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    private_dirs(dir)?
+    let last = 0.0
+    for entry in std.sys.Fs.list(dir)? {
+        if file_number(entry.name) is .Some(n) && last < n { last = n }
+    }
+    if last >= 9007199254740991.0 { fail problem("Invalid proposal number in $dir") }
+    let path = join(dir, "${last.to_u64()+1}.json")
+    private_file(path, "${std.json.encode_pretty(proposal)}\n")?
+    path
+}
+pub fn save_proposal(dir: str, proposal: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env } fails { Failure,
+    std.sys.IoError } {
+    try { save(join(dir, "yarpod/proposals"), proposal)? } catch {
+        std.sys.IoError { kind: .Denied | .NotPermitted | .Other(30), .. } => {
+            let home = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+            let state = if home.starts_with("/") { home } else { join(std.sys.Env.var("HOME") ?? "", ".local/state") }
+            let name = std.path.file_name(absolute(dir)?) ?? ""
+            save(join(state, "yarpod/$name/proposals"), proposal)?
+        },
+        _ => ?,
+    }
+}

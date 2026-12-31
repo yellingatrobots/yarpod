@@ -1,0 +1,93 @@
+namespace yarpod.core
+
+priv fn preference_json(name: str, value: std.json.Value) -> std.json.Value {
+    let .Some(choice) = preference_of(name, value) else { return .Null }
+    let v = match choice {
+        .Count(n) => as_json(n),
+        .Variety(v) => as_json(v),
+        .Cut(r) => as_json(r),
+        .Transition(r) => as_json(r),
+        .Hidden(t) => as_json(t),
+        .Cover(b) => as_json(b),
+        .Thumbnail(b) => as_json(b),
+    }
+    property(name, v)
+}
+@derive(std.Json) priv struct KeepRequest { decisions: Vec<std.json.Value>, decision: std.json.Value }
+// A JS caller supplies placement policy, not data to retain in the page.
+// Return the first unanswered request, never a speculative set of ops.
+priv fn swap_call(a: std.json.Value) -> str fails { std.json.Bad, EventError } {
+    let entry = arg<HistoryEntry>(a, 0)?
+    let direction: Direction = match arg<str>(a, 1)? {
+        "undo" => .Undo,
+        "redo" => .Redo,
+        _ => fail EventError { message: "expected undo or redo" },
+    }
+    let ds = arg<Vec<std.json.Value>>(a, 2)?
+    let used = strings(a, 3)?
+    let answers = arg<Vec<Kept>>(a, 4)?
+    let index = 0u64
+    let pending: Option<KeepRequest> = .None
+    let result = swap_of(entry, direction, ds, used) { decisions, d =>
+        let i = index
+        index += 1
+        if i < answers.len() { answers[i].clone() }
+        else {
+            if pending.is_none() { pending = .Some(KeepRequest { decisions: decisions.clone(), decision: d.clone() }) }
+            keep_named(decisions, d)
+        }
+    }
+    if pending is .Some(request) { return property("keep", as_json(request)).encode() }
+    std.json.encode(result)
+}
+priv fn projection_call(name: str, a: std.json.Value) -> str fails { std.json.Bad, EventError } {
+    if name == "marksOf" {
+        if marks_of(argument(a, 0)) is .Some(marks) { return property("value", as_json(marks)).encode() }
+        return "{}"
+    }
+    if name == "viewOf" { return std.json.encode(view_of(argument(a, 0))) }
+    if name == "preferenceOf" { return preference_json(argument(a, 0).as_str() ?? "", argument(a, 1)).encode() }
+    if name == "swapOf" { return swap_call(a)? }
+    if name == "applyOps" {
+        return std.json.encode(apply_ops(arg<Vec<std.json.Value>>(a, 0)?, arg<Vec<DecisionOp>>(a, 1)?)?)
+    }
+    let events = arg<Vec<StoredEvent>>(a, 0)?
+    match name {
+        "countEvents" => {
+            let pairs: Vec<Vec<std.json.Value>> = count_events(events).map { pair =>
+                [std.json.Value.Str(pair.0.clone()), std.json.Value.from_u64(pair.1)]
+            }
+            std.json.encode(pairs)
+        },
+        "projectDecisions" => std.json.encode(project_decisions(events, arg<Vec<std.json.Value>>(a, 1)?)?),
+        "projectDecisionsAt" => std.json.encode(project_decisions_at(events, arg<Vec<std.json.Value>>(a, 1)?,
+            arg<i64>(a, 2)?)?),
+        "projectHistory" => std.json.encode(project_history(events)?),
+        "projectStills" => std.json.encode(project_stills(events)?),
+        "projectVideos" => std.json.encode(project_videos(events)?),
+        "projectBakeoffs" => std.json.encode(project_bakeoffs(events)?),
+        "projectCredits" => std.json.encode(project_credits(events)?),
+        "projectWork" => std.json.encode(project_work(events)?),
+        "projectSetups" => std.json.encode(project_setups(events)),
+        "projectUndo" => std.json.encode(project_undo(events)),
+        "selectionCandidates" => {
+            let ids: Vec<str> = []
+            let _ = project_place(events, {
+                id => ids.push(id.clone());
+                true
+            })
+            std.json.encode(ids)
+        },
+        "projectPlace" => {
+            let ids = strings(a, 1)?
+            std.json.encode(project_place(events, { id => ids.contains(id) }))
+        },
+        "filedStill" => std.json.encode(filed_still(events, strings(a, 1)?)),
+        "slotNames" => std.json.encode(slot_names(events, arg<str>(a, 1)?, arg<u64>(a, 2)?)),
+        "slotNow" => std.json.encode(slot_now(events, arg<str>(a, 1)?, arg<u64>(a, 2)?)),
+        "slotCarried" => std.json.encode(slot_carried(events, arg<str>(a, 1)?, arg<u64>(a, 2)?)),
+        "recordingChanged" => std.json.encode(recording_changed(events, arg<str>(a, 1)?, arg<u64>(a, 2)?)),
+        "placeOf" => std.json.encode(place_of(events, arg<str>(a, 1)?, arg<Option<str>>(a, 2)?)?),
+        _ => fail EventError { message: "unknown operation: $name" },
+    }
+}

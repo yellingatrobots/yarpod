@@ -1,0 +1,41 @@
+namespace yarpod.core
+
+// Frames measured from the finished shows, docs/research/01, 04 and 13.
+pub const OPENING_PICTURE_FRAMES: i64 = 417
+pub const OPENING_SOUND_FRAMES: i64 = 529
+pub const CODING_OPENING_PICTURE_FRAMES: i64 = 647
+pub const CODING_OPENING_SOUND_FRAMES: i64 = 787
+pub const SIGN_START: i64 = 466
+pub const SIGN_END: i64 = 636
+pub const SIGN_FADE_FRAMES: i64 = 24
+pub const SIGN_LEAD: str = "Today’s Episode:"
+pub const EPISODE_TITLE_CHARS_MAX: u64 = 80
+pub const CLOSING_FRAMES: i64 = 295
+pub const MUSIC_HEAD_START: i64 = 7
+pub const MUSIC_HEAD_FRAMES_DEFAULT: i64 = 149
+pub const MUSIC_HEAD_FRAMES_MIN: i64 = 96
+pub const MUSIC_STING_START: i64 = 5322
+pub const MUSIC_STING_FRAMES: i64 = 128
+pub const MUSIC_SPLICE_AFTER_VOICE_FRAMES: i64 = 11
+pub const VOICE_OVER_OFFSET_FRAMES: i64 = 8
+pub const MUSIC_UNDER_VOICE_DB: i64 = -10
+pub const COVER_LEG_FRAMES_DEFAULT: i64 = 100
+pub const COVER_LEG_FRAMES_MIN: i64 = 48
+pub const SHARE_FRAMES_MIN: i64 = 96
+pub const SHARE_ZOOM_MIN: f64 = 0.1
+pub const SHARE_ZOOM_MAX: f64 = 8.0
+pub const OUTPUT_WIDTH: i64 = 1280
+pub const OUTPUT_HEIGHT: i64 = 720
+pub const STILLS_COUNT_DEFAULT: i64 = 3
+pub const STILLS_COUNT_MAX: i64 = 6
+pub const CHUNK_FRAMES: i64 = 48
+pub const STILL_REFERENCES_MAX: i64 = 5
+pub const SHOW_TITLE: str = "Yelling at Robots"
+pub const BUMPER_SECONDS_DEFAULT: i64 = 8
+pub const CLOSING_SECONDS_DEFAULT: i64 = 10
+pub const VIDEO_SECONDS: [i64; 3] = [8, 10, 12]
+pub fn video_seconds_of(v: std.json.Value) -> Option<i64> {
+    let n = integer(v)?
+    for seconds in VIDEO_SECONDS { if n == seconds { return .Some(n) } }
+    .None
+}

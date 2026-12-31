@@ -1,0 +1,52 @@
+namespace stage
+
+// The inspector fixture gives the slot a Jobs ledger and lists directly,
+// and supplies a button's data, not a document to search for its owner.
+@derive(std.Json) struct Inspector {
+    current: str, sets: Vec<editor.Set>, videos: editor.VideoList, ledger: std.json.Value,
+    data: Map<str, str> = Map.new<str, str>(),
+}
+fn slots(mut a: editor.Editor, c: Desk, e: web.Event, mut nodes: Vec<web.Node>, mut asks: Vec<web.Ask>)
+    fails { editor.Problem } {
+    let input = editor.decode<Inspector>(c.json)?
+    a.current = input.current;
+    a.gallery.sets = input.sets;
+    a.slots.videos = input.videos;
+    a.ledger = editor.read_ledger(input.ledger)
+    if c.key == "open" {
+        editor.get(mut asks, "models");
+        editor.get(mut asks, "setups")
+    }
+    else if c.key == "click" {
+        let t = web.Target { tag: "button", id: "", name: "", kind: "button", css: "", index: 0, left: 0.0, top: 0.0,
+            width: 0.0, height: 0.0, editable: false, data: input.data }
+        a.input(.{ msg: "click", path: [move t] }, mut asks)
+    } else { a.receive(e, mut asks)? }
+    let .Some(s) = a.state else {
+        assert false;
+        return
+    };
+    let .Some(p) = a.place else {
+        assert false;
+        return
+    }
+    let .Some(d) = s.decision(a.current) else {
+        assert false;
+        return
+    };
+    let .Some(slot) = editor.slotted(d) else {
+        assert false;
+        return
+    }
+    let g = a.generation(s, d, slot)
+    nodes.push(editor.html("[data-slot=\"models\"]", g.model))
+    nodes.push(.El(editor.bind("[data-slot=\"stills\"]").prop("disabled", "${g.activity!=.Idle}").prop("textContent",
+        editor.generation_label(p.preferences.stills_count, g.activity == .Asking))))
+    nodes.push(.El(editor.bind("[data-slot=\"video\"]").prop("disabled", "${g.disabled}").prop("textContent", g.make)))
+    nodes.push(.El(editor.bind("[data-slot=\"stillPrompt\"]").prop("disabled", "${g.enhancing}").prop("ariaBusy",
+        "${g.enhancing}").prop("innerHTML", editor.enhance_label(g.enhancing))))
+    nodes.push(editor.html(".slot .seed", g.seed));
+    nodes.push(editor.html("#videos", g.tiles));
+    nodes.push(editor.html("#outcome", g.outcome))
+    nodes.push(editor.text(".slot .elsewhere summary", editor.elsewhere_label(a.gallery.elsewhere_count(d))))
+}

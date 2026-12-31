@@ -1,0 +1,43 @@
+namespace yarpod.ingest
+
+test "a pair of recorded files is matched by number, not listing order"(seed: u64, mut t: std.Tape) {
+    let n = 2 + t.pick(1000)
+    let files: Vec<ListedFile> = [
+        .{ path: "ian.mp4", size: 7 },
+        .{ path: "riverside_josh_raw-audio_$n.wav", size: 1 },
+        .{ path: "riverside_josh_raw-video-cfr_1.mp4", size: 2 },
+        .{ path: "riverside_josh_raw-video-cfr_$n.mp4", size: 3 },
+        .{ path: "riverside_josh_raw-audio_1.wav", size: 4 },
+    ]
+    let parts = scan(files)?
+    assert parts[0].takes.josh.pieces[1].sound == .Some("riverside_josh_raw-audio_$n.wav")
+    assert files_of(parts[0]).len() == 5
+}
+test "one recording under two names keeps the shorter one" {
+    let parts = scan([.{ path: "josh.mp4", size: 10 }, .{ path: "ian.mp4", size: 11 },
+        .{ path: "screenshare (1).mp4", size: 42, digest: .Some("same") }, .{ path: "screenshare.mp4", size: 42,
+            digest: .Some("same") }])?
+    assert parts[0].shares.len() == 1
+    assert parts[0].shares[0].id == "screenshare"
+}
+test "a negative delay clips or drops words at picture zero" {
+    let value = std.json.Value
+        .parse(
+        r#"{"version":1,"words":[{"text":"a","start":0,"end":1,"confidence":1},{"text":"b","start":0.9,"end":2,"confidence":1}]}"#)?
+    let words = words_of_transcript(value, -24, "words")?
+    assert words.len() == 1
+    assert words[0].text == "b" && words[0].start == 0.0 && words[0].end == 1.0
+}
+test "cache facts are ordered by UTF-16 and a rename changes their key" {
+    let a = ListedFile { path: "🚀", size: 1, mtime_ms: .Some(1.0) }
+    let b = ListedFile { path: "é", size: 1, mtime_ms: .Some(0.0) }
+    let key = cache_key_of("/ep1", [a.clone(), b.clone()])?
+    assert key == cache_key_of("/ep1", [b.clone(), a.clone()])?
+    assert key != cache_key_of("/ep2", [a, b])?
+}
+test "cache numeric formatting never changes numbers inside strings" {
+    assert yarpod.js.stringify<Vec<str>>(["1.0", "-12.0"]) == r#"["1.0","-12.0"]"#
+    assert yarpod.js.number(1.0) == "1"
+    assert yarpod.js.number(1e-6) == "0.000001"
+    assert yarpod.js.number(1e20) == "100000000000000000000"
+}

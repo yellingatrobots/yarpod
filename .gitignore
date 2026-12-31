@@ -4,6 +4,8 @@
 # A report still being written by a background agent.
 *.partial
 node_modules/
+# Disposable Git snapshots for differential comparisons.
+/.cache/
 .direnv/
 # The report `pnpm coverage` writes.
 coverage/

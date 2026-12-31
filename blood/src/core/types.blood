@@ -1,0 +1,185 @@
+namespace yarpod.core
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase")
+pub enum Host { Josh, Ian }
+pub const HOSTS: [Host; 2] = [.Josh, .Ian]
+pub fn Host.other(h: Host) -> Host { if h == .Josh { .Ian } else { .Josh } }
+pub fn Host.name(h: Host) -> str { if h == .Josh { "josh" } else { "ian" } }
+
+// Unlike frame counts, JS gives episode numbers and dimensions no upper
+// bound beyond Number.isInteger. Keep the whole value without narrowing it.
+pub type Whole = f64 where self >= 0.0 && self % 1.0 == 0.0
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Media {
+    pub path: str, pub frames: i64, pub width: Whole, pub height: Whole,
+    pub has_video: bool, pub has_audio: bool,
+}
+@derive(std.Json) pub struct Word { pub text: str, pub start: f64, pub end: f64, pub confidence: f64 }
+@derive(std.Json) pub struct Bleep { pub start: f64, pub end: f64, pub term: str }
+@derive(std.Json) pub struct Take {
+    pub host: Host, pub media: Media, pub words: Vec<Word>, pub bleeps: Vec<Bleep>, pub away: Vec<Range>,
+}
+@derive(std.Json) pub struct Takes { pub josh: Take, pub ian: Take }
+pub fn Takes.of(t: Takes, h: Host) -> view Take { if h == .Josh { t.josh } else { t.ian } }
+@derive(std.Json) pub struct ScreenShare { pub id: str, pub media: Media, pub active: Vec<Range> }
+@derive(std.Json) pub struct Part {
+    pub id: str, pub offset: i64, pub frames: i64, pub takes: Takes,
+    pub shares: Vec<ScreenShare>, pub claps: Vec<i64>,
+}
+pub fn Part.range(p: Part) -> Range { Range { start: p.offset, end: p.offset + p.frames } }
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct ShowAssets {
+    pub opening: Media, pub coding_opening: Option<Media>, pub closing: Media, pub transition_music: Media,
+}
+@derive(std.Json) pub struct Episode {
+    pub number: Whole, pub dir: str, pub frames: i64, pub parts: Vec<Part>, pub assets: ShowAssets,
+}
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase")
+pub enum Corner { TopLeft, TopRight, BottomLeft, BottomRight }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase")
+pub enum Preset { Overlay, Rail, Shelf, Loupe }
+@derive(Copy, std.Json) pub struct ShareView { pub zoom: f64, pub x: f64, pub y: f64 }
+@derive(std.Json) pub struct ShareLayout {
+    pub share: str, pub preset: Preset, pub corner: Corner,
+    @std.Json(rename: "view", omit_empty) pub placement: Option<ShareView> = .None,
+}
+@derive(std.Json) @std.Json(tag: "kind", rename_all: "camelCase")
+pub enum Layout {
+    TwoUp, Single { host: Host }, Share { @std.Json(flatten) data: ShareLayout },
+}
+@derive(Copy, std.Json) pub struct CoverLeg { pub host: Host, pub frames: i64 }
+@derive(Copy, std.Json) pub struct Cover {
+    pub before: CoverLeg, pub after: CoverLeg, @std.Json(omit_empty) pub offset: Option<i64> = .None,
+}
+@derive(std.Json) pub struct VoiceOver {
+    pub recorded: Media, pub finalized: Option<Media>, pub range: Range, pub offset: i64,
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Slot {
+    pub video: Option<Media> = .None, pub voice_over: Option<VoiceOver> = .None,
+    pub music_head_frames: i64 = MUSIC_HEAD_FRAMES_DEFAULT,
+    pub still: Option<str> = .None, pub model: Option<str> = .None, pub seconds: Option<i64> = .None,
+    pub still_prompt: str = "", pub motion_prompt: str = "",
+}
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Origin { Proposer, User }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Credits { Show, Coding }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Certainty { Certain, Judgment }
+@derive(std.Json) pub struct Base { pub id: str, pub origin: Origin = .User, pub reason: str = "" }
+@derive(std.Json) pub struct Container { @std.Json(flatten) pub base: Base, pub range: Range }
+@derive(Copy, Eq, std.Json) pub struct CutAudio {
+    @std.Json(rename: "in") pub stop: i64 = 0, @std.Json(rename: "out") pub start: i64 = 0,
+}
+@derive(Copy, Eq, std.Json) pub struct Audios { pub josh: CutAudio, pub ian: CutAudio }
+pub fn Audios.of(audio: Audios, host: Host) -> CutAudio { if host == .Josh { audio.josh } else { audio.ian } }
+@derive(std.Json) pub struct Segment {
+    @std.Json(flatten) pub base: Base, pub stop: i64, pub at: i64,
+    pub title: str, pub slot: Slot, pub audio: Audios,
+}
+@derive(std.Json) pub struct Cut {
+    @std.Json(flatten) pub base: Base, pub range: Range, pub cover: Option<Cover>,
+    pub certainty: Certainty, pub audio: Audios,
+}
+@derive(std.Json) pub struct Picture {
+    @std.Json(flatten) pub base: Base, pub range: Range, pub layout: Layout,
+    @std.Json(omit_empty) pub covers: Option<bool> = .None,
+}
+@derive(std.Json) pub struct Mute { @std.Json(flatten) pub base: Base, pub host: Host, pub range: Range }
+@derive(std.Json) pub struct Opening { @std.Json(flatten) pub base: Base, pub credits: Credits, pub title: str }
+@derive(std.Json) pub struct Closing { @std.Json(flatten) pub base: Base, pub slot: Slot }
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Art { @std.Json(flatten) pub base: Base, pub cover_prompt: str, pub thumbnail_prompt: str }
+@derive(std.Json) pub struct Chapter { pub title: str, pub segment: Option<str>, pub at: i64 }
+@derive(std.Json) pub struct Notes {
+    @std.Json(flatten) pub base: Base, pub summary: str, pub chapters: Vec<Chapter>, pub heard: Option<str>,
+}
+@derive(std.Json) @std.Json(tag: "kind", rename_all: "camelCase")
+pub enum Decision {
+    Show { @std.Json(flatten) data: Container },
+    ColdOpen { @std.Json(flatten) data: Container },
+    Segment { @std.Json(flatten) data: Segment },
+    Cut { @std.Json(flatten) data: Cut },
+    Picture { @std.Json(flatten) data: Picture },
+    Mute { @std.Json(flatten) data: Mute },
+    Opening { @std.Json(flatten) data: Opening },
+    Closing { @std.Json(flatten) data: Closing },
+    Art { @std.Json(flatten) data: Art },
+    Notes { @std.Json(flatten) data: Notes },
+}
+pub fn Decision.base(d: Decision) -> view Base {
+    match d {
+        .Show(x) => x.base,
+        .ColdOpen(x) => x.base,
+        .Segment(x) => x.base,
+        .Cut(x) => x.base,
+        .Picture(x) => x.base,
+        .Mute(x) => x.base,
+        .Opening(x) => x.base,
+        .Closing(x) => x.base,
+        .Art(x) => x.base,
+        .Notes(x) => x.base,
+    }
+}
+pub fn Decision.id(d: Decision) -> view str { d.base().id }
+pub fn Decision.slot(decision: Decision) -> Option<view Slot> {
+    match decision {
+        .Segment(segment) => .Some(segment.slot),
+        .Closing(closing) => .Some(closing.slot),
+        _ => .None,
+    }
+}
+pub fn Decision.with_slot(decision: Decision, move slot: Slot) -> Decision {
+    match decision {
+        .Segment(segment) => .Segment(Segment { slot, ..segment.clone() }),
+        .Closing(closing) => .Closing(Closing { slot, ..closing.clone() }),
+        _ => {
+            assert false;
+            return decision.clone()
+        },
+    }
+}
+pub fn Decision.kind(d: Decision) -> str {
+    match d {
+        .Show(_) => "show",
+        .ColdOpen(_) => "coldOpen",
+        .Segment(_) => "segment",
+        .Cut(_) => "cut",
+        .Picture(_) => "picture",
+        .Mute(_) => "mute",
+        .Opening(_) => "opening",
+        .Closing(_) => "closing",
+        .Art(_) => "art",
+        .Notes(_) => "notes",
+    }
+}
+
+// A timeline is on the output clock. A shifted picture still plays the
+// conversation at its unshifted frame; the sound does not follow the shift.
+@derive(std.Json) pub struct SignText { pub text: str, pub range: Range }
+@derive(std.Json) @std.Json(tag: "kind", rename_all: "camelCase")
+pub enum ShotSource {
+    Hosts { part: str, layout: Layout, start: i64, @std.Json(omit_empty) plays: Option<i64> },
+    Clip { media: Media, start: i64, @std.Json(omit_empty) sign: Option<SignText> },
+    Black,
+}
+@derive(std.Json) pub struct Shot { pub out: Range, pub source: ShotSource, pub decision: Option<str> }
+@derive(std.Json) @std.Json(tag: "kind", rename_all: "camelCase")
+pub enum SoundSource { Host { part: str, host: Host, start: i64 }, File { media: Media, start: i64 } }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase")
+pub enum SoundRole { Host, Opening, Closing, Music, Sting, VoiceOver }
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Sound {
+    pub out: Range, pub source: SoundSource, pub gain_db: i64 = 0, pub role: SoundRole,
+    pub decision: Option<str>, @std.Json(omit_empty) pub silent: Vec<Range> = [],
+}
+@derive(std.Json) pub struct Marker { pub decision: str, pub kind: str, pub out: i64 }
+@derive(std.Json) pub struct Timeline {
+    pub frames: i64, pub shots: Vec<Shot>, pub sounds: Vec<Sound>, pub markers: Vec<Marker>,
+}
+@derive(std.Json) pub struct TurnWord { pub text: str, pub range: Range }
+@derive(std.Json) pub struct Turn { pub host: Host, pub range: Range, pub words: Vec<TurnWord> }
+@derive(std.Json) pub struct HostPeaks { pub josh: Vec<f64>, pub ian: Vec<f64> }
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Peaks { pub frames_per_peak: i64, pub hosts: HostPeaks }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Stream { Video, Audio }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Quality { Preview, Final }
+@derive(Copy, std.Json) pub struct ChunkRequest { pub range: Range, pub kind: Stream, pub quality: Quality }

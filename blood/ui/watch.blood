@@ -1,0 +1,167 @@
+namespace editor
+
+fn shot_label(s: State, out: i64) -> str {
+    let .Some(shot) = s.shot(out) else { return "" }
+    match shot.source {
+        .Black => "Black",
+        .Hosts { layout, .. } => layout_name(layout),
+        .Clip { .. } => if shot.decision is .Some(id) && s.decision(id) is .Some(d) { name_of(d) } else { "Insert" },
+    }
+}
+fn upcoming(s: State, out: i64) -> Option<view yarpod.core.Marker> {
+    let best = std.i64.MAX;
+    let index = s.timeline.markers.len()
+    for i in 0..s.timeline.markers.len() {
+        let m = s.timeline.markers[i]
+        if m.kind != "mute" && out < m.out && m.out < best {
+            best = m.out;
+            index = i
+        }
+    }
+    if index == s.timeline.markers.len() { .None } else { .Some(s.timeline.markers[index]) }
+}
+fn next_button(selector: str, s: State, out: i64) -> web.Node {
+    let button = bind(selector)
+    if upcoming(s, out) is .Some(m) && s.decision(m.decision) is .Some(d) {
+        let secs = (m.out - out + 23) / 24
+        let countdown = if secs < 60 { "${secs}s" } else { "${secs/60}m ${secs%60}s" }
+        let near = if secs <= 5 { " near" } else { "" }
+        let body = "Up next ${icon(d.kind())}<b>${esc(name_of(d))}</b> <span>in $countdown</span> <kbd>N</kbd>"
+        return .El(button.class("upcoming ${d.kind()}$near").prop("disabled", "false").prop("innerHTML", body))
+    }
+    .El(button.class("upcoming ").prop("disabled", "true").prop("innerHTML", "End of show"))
+}
+@derive(Copy) struct Flag { x: f64, decision: u64, out: i64 }
+fn flags(s: State, v: Viewport) -> str {
+    let flags: Vec<Flag> = []
+    for j in ordered(s) {
+        let .Some(out) = s.marker(s.decisions[j].id()) else { continue }
+        let x = v.position(out.to_f64())
+        if x >= 0.0 && x < 1.0 { flags.push(.{ x: x * 100.0, decision: j, out }) }
+    }
+    let body = ""
+    for i in 0..flags.len() {
+        let x = flags[i].x;
+        let d = s.decisions[flags[i].decision]
+        let next = if i + 2 < flags.len() { flags[i + 2].x } else { 100.0 }
+        let prev = if i >= 2 { flags[i - 2].x } else { 0.0 }
+        let flip = if x > 90.0 { "flip" } else { "" }
+        let width = if x > 90.0 { (x - prev) / 2.0 } else if next > 90.0 &&
+            i + 2 < flags.len() { (next - x) / 2.0 } else { next - x }
+        let name = esc(name_of(d))
+        body
+            .push(
+            "<button data-act='select' data-id=\"${esc(d.id().to_owned())}\" class='flag ${d.kind()} $flip' style='left:${num(x)}%;--flag-row:${i%2};--space:${num(width)}cqw' title=\"$name · ${clock(flags[i].out)}\"><span>${icon(d.kind())}<em>$name</em></span></button>")
+    }
+    body
+}
+fn history_button(key: str, name: str, shortcut: str, what: Option<str>) -> web.Node {
+    let title = if what is .Some(item) { "$name: $item ($shortcut)" } else { "Nothing to $key" }
+    .El(bind("header [data-act=$key]").with("title", title).prop("disabled", "${what.is_none()}"))
+}
+fn loop_button(on: bool) -> str { if on { "${icon("loop")}Stop loop" } else { "${icon("loop")}Loop edit" } }
+fn Editor.watch(a: Editor, s: State, p: yarpod.core.Place, mut nodes: Vec<web.Node>) {
+    let board = p.open.page == .Review
+    nodes.push(attr("header [data-act=watch]", "aria-pressed", "${!board}"));
+    nodes.push(attr("header [data-act=review]", "aria-pressed", "$board"))
+    nodes.push(attr("header [data-act=script]", "aria-pressed", "${p.open.script}"))
+    nodes.push(history_button("undo", "Undo", "Ctrl+Z", s.history.undo));
+    nodes.push(history_button("redo", "Redo", "Ctrl+Shift+Z", s.history.redo))
+    if a.state is .Some(show) {
+        nodes.push(text("#rail .count", "${ordered(show).len()}"));
+        a.decisions(show, board, mut nodes)
+    }
+    let out = a.player.out;
+    let v = a.viewport
+    nodes.push(text("#bug", shot_label(s, out)));
+    nodes.push(text("#total", "/ ${clock(s.timeline.frames)}"))
+    nodes.push(next_button("#program .upcoming", s, out));
+    nodes.push(next_button("#script .upcoming", s, out))
+    nodes.push(html("#play", icon(if a.player.rate == 0 { "play" } else { "pause" })))
+    nodes.push(html("[data-act=mute]", icon(if a.player.muted { "mute" } else { "audio" })))
+    nodes.push(.El(bind(".transport [data-act=loop]").prop("innerHTML", loop_button(a.player.looping)).prop("class.on",
+        "${a.player.looping}")))
+    nodes.push(text("#rate", if a.player.rate is 0 | 1 { "" } else { "${a.player.rate}×" }))
+    let x = v.position(out.to_f64())
+    nodes.push(.El(bind("#needle").prop("hidden", "${x<0.0 || x>=1.0}").prop("style.left", "${num(x*100.0)}%")))
+    nodes.push(html("#flags", flags(s, v)))
+    nodes.push(text("[data-act=fit]",
+        if v.span == s.timeline.frames
+        .to_f64() { "Fit" } else { "${std.text.fmt_f64_fixed(s.timeline.frames.to_f64()/v.span,1)}×" }))
+    nodes.push(prop("[data-act=follow]", "class.on", "${a.follow}"))
+    nodes.push(text("#bleep-help",
+        if a.bleeps.is_empty() { "No bleeps in this episode." } else { "Click ♪ to hear a bleep." }))
+    if a.transcript is .Some(t) && a.turns is .Some(turns) {
+        let at = s.source(out)
+        nodes.push(html("#captions", t.caption(turns, at)))
+    }
+    if a.tracks is .Some(t) { t.draw(p.preferences, mut nodes) }
+}
+fn marked(p: yarpod.core.Place) -> Option<yarpod.core.Range> {
+    let m = p.marks?
+    .Some(yarpod.core.range(m.start, m.end?))
+}
+fn still(s: State, out: i64) -> str {
+    "<img loading='lazy' src='/api/frame?out=$out&amp;width=320&amp;rev=${s.revision}' alt=\"${esc(shot_label(s,out))}\">"
+}
+fn new_row(s: State, key: str, board: bool, at: i64) -> str {
+    let title = if key == "opening" { "Opening" } else { "Closing" }
+    if board {
+        let hint = if key == "opening" { "Show credits · change them" } else { "Make a video for the ending" }
+        return "<button class='card $key' data-act='$key'><span class='film'>${still(s,at)}</span>\n      <b>${icon(key)}<span>$title</span></b><small>$hint</small></button>"
+    }
+    let hint = if key == "opening" { "Show credits · or a coding episode’s" } else {
+        "Stock credits · make a video for the ending" }
+    "<article class='$key'><button class='item' data-act='$key'><span class='symbol'>${icon(key)}</span>\n      <span><b>$title</b><small>$hint</small></span>${icon("plus")}</button></article>"
+}
+fn opening_place(s: State, list: [u64]) -> Option<u64> {
+    if list.any({ i => s.decisions[i] is .Opening(_) }) { return .None }
+    let opening = s.opening()?.out.start
+    list.find_index({ i => !(s.decisions[i] is .ColdOpen(_)) &&
+            (s.marker(s.decisions[i].id()) ?? std.i64.MAX) >= opening })
+}
+fn Editor.decisions(a: Editor, s: State, board: bool, mut nodes: Vec<web.Node>) {
+    let list = ordered(s, a.current)
+    let body = "";
+    let stack = "";
+    let number = 0u64
+    let opening = opening_place(s, list)
+    for i in 0..list.len() {
+        let d = s.decisions[list[i]];
+        let id = esc(d.id().to_owned());
+        let kind = d.kind()
+        let out = s.marker(d.id());
+        let active = d.id() == a.current
+        let css = if active { "active" } else { "" };
+        let name = esc(name_of(d));
+        let glyph = icon(kind)
+        let stamp = if out is .Some(n) { clock(n) } else { "Not in show" }
+        if opening == .Some(i) && s.opening() is .Some(clip) { body.push(new_row(s, "opening", board, clip.out.start)) }
+        if board {
+            let image = if out is .Some(n) { still(s, std.num.min(n, s.timeline.frames - 1)) } else { "Not in show" }
+            let index = if i < 9 { "0${i+1}" } else { "${i+1}" }
+            let time = if out.is_some() { "<span class='stamp'>$stamp</span>" } else { "" }
+            body
+                .push(
+                "<button class='card $kind $css' data-act='select' data-id=\"$id\">\n      <span class='film'>$image<span class='number'>$index</span>\n      $time</span>\n      <b>$glyph<span>$name</span></b><small>${description(d)}</small></button>")
+            if active {
+                number = i + 1
+                stack =
+                    "<article class='$kind'><div class='heading'><span class='symbol'>$glyph</span><h2>$name</h2><span class='grow'></span><button data-act='previous' aria-label='Previous decision'>${icon("left")}</button><button data-act='next' aria-label='Next decision'>${icon("right")}</button></div>${a.inspector(s,d,true)}</article>"
+            }
+        } else {
+            let arrow = icon(if active { "down" } else { "right" })
+            let inspect = if active { a.inspector(s, d, false) } else { "" }
+            body
+                .push(
+                "<article class='$kind $css'>\n      <button class='item' data-act='select' data-id=\"$id\"><span class='symbol'>$glyph</span>\n      <span><b>$name</b><small>$stamp · ${description(d)}</small></span>\n      $arrow</button>$inspect</article>")
+        }
+    }
+    if !s.decisions.any({ d => d is .Closing(_) }) { body.push(new_row(s, "closing", board, s.timeline.frames - 1)) }
+    if board {
+        nodes.push(text("#shelf .count", "$number / ${list.len()}"));
+        nodes.push(html("#strip", body))
+    }
+    nodes.push(.El(bind("#stack").when("mouseover", "mouseover").when("mouseout", "mouseout").prop("styledHTML",
+        if board { stack } else { body })))
+}

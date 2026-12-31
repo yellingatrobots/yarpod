@@ -1,0 +1,38 @@
+namespace editor
+
+// A cover uses the plush figures; every other still uses the normal cast.
+// Compare the names as spoken, not filenames: Ian also answers to Foz.
+@derive(std.Json) struct Character { name: str }
+@derive(std.Json) struct Casts { normal: Vec<Character> = [], plushies: Vec<Character> = [] }
+fn names_in(prompt: str, cast: [Character]) -> Vec<str> {
+    if cast.is_empty() { return [] }
+    let names = [c.name.clone() for c in cast]
+    [yarpod.core.called_name(names[i]) for i in yarpod.core.characters_in(prompt, names)]
+}
+fn conjunction(names: Vec<str>) -> str {
+    let n = names.len()
+    if n == 0 { return "" }
+    if n == 1 { return names[0].clone() }
+    if n == 2 { return "${names[0]} and ${names[1]}" }
+    "${std.text.join(names.slice(0,n-1),", ")}, and ${names[n-1]}"
+}
+fn cast_line(prompt: str, cast: [Character], other: [Character], kind: str) -> str {
+    let found = names_in(prompt, cast)
+    let lacking = [name for name in move names_in(prompt, other) if !found.contains(name)]
+    let said: Vec<str> = []
+    let limit = yarpod.core.STILL_REFERENCES_MAX
+    if found.len().to_i64() > limit { said.push("${conjunction(found)}: name at most $limit characters.") }
+    else if !found.is_empty() { said.push("Uses the pictures of ${conjunction(found)}.") }
+    if !lacking.is_empty() { said.push("There is no $kind of ${conjunction(lacking)}: drawn from your words.") }
+    if !said.is_empty() || cast.is_empty() { return std.text.join(said, " ") }
+    let names: Vec<str> = []
+    for c in cast {
+        let name = yarpod.core.called_name(c.name)
+        if !names.contains(name) { names.push(move name) }
+    }
+    "Name a character to use his picture: ${conjunction(names)}."
+}
+fn Casts.line(c: Casts, prompt: str, group: str) -> str {
+    if group == "plushies" { cast_line(prompt, c.plushies, c.normal, "plushie") }
+    else { cast_line(prompt, c.normal, c.plushies, "picture") }
+}

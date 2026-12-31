@@ -1,0 +1,72 @@
+namespace yarpod.core
+
+pub fn muted_ranges(ds: Vec<Decision>, host: Host) -> Vec<Range> {
+    let spans: Vec<Range> = []
+    for d in ds { if d is .Mute(m) && m.host == host { spans.push(m.range) } }
+    spans.sort_by_key { r => r.start }
+    let result: Vec<Range> = []
+    for r in spans {
+        let n = result.len()
+        if n > 0 && r.start <= result[n - 1].end {
+            result[n - 1].end = std.num.max(result[n - 1].end, r.end)
+        } else { result.push(r) }
+    }
+    result
+}
+
+@derive(std.Json) pub struct JoinedMute { pub mute: Decision, pub gone: Vec<str> }
+pub fn joined_mute(ds: Vec<Decision>, asked: Mute) -> JoinedMute {
+    let mute = asked.clone()
+    let gone: Vec<str> = []
+    let seen = Set.new<str>()
+    // Each wave takes only the mutes touching the range at its start. The
+    // order of ids in the event is observable. Each pass removes at least one.
+    for _ in 0..ds.len() {
+        let before = mute.range
+        let n = gone.len()
+        for d in ds {
+            let .Mute(m) = d else { continue }
+            if m.base.id == asked.base.id || m.host != asked.host { continue }
+            if m.range.start > before.end || before.start > m.range.end { continue }
+            if !seen.insert(m.base.id.clone()) { continue }
+            gone.push(m.base.id.clone())
+            mute.range.start = std.num.min(mute.range.start, m.range.start)
+            mute.range.end = std.num.max(mute.range.end, m.range.end)
+        }
+        if gone.len() == n { break }
+    }
+    JoinedMute { mute: .Mute(mute), gone }
+}
+
+pub struct Muted { pub josh: Vec<Range>, pub ian: Vec<Range> }
+// A mute does not split a sound. The cut controls must still find its edges.
+pub fn with_mutes(episode: Episode, mut sound: Sound, muted: Muted) {
+    let .Host { part, host, start } = sound.source else { return }
+    let .Some(i) = episode.parts.find_index({ p => p.id == part }) else {
+        assert false;
+        return
+    }
+    let source = episode.parts[i].offset + start
+    let heard = range(source, source + sound.out.length())
+    let spans = if host == .Josh { muted.josh } else { muted.ian }
+    for r in spans {
+        if heard.intersect(r) is .Some(both) {
+            let shift = sound.out.start - source
+            sound.silent.push(range(both.start + shift, both.end + shift))
+        }
+    }
+}
+
+pub fn audible_ranges(sound: Sound, window: Range) -> Vec<Range> {
+    let .Some(within) = sound.out.intersect(window) else { return [] }
+    let result: Vec<Range> = []
+    let start = within.start
+    for silent in sound.silent {
+        if silent.end <= start { continue }
+        if within.end <= silent.start { break }
+        if start < silent.start { result.push(range(start, silent.start)) }
+        start = silent.end
+    }
+    if start < within.end { result.push(range(start, within.end)) }
+    result
+}

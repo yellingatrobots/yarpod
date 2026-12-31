@@ -1,0 +1,20 @@
+namespace yarpod.core
+
+pub const ART_ID: str = "art"
+pub const NOTES_ID: str = "notes"
+
+pub fn empty_art() -> Decision {
+    .Art(Art { base: Base { id: ART_ID }, cover_prompt: "", thumbnail_prompt: "" })
+}
+pub fn empty_notes() -> Decision {
+    .Notes(Notes { base: Base { id: NOTES_ID }, summary: "", chapters: [], heard: .None })
+}
+pub fn default_opening(id: str) -> Decision {
+    .Opening(Opening { base: Base { id: id.clone() }, credits: .Show, title: "" })
+}
+pub fn default_decisions(episode: Episode) -> Vec<Decision> {
+    let base = Base { id: "show", origin: .Proposer, reason: "The whole recording, until someone decides otherwise." }
+    [.Show(Container { base, range: range(0, episode.frames) })]
+}
+pub fn empty_slot() -> Slot { Slot {} }
+pub fn default_cut_audio() -> Audios { Audios { josh: CutAudio {}, ian: CutAudio {} } }

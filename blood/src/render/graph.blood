@@ -1,0 +1,89 @@
+namespace yarpod.render
+
+// A plan is destination-free. Only the cache chooses where to put it.
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Extension { Mp4, Jpg }
+pub fn Extension.name(e: Extension) -> str { if e == .Mp4 { "mp4" } else { "jpg" } }
+@derive(std.Json) pub struct Check { pub label: str, pub path: str, pub range: yarpod.core.Range }
+@derive(std.Json) pub struct Plan {
+    pub args: Vec<str>, pub paths: Vec<str>, pub extension: Extension, pub sounds: Vec<Check>, pub frames: i64,
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Stamp { pub size: str, pub mtime_ns: str }
+
+pub fn cache_key(plan: Plan, stamps: Map<str, Stamp>) -> str fails { yarpod.core.AssertionError } {
+    let inputs: Vec<Vec<str>> = []
+    for path in plan.paths {
+        let .Some(s) = stamps.get_view(path) else { fail yarpod.core.assertion("missing file stamp for $path") }
+        inputs.push([s.size.clone(), s.mtime_ns.clone()])
+    }
+    let identity = "[${std.json.encode(plan.args)},${std.json.encode(inputs)}]"
+    let bytes = std.text.into_bytes(move identity)
+    std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+}
+
+priv const PREROLL: i64 = 3
+priv const PCM_STEP: i64 = yarpod.core.FRAME_RATE / 2
+pub const FIRST_PCM_SEEK_FRAME: i64 = PCM_STEP + PREROLL
+priv struct Graph {
+    paths: Vec<str> = [], inputs: Vec<str> = [], filters: Vec<str> = [], checks: Vec<Check> = [],
+    input_count: u64 = 0, pcm: Vec<str> = [],
+}
+priv struct Input { label: str, lead: i64 }
+priv fn seconds(n: i64) -> str {
+    if n % yarpod.core.FRAME_RATE == 0 { return "${n / yarpod.core.FRAME_RATE}" }
+    std.json.encode(yarpod.core.frame_to_seconds(n))
+}
+priv fn input(mut g: Graph, m: yarpod.core.Media, stream: yarpod.core.Stream, start: i64, frames: i64) -> Input
+    fails { yarpod.core.AssertionError } {
+    let video = stream == .Video
+    let kind = if video { "v" } else { "a" }
+    if !m.path.starts_with("/") { fail yarpod.core.assertion("expected absolute path: ${m.path}") }
+    if start < 0 { fail yarpod.core.assertion("invalid source frame $start") }
+    if (video && !m.has_video) || (!video &&
+        !m.has_audio) { fail yarpod.core.assertion("missing $kind stream in ${m.path}") }
+    // Even -ss 0 can drop a priming packet. Only PCM can seek without
+    // changing the samples, at multiples of half a second even at 44.1 kHz.
+    let step = if video { 3i64 } else { PCM_STEP }
+    let seek = if video || g.pcm.contains(m.path) { std.num.max(0, start - PREROLL) / step * step } else { 0i64 }
+    let lead = start - seek
+    if !g.paths.contains(m.path) { g.paths.push(m.path.clone()) }
+    g.inputs.append_move(["-threads", "3"])
+    // A share's colour properties may appear late. Reinitialising filters
+    // then would restart trim/concat on streams that have already ended.
+    if video { g.inputs.append_move(["-reinit_filter", "0"]) }
+    if seek > 0 || video { g.inputs.append_move(["-ss", seconds(seek)]) }
+    g.inputs.append_move(["-t", seconds(lead + frames + 3), "-i", m.path.clone()])
+    let label = "[${g.input_count}:$kind:0]"
+    g.input_count += 1
+    Input { label, lead }
+}
+priv fn filter(mut g: Graph, expression: str) -> str {
+    let label = "[f${g.filters.len()}]"
+    g.filters.push("$expression$label")
+    label
+}
+priv fn read_picture(mut g: Graph, media: yarpod.core.Media, start: i64, frames: i64) -> str
+    fails { yarpod.core.AssertionError } {
+    let src = input(mut g, media, .Video, start, frames)?
+    filter(mut g,
+        "${src.label}fps=${yarpod.core.FRAME_RATE}:start_time=0,trim=start_frame=${src.lead}:end_frame=${src.lead + frames},setpts=PTS-STARTPTS")
+}
+// A silent anchor would hide short audio. Send the last sample of each
+// source to a separate stream so -abort_on can detect it being missing.
+priv fn checked_sound(mut g: Graph, expression: str, path: str, source: yarpod.core.Range) -> str {
+    let check = "[check${g.checks.len()}]"
+    let track = filter(mut g, "$expression,asplit=2$check")
+    let last = source.length() * yarpod.core.SAMPLES_PER_FRAME - 1
+    let label = filter(mut g, "${check}atrim=start_sample=$last,asetpts=N/SR/TB")
+    g.checks.push(Check { label, path: path.clone(), range: source })
+    track
+}
+priv fn output(move g: Graph, label: str, frames: i64, move codec: Vec<str>, extension: Extension) -> Plan {
+    let args: Vec<str> = ["-filter_complex_threads", "2"]
+    args.append_move(g.inputs)
+    args.append_move(["-filter_complex", std.text.join(g.filters, ";")])
+    for check in g.checks { args.append_move(["-map", check.label.clone()]) }
+    if !g.checks.is_empty() { args.append_move(["-f", "null", "-"]) }
+    args.append_move(["-map", label.clone()])
+    args.append_move(move codec)
+    Plan { args, paths: g.paths, extension, sounds: g.checks, frames }
+}

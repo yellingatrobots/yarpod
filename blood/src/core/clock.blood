@@ -1,0 +1,37 @@
+namespace yarpod.core
+
+@derive(Show) pub struct ClockError { pub message: str }
+pub fn played_start(start: i64, plays: Option<i64>) -> i64 { plays ?? start }
+pub fn shot_start(parts: [Part], shot: Shot) -> Option<i64> fails { ClockError } {
+    start_with(shot, { name => offset_of(parts, name) })?
+}
+priv fn offset_of(parts: [Part], name: str) -> Option<i64> {
+    for p in parts { if p.id == name { return .Some(p.offset) } }
+    .None
+}
+// The browser gets offsets but no takes. Both projections use one clock.
+pub fn start_with(shot: Shot, offset: str -> Option<i64>) -> Option<i64> fails { ClockError } {
+    let .Hosts { part, start, plays, .. } = shot.source else { return .None }
+    if offset(part) is .Some(at) { return .Some(at + played_start(start, plays)) }
+    fail ClockError { message: "Unknown part: $part" }
+}
+// Inside a cut the next source frame to play wins. Output order alone
+// cannot tell us which it is: a cold open can have been recorded last.
+pub fn out_at_or_after(parts: [Part], timeline: Timeline, source: i64) -> i64 fails { ClockError } {
+    out_with(timeline, source, { name => offset_of(parts, name) })?
+}
+pub fn out_with(timeline: Timeline, source: i64, offset: str -> Option<i64>) -> i64 fails { ClockError } {
+    let nearest = std.i64.MAX
+    let next: Option<i64> = .None
+    let last = 0i64
+    for shot in timeline.shots {
+        let .Some(start) = start_with(shot, offset)? else { continue }
+        if start <= source && source < start + shot.out.length() { return shot.out.start + source - start }
+        if source < start && start < nearest {
+            nearest = start;
+            next = .Some(shot.out.start)
+        }
+        last = shot.out.end
+    }
+    next ?? std.num.min(last, timeline.frames - 1)
+}

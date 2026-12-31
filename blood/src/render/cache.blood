@@ -1,0 +1,158 @@
+namespace yarpod.render
+
+pub const DEFAULT_LIMIT_BYTES: i64 = 20_000_000_000
+pub const MAX_SAFE: i64 = 9_007_199_254_740_991
+priv const SCRATCH_AGE_NS: i64 = 86_400_000_000_000
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Cached { pub path: str, pub render_ms: u64 }
+priv struct Entry { path: str, bytes: i64, modified: i64 }
+priv fn cache_entry(name: str) -> bool {
+    name.len() == 68 && (name.ends_with(".mp4") || name.ends_with(".jpg")) && std.enc.is_lower_hex(name[0..64])
+}
+priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.starts_with("/") { return std.path.normalize(path) }
+    std.path.normalize(std.path.join(std.sys.Fs.resolve(".")?, path))
+}
+priv fn private_dir(parent: str, prefix: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let seed = std.sys.Fs.temp_seed(prefix)
+    for i in 0..128 {
+        let path = std.path.join(parent, "$prefix${seed.0}-${seed.1}-$i")
+        try { std.sys.Fs.create_dir_mode(path, 448)? } catch {
+            std.sys.IoError { kind: .Exists, .. } => continue,
+            other => fail other,
+        }
+        return path
+    }
+    fail std.sys.io(.Exists, parent)
+}
+priv fn info(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { .Some(std.sys.Fs.lstat(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        other => fail other,
+    }
+}
+priv fn touch(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // atime may be disabled or coalesced by the filesystem.
+    std.sys.Fs.set_times_nofollow(path, .Now, .Now)?
+}
+priv fn hit(path: str) -> bool needs { std.sys.Fs } fails { RenderError, std.sys.IoError } {
+    let .Some(s) = info(path)? else { return false }
+    if s.kind != .File || s.len == 0 { fail RenderError { message: "invalid render cache entry: $path" } }
+    try { touch(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false,
+        other => fail other,
+    }
+    true
+}
+priv fn evict(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        other => fail other,
+    }
+}
+priv fn inspect(dir: str, name: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !name.starts_with(".render-") && !cache_entry(name) { return .None }
+    // A sibling may have finished and removed its scratch meanwhile.
+    info(std.path.join(dir, name))?
+}
+priv fn make_room(dir: str, available: i64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let cutoff = std.sys.Clock.wall().ns - SCRATCH_AGE_NS
+    let entries: Vec<Entry> = []
+    let space = available
+    let names = std.sys.Fs.list(dir)?
+    // Only the inspections overlap. Keep cleanup and eviction under the
+    // admission lock in directory order, including ties on modification time.
+    let stats = std.tasks.par_map(names.view_of()) { entry => try inspect(dir, entry.name) }
+    for index in 0..names.len() {
+        let .Some(file) = stats[index].clone()? else { continue }
+        let name = names[index].name
+        let path = std.path.join(dir, name)
+        if name.starts_with(".render-") {
+            if file.kind == .Dir && file.modified.ns < cutoff { std.sys.Fs.remove_tree(path)? }
+        } else if file.kind == .File {
+            space -= file.len.to_i64()
+            entries.push(Entry { path, bytes: file.len.to_i64(), modified: file.modified.ns })
+        }
+    }
+    if space >= 0 { return }
+    entries.sort_by_key { e => e.modified }
+    for e in entries {
+        evict(e.path)?
+        space += e.bytes
+        if space >= 0 { return }
+    }
+    assert space >= 0
+}
+priv fn stamps_of(paths: Vec<str>) -> Map<str, Stamp> needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError,
+    RenderError } {
+    let stamps = Map.new<str, Stamp>()
+    let stats = std.tasks.par_map(paths.view_of()) { path => try std.sys.Fs.stat_follow_os(std.path.OsPath
+            .from_str(path)) }
+    for index in 0..paths.len() {
+        let path = paths[index]
+        let s = try { stats[index].clone()? } catch {
+            std.sys.IoError { kind: .NotFound,
+                .. } => fail RenderError { message: "ENOENT: no such file or directory, stat '$path'" },
+            other => fail other,
+        }
+        stamps.insert(path.clone(), Stamp { size: "${s.len}", mtime_ns: "${s.modified.ns}" })
+    }
+    stamps
+}
+// The directory serializes hits and admissions, not encoding. A live
+// encoder locks its scratch directory. Drop the admission lock before
+// waiting for it, then recheck the published entry, even across processes.
+priv fn wait_pending(gate: std.os.Fd, scratch: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let owner = try { std.sys.Fs.open(scratch, .ReadNonBlockNoFollow)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return true,
+        other => fail other,
+    }
+    defer std.sys.Fs.close_quiet(move owner)
+    try { std.sys.Fs.lock(owner, .ExclusiveNonBlocking)? } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => {
+            std.sys.Fs.lock(gate, .Unlock)?
+            std.sys.Fs.lock(owner, .Shared)?
+            return true
+        },
+        other => fail other,
+    }
+    false
+}
+pub fn cached(plan: Plan, cache_dir: str, limit: i64, render: str -> Result<(), RenderError>) -> Cached
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, RenderError,
+    yarpod.core.AssertionError } {
+    if limit <= 0 || limit > MAX_SAFE { fail yarpod.core.assertion("invalid cache limit: $limit") }
+    let key = cache_key(plan, stamps_of(plan.paths)?)?
+    let dir = absolute(cache_dir)?
+    let name = "$key.${plan.extension.name()}"
+    let path = std.path.join(dir, name)
+    std.sys.Fs.make_dir_all(dir)?
+    let gate = std.sys.Fs.open(dir, .Read)?
+    defer std.sys.Fs.close_quiet(move gate)
+    loop {
+        std.sys.Fs.lock(gate, .Exclusive)?
+        if hit(path)? { return Cached { path, render_ms: 0 } }
+        let scratch = std.path.join(dir, ".render-$key")
+        if info(scratch)? is .Some(s) {
+            if s.kind == .Dir && wait_pending(gate, scratch)? { continue }
+            // Never adopt a leftover or a directory we didn't make.
+            scratch = private_dir(dir, ".render-")?
+        } else { std.sys.Fs.create_dir_mode(scratch, 448)? }
+        defer std.sys.Fs.remove_tree(scratch)?
+        let owner = std.sys.Fs.open(scratch, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move owner)
+        std.sys.Fs.lock(owner, .Exclusive)?
+        std.sys.Fs.lock(gate, .Unlock)?
+        let temp = std.path.join(scratch, name)
+        let start = std.sys.Clock.now()
+        render(temp)?
+        let bytes = std.sys.Fs.stat(temp)?.len.to_i64()
+        if bytes > limit { fail RenderError { message: "render of $bytes bytes exceeds cache limit of $limit" } }
+        std.sys.Fs.lock(gate, .Exclusive)?
+        make_room(dir, limit - bytes)?
+        touch(temp)?
+        std.sys.Fs.rename(temp, path)?
+        let ms = (std.sys.Clock.now() - start + 500000) / 1000000
+        return Cached { path, render_ms: std.num.max(1u64, ms) }
+    }
+}

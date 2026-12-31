@@ -1,0 +1,169 @@
+namespace yarpod.generate
+
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct VideoRequest {
+    pub model_id: str, pub still: str, pub motion_prompt: str, pub seconds: i64, pub out_dir: str, pub name: str,
+    pub label: Option<str> = .None,
+}
+@derive(Copy, std.Json) @std.Json(rename_all: "camelCase") pub enum Stage { Submit, Execution }
+@derive(std.Json) @std.Json(tag: "kind", rename_all: "camelCase") pub enum VideoOutcome {
+    Accepted { modelId: str, file: str, credits: f64 }, Refused { modelId: str, stage: Stage, words: str },
+}
+@derive(std.Json) pub struct Reserved { pub reservation: str, pub credits: f64 }
+// Acknowledgement from the caller is a barrier: nothing is sent, and no wait
+// begins, until the corresponding durable record has succeeded.
+pub enum Notice {
+    Entry { entry: LedgerEntry }, Submitting, Submitted { id: str, credits: f64 }, Waiting { ms: i64 },
+}
+priv fn over(message: str) -> Failure { .{ error: "VideoOverError", message: message.clone() } }
+pub fn is_model_refusal(words: str) -> bool {
+    let lower = std.text.ascii_lower_str(words)
+    for key in ["sensitive", "policy", "policies", "moderat", "safety", "prohibit", "not allowed", "not permitted",
+        "celebrit", "public figure", "likeness", "copyright", "flagged", "blocked", "nsfw", "violat", "inappropriate",
+        "harmful"] {
+        if lower.contains(key) { return true }
+    }
+    for who in ["person", "people", "human"] {
+        if lower.contains("real$who") || lower.contains("real $who") || lower.contains("real-$who") { return true }
+    }
+    false
+}
+pub fn check_video_request(c: Catalogue, r: VideoRequest) -> view VideoModel from { c } fails { Failure } {
+    let m = model_of(c, r.model_id)?
+    if r.seconds != 8 && r.seconds != 10 &&
+        r.seconds != 12 { fail problem("a video is 8 or 12 seconds, not ${r.seconds}") }
+    if !m.seconds.contains(r.seconds) { fail problem("${m.name} does not make ${r.seconds} s videos") }
+    if r.motion_prompt.trim() == "" { fail problem("the motion prompt is empty") }
+    if !bare_stem(r.name) { fail problem("a name is letters, digits, _ and -: \"${r.name}\"") }
+    m
+}
+pub fn reserve_video(c: Catalogue, m: VideoModel, r: VideoRequest, mut ledger: Ledger, watch: Notice -> Result<(),
+    Failure>) -> Reserved needs { std.sys.Clock } fails { Failure } {
+    let cost = price_of(c, m, r.seconds, std.time.format_rfc3339(std.sys.Clock.wall()))?
+    let label = r.label.clone() ?? r.name.clone()
+    let reservation = ledger.reserve("${m.id}/$label", cost.guardCredits) { e => watch(.Entry(e.clone())) }?
+    .{ reservation, credits: cost.guardCredits }
+}
+priv fn sleep(ms: i64, watch: Notice -> Result<(), Failure>) needs { std.sys.Clock } fails { Failure } {
+    watch(.Waiting(ms))?
+    std.sys.Clock.sleep(std.time.millis(ms))
+}
+@derive(Copy) priv enum End { Succeeded, Stopped, Unknown }
+priv struct Cancelled { end: End, words: str }
+priv fn give_up(id: str, watch: Notice -> Result<(), Failure>) -> Cancelled needs { VideoClient, std.sys.Clock }
+    fails { Failure } {
+    try { VideoClient.cancel(id)? } catch {
+        e => return Cancelled { end: .Unknown, words: "CANCELLING FAILED, cancel job $id by hand: ${e.message}" }
+    }
+    let last = "it still runs"
+    for i in 0..3 {
+        match try VideoClient.status(id) {
+            .Ok(s) => match s.state {
+                .Succeeded => return Cancelled { end: .Succeeded, words: "it had ended with a video" },
+                .Failed => return Cancelled { end: .Stopped, words: "it was cancelled" },
+                .Running => (),
+            },
+            .Err(e) => last = e.message,
+        }
+        if i < 2 { sleep(5000, watch)? }
+    }
+    .{ end: .Unknown, words: "it was told to stop, and Comfy does not say that job $id did: $last" }
+}
+priv fn abandon(id: str, why: str, kind: str, watch: Notice -> Result<(), Failure>) -> Option<str>
+    needs { VideoClient, std.sys.Clock } fails { Failure } {
+    let result = give_up(id, watch)?
+    if result.end is .Succeeded { return .None }
+    let error = if result.end is .Stopped { kind.clone() } else { "Error" }
+    fail Failure { error, message: "$why; ${result.words}. Its credits stay reserved." }
+}
+priv fn wait_for_job(id: str, m: VideoModel, seconds: i64, watch: Notice -> Result<(), Failure>) -> Option<str>
+    needs { VideoClient, std.sys.Clock } fails { Failure } {
+    let budget = deadline_seconds_of(m, seconds)
+    let deadline = std.sys.Clock.wall().ns / 1000000 + (budget * 1000.0).to_i64()
+    let failures = 0u64
+    for _ in 0..=(budget / 5.0).ceil().to_u64() {
+        let left = deadline - std.sys.Clock.wall().ns / 1000000
+        if left > 0 { sleep(std.num.min(5000, left), watch)? }
+        if std.sys.Clock.wall().ns / 1000000 >= deadline {
+            return abandon(id, "${m.name} was still running after ${yarpod.js.number(budget)} s", "DeadlineError",
+                watch)?
+        }
+        let status = try { VideoClient.status(id)? } catch {
+            e => {
+                failures += 1
+                if failures < 5 { continue }
+                let why =
+                    "lost contact with ${m.name} after $failures status checks, the last of which said: ${e.message}"
+                return abandon(id, why, "VideoOverError", watch)?
+            }
+        }
+        failures = 0
+        match status.state {
+            .Running => continue,
+            .Succeeded => return .None,
+            .Failed => {
+                let words = VideoClient.error_of(id)? ?? status.message
+                if is_model_refusal(words) { return .Some(words) }
+                fail over("${m.name} failed: $words")
+            },
+        }
+    }
+    abandon(id, "${m.name} exceeded the status check limit", "DeadlineError", watch)?
+}
+pub fn collect_video(m: VideoModel, r: VideoRequest, id: str, credits: f64, watch: Notice -> Result<(),
+    Failure>) -> VideoOutcome needs { VideoClient, std.sys.Clock } fails { Failure } {
+    if wait_for_job(id, m, r.seconds, watch)? is .Some(words) { return .Refused { modelId: m.id.clone(),
+            stage: .Execution, words } }
+    let files = VideoClient.outputs_of(id, m.saveNode)?
+    if files.is_empty() { fail over("${m.name} finished without a file from its save node") }
+    let ext = std.text.lower(extension(files[0].filename))
+    let suffix = if ext == "" { ".mp4" } else { ext }
+    let file = std.path.join(r.out_dir, "${r.name}$suffix")
+    VideoClient.download(files[0], file)?
+    .Accepted { modelId: m.id.clone(), file, credits }
+}
+pub fn animate(m: VideoModel, r: VideoRequest, image: str, reserved: Reserved, seed: f64, mut ledger: Ledger,
+    watch: Notice -> Result<(), Failure>) -> VideoOutcome needs { VideoClient, std.sys.Clock } fails { Failure } {
+    let graph = build_graph(m, .{ image: image.clone(), prompt: r.motion_prompt.trim(), seconds: r.seconds, seed })?
+    if watch(.Submitting) is .Err(err) {
+        ledger.release(reserved.reservation, "nothing was sent") { e => watch(.Entry(e.clone())) }?
+        fail err
+    }
+    let id = try { VideoClient.submit(graph)? } catch {
+        err => {
+            let .Some(status) = err.status else {
+                fail problem(
+                    "submitting to ${m.name} got no clear refusal, so a job may be running and be billed; its credits stay reserved. What came back: ${err.message}")
+            }
+            ledger.release(reserved.reservation,
+                "rejected at submission with HTTP $status") { e => watch(.Entry(e.clone())) }?
+            let words = err.body ?? ""
+            if is_model_refusal(words) { return .Refused { modelId: m.id.clone(), stage: .Submit, words } }
+            fail problem("${m.name} rejected the submission: ${err.message}")
+        }
+    }
+    let credits = reserved.credits
+    if watch(.Submitted { id: id.clone(), credits }) is .Err(err) {
+        let result = give_up(id, watch)?
+        let message =
+            "${m.name} took the job, which could not be written down: ${err.message}; ${result.words}. Its credits stay reserved."
+        if result.end is .Stopped { fail over(message) }
+        fail Failure { error: "UnrecordedJobError", message, comfy_job: .Some(id), credits: .Some(credits) }
+    }
+    collect_video(m, r, id, credits, watch)?
+}
+pub fn run_reserved(m: VideoModel, r: VideoRequest, reserved: Reserved, seed: f64, mut ledger: Ledger,
+    watch: Notice -> Result<(), Failure>) -> VideoOutcome needs { VideoClient, std.sys.Clock } fails { Failure } {
+    let image = try { VideoClient.upload(r.still)? } catch {
+        err => {
+            ledger.release(reserved.reservation, "the still could not be uploaded") { e => watch(.Entry(e.clone())) }?
+            fail err
+        }
+    }
+    animate(m, r, image, reserved, seed, mut ledger, watch)?
+}
+pub fn generate_video(c: Catalogue, r: VideoRequest, seed: f64, mut ledger: Ledger, watch: Notice -> Result<(),
+    Failure>) -> VideoOutcome needs { VideoClient, std.sys.Clock } fails { Failure } {
+    let m = check_video_request(c, r)?
+    let reserved = reserve_video(c, m, r, mut ledger, watch)?
+    run_reserved(m, r, reserved, seed, mut ledger, watch)?
+}

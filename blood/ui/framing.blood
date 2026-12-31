@@ -1,0 +1,270 @@
+namespace editor
+
+// A frozen share at the current output frame is placed above the video.
+// The crop geometry is the renderer's own, including its rounding rules.
+@derive(Copy) struct Pan { x: f64, y: f64, change: bool = false, start: yarpod.core.ShareView, pointer: i64 }
+struct Framing {
+    pan: Option<Pan> = .None, serial: u64 = 0, pending: Option<Placement> = .None,
+    held: bool = false, sent: Option<yarpod.core.ShareView> = .None, waits: u64 = 0, lost: u64 = 0,
+    image: str = "", current: str = "", cover: str = "", crop: str = "", hidden: bool = true,
+}
+struct Placement { id: str, base: yarpod.core.ShareLayout, next: yarpod.core.ShareView, part: str }
+fn share_of(s: State, d: yarpod.core.Picture, l: yarpod.core.ShareLayout) -> Option<view Share> {
+    for p in s.episode.parts {
+        if p.offset <= d.range.start && d.range.start < p.offset + p.frames {
+            for share in p.shares { if share.id == l.share { return .Some(share) } }
+        }
+    }
+    .None
+}
+fn share_size(s: State, d: yarpod.core.Picture, l: yarpod.core.ShareLayout) -> yarpod.core.Size {
+    let .Some(share) = share_of(s, d, l) else {
+        assert false;
+        return .{ width: 1.0, height: 1.0 }
+    }
+    .{ width: share.width, height: share.height }
+}
+fn share_part(s: State, d: yarpod.core.Picture) -> str {
+    for p in s.episode.parts { if p.offset <= d.range.start &&
+            d.range.start < p.offset + p.frames { return p.id.clone() } }
+    ""
+}
+@derive(std.Json) struct ShareFrame { part: str, share: str, frame: i64 }
+fn share_frame(s: State, id: str, out: i64) -> Option<ShareFrame> {
+    if s.shot(out) is .Some(shot) && shot.decision == .Some(id.clone()) && shot.source is .Hosts { part, start,
+        layout: .Share(l), .. } {
+        return .Some(.{ part: part.clone(), share: l.share.clone(), frame: start + out - shot.out.start })
+    }
+    .None
+}
+fn share_url(s: State, id: str, out: i64) -> str {
+    let .Some(at) = share_frame(s, id, out) else { return "" }
+    "/api/share?part=${encoded(at.part).replace("%20","+")}&share=${encoded(at.share).replace("%20","+")}&frame=${at.frame}"
+}
+fn slider(name: str, label: str, value: f64, min: f64 = 0.0, max: f64 = 1.0) -> str {
+    let at = if name == "zoom" { value.log2() } else { value }
+    "<label><b>$label</b><input type='range' name=\"$name\" min='${num(min)}' max='${num(max)}' step='any' value='${num(at)}'><output>${(100.0*value).round().to_i64()}%</output></label>"
+}
+fn framing_rows(s: State, d: yarpod.core.Picture, layout: yarpod.core.ShareLayout) -> str {
+    let view = yarpod.core.view_of_share(layout);
+    let limits = yarpod.core.zooms_of(share_size(s, d, layout), layout.preset)
+    let body = choice("preset", "Preset", ["overlay", "rail", "shelf", "loupe"], label(layout.preset))
+    body.push(choice("corner", "Corner", ["topLeft", "topRight", "bottomLeft", "bottomRight"], label(layout.corner)))
+    body.push("<section class='framing' aria-label='Where the share is in the frame'>")
+    body.push(slider("zoom", "Zoom", view.zoom, limits.whole.log2(), yarpod.core.SHARE_ZOOM_MAX.log2()))
+    body.push(slider("x", "Left · right", view.x));
+    body.push(slider("y", "Up · down", view.y))
+    body
+        .push(
+        "<div class='row'><button class='soft' data-frame='fills' title='As large as it takes to leave no edge, centred'>Fill the frame</button><button class='soft' data-frame='whole' title='All of the share, with an edge where its shape is another'>Whole share</button></div>")
+    let clips = yarpod.core.clips_in(s.decisions, d)
+    if clips > 1 { body
+            .push(
+            "<small>It shows in $clips clips, and all of them change. <kbd>P</kbd> with nothing marked gives the clip at the playhead its own.</small>") }
+    "$body<small>Or drag the share on the monitor, and zoom with the wheel.</small></section>"
+}
+fn share_css(r: yarpod.core.Rect, relative: yarpod.core.Rect) -> str {
+    "left:${num((r.x-relative.x)/relative.width*100.0)}%;top:${num((r.y-relative.y)/relative.height*100.0)}%;width:${num(r.width/relative.width*100.0)}%;height:${num(r.height/relative.height*100.0)}%;"
+}
+fn cover_css(area: yarpod.core.Rect, hosts: yarpod.core.Rect) -> str {
+    let screen = yarpod.core.Rect { x: 0.0, y: 0.0, width: yarpod.core.OUTPUT_WIDTH.to_f64(),
+        height: yarpod.core.OUTPUT_HEIGHT.to_f64() }
+    let x = num((hosts.x - area.x) / area.width * 100.0);
+    let right = num((hosts.x + hosts.width - area.x) / area.width * 100.0)
+    let y = num((hosts.y - area.y) / area.height * 100.0);
+    let bottom = num((hosts.y + hosts.height - area.y) / area.height * 100.0)
+    "${share_css(area,screen)}clip-path:polygon(evenodd,0% 0%,100% 0%,100% 100%,0% 100%,0% 0%,$x% $y%,$right% $y%,$right% $bottom%,$x% $bottom%,$x% $y%);"
+}
+fn Framing.placement(f: Framing, d: yarpod.core.Picture, l: yarpod.core.ShareLayout) -> yarpod.core.ShareView {
+    if f.pending is .Some(move_) && move_.id == d.base.id { move_.next } else { yarpod.core.view_of_share(l) }
+}
+fn Framing.track(mut f: Framing, s: State, id: str, out: i64, paused: bool) {
+    if f.hidden { return }
+    if paused && s.decision(id) is .Some(.Picture(d)) && d.layout is .Share(l) && f.image == share_url(s, id, out) {
+        if f.current == std.json.encode(yarpod.core.with_view(l, f.placement(d, l))) { return }
+    }
+    f.hidden = true
+}
+fn Framing.draw(f: Framing, s: State, id: str, out: i64, restored: bool, mut nodes: Vec<web.Node>) {
+    let share = s.shot(out) is .Some(shot) && shot.source is .Hosts { layout: .Share(_), .. }
+    let aimed = !restored && s.decision(id) is .Some(.Picture(d)) && d.layout is .Share(_) && share_url(s, id,
+        out) != ""
+    let shared = aimed && s.decision(id) is .Some(.Picture(p)) && yarpod.core.clips_in(s.decisions, p) > 1
+    nodes.push(prop("#adjust", "hidden", "${!share || restored || (aimed && !shared)}"))
+    nodes.push(text("#adjust span", if shared { "Adjust this clip only" } else { "Adjust share" }))
+    nodes.push(.El(bind("#monitor").prop("class.aimed", "$aimed").when("pointerenter", "pointerover")))
+    let cover = bind("#framing").prop("hidden", "${f.hidden}");
+    let image = bind("#framing img")
+    if f.image != "" { image = image.with("src", f.image) }
+    if f.cover != "" {
+        cover = cover.prop("style.cssText", f.cover);
+        image = image.prop("style.cssText", f.crop)
+    }
+    nodes.push(.El(move cover));
+    nodes.push(.El(move image))
+}
+fn same_view(a: yarpod.core.ShareView, b: yarpod.core.ShareView) -> bool { a.zoom == b.zoom && a.x == b.x &&
+        a.y == b.y }
+fn Framing.release(mut f: Framing, mut asks: Vec<web.Ask>) {
+    f.held = false
+    if f.pending.is_none() || f.sent.is_some() { return }
+    f.serial += 1;
+    asks.push(.After { ms: TRIM_MS, then: "frame-save:${f.serial}" })
+}
+fn Editor.move_share(mut a: Editor, s: State, d: yarpod.core.Picture, next: yarpod.core.ShareView, held: bool,
+    mut asks: Vec<web.Ask>) -> bool {
+    let .Share(l) = d.layout else { return false }
+    if a.framing.pending is .Some(pending) && pending.id != d.base.id {
+        a.notify(mut asks, "Still saving another share.");
+        return false
+    }
+    if !same_view(next, a.framing.placement(d, l)) {
+        let pending = a.framing.pending.take() ?? Placement { id: d.base.id.clone(), base: l.clone(), next,
+            part: share_part(s, d) }
+        pending.next = next;
+        a.framing.pending = .Some(move pending);
+        a.framing.serial += 1
+        a.framing.held = held
+    }
+    if !held { a.framing.release(mut asks) }
+    true
+}
+fn Editor.monitor_view(mut editor: Editor, event: web.Event, url: str, size: yarpod.core.Size,
+    preset: yarpod.core.Preset,
+    view: yarpod.core.ShareView, mut asks: Vec<web.Ask>) -> Option<yarpod.core.ShareView> {
+    if url == "" { return .None }
+    let monitor = event.path.find({ target => target.id == "monitor" })?
+    if monitor.width <= 0.0 || monitor.height <= 0.0 { return .None }
+    let width = yarpod.core.OUTPUT_WIDTH.to_f64()
+    let height = yarpod.core.OUTPUT_HEIGHT.to_f64()
+    if event.msg == "pointerover" {
+        if editor.player.rate == 0 { editor.framing.image = url.clone() }
+    } else if event.msg == "wheel" {
+        if event.delta == 0.0 { return .None }
+        asks.push(.Prevent)
+        let pixels = if event.units == 1 { 33.0 } else { 1.0 }
+        let zoom = view.zoom * (-event.delta * pixels * 0.0015).exp()
+        let point = yarpod.core.Point { x: (event.x - monitor.left) / monitor.width * width,
+            y: (event.y - monitor.top) / monitor.height * height }
+        return .Some(yarpod.core.zoomed_view(size, preset, view, zoom, .Some(point)))
+    } else if event.msg == "pointerdown" {
+        if event.button == 0 && event.path[0].tag == "video" {
+            editor.framing.pan = .Some(Pan { x: event.x, y: event.y, start: view, pointer: event.pointer })
+        }
+    } else if event.msg == "pointermove" {
+        let pan = editor.framing.pan?
+        if pan.pointer != event.pointer { return .None }
+        let dx = event.x - pan.x
+        let dy = event.y - pan.y
+        if !pan.change {
+            if dx * dx + dy * dy <= 9.0 { return .None }
+            capture(mut asks, "#monitor", event.pointer)
+        }
+        editor.framing.pan = .Some(Pan { change: true, ..pan })
+        let delta = yarpod.core.Point { x: dx / monitor.width * width, y: dy / monitor.height * height }
+        return .Some(yarpod.core.moved_view(size, preset, pan.start, delta))
+    } else {
+        editor.framing.pan = .None
+        editor.framing.release(mut asks)
+    }
+    .None
+}
+fn Editor.place_share(mut a: Editor, s: State, e: web.Event, mut asks: Vec<web.Ask>) {
+    let .Some(.Picture(d)) = s.decision(a.current) else { return };
+    let .Share(l) = d.layout else { return }
+    if a.restored.is_some() { return }
+    let url = share_url(s, a.current, a.player.out);
+    let size = share_size(s, d, l)
+    let view = a.framing.placement(d, l);
+    let next = view;
+    let held = false
+    if inside(e, "monitor") {
+        next = a.monitor_view(e, url, size, l.preset, view, mut asks) ?? { return }
+        held = e.msg == "pointermove"
+    } else if e.msg == "input" || e.msg == "change" {
+        let value = std.json.decode<f64>(e.value) ?? { return }
+        match e.path[0].name {
+            "zoom" => next = yarpod.core.zoomed_view(size, l.preset, view, value.exp2(), .None),
+            "x" => next.x = (value * 10000.0).round() / 10000.0,
+            "y" => next.y = (value * 10000.0).round() / 10000.0,
+            _ => return,
+        }
+        held = e.msg == "input"
+    } else {
+        let limits = yarpod.core.zooms_of(size, l.preset)
+        let zoom = if data(e, "frame") == "whole" { limits.whole } else { limits.fills }
+        next = yarpod.core.PLAIN_VIEW;
+        next.zoom = yarpod.core.zoomed_view(size, l.preset, view, zoom, .None).zoom
+    }
+    if !a.move_share(s, d, next, held, mut asks) { return }
+    a.player.pause(mut asks);
+    a.stop_wait()
+    if url != "" {
+        let area = yarpod.core.share_area(l.preset)
+        a.framing.image = url;
+        a.framing.hidden = false;
+        a.framing.current = std.json.encode(yarpod.core.with_view(l, next))
+        a.framing.cover = cover_css(area, yarpod.core.hosts_area(l));
+        a.framing.crop = share_css(yarpod.core.place_share(size, l.preset, next), area)
+    }
+    for name in ["zoom", "x", "y"] {
+        let value = match name {
+            "zoom" => next.zoom,
+            "x" => next.x,
+            _ => next.y
+        }
+        let selector = ".framing input[name=$name]"
+        asks.push(.Reflect { selector: selector.clone(), name: ".value",
+            value: num(if name == "zoom" { value.log2() } else { value }) })
+        asks.push(.Reflect { selector: "$selector+output", name: ".textContent",
+            value: "${(100.0*value).round().to_i64()}%" })
+    }
+}
+fn Editor.share_edit(mut a: Editor, s: State, mut asks: Vec<web.Ask>) -> Option<yarpod.core.Decision> {
+    if a.saving || a.framing.held || a.framing.pan.is_some() || a.framing.sent.is_some() { return .None }
+    let pending = a.framing.pending.take()?
+    if s.decision(pending.id) is .Some(.Picture(p)) && p.layout is .Share(layout) {
+        // A concurrent corner or range change is independent of the crop.
+        let current = yarpod.core.view_of_share(layout)
+        if share_part(s, p) != pending.part || layout.share != pending.base.share ||
+            layout.preset != pending.base.preset || !same_view(current, yarpod.core.view_of_share(pending.base)) {
+            a.notify(mut asks, "The share was placed another way meanwhile. This move was given up.")
+        } else {
+            if same_view(current, pending.next) { return .None }
+            let next = p.clone();
+            next.layout = yarpod.core.with_view(layout, pending.next)
+            a.framing.sent = .Some(pending.next);
+            a.framing.pending = .Some(move pending)
+            return .Some(.Picture(next))
+        }
+    } else { a.notify(mut asks, "The share is not shown there any more. The move was given up.") }
+    a.framing.lost += 1;
+    .None
+}
+fn Editor.share_saved(mut a: Editor, mut asks: Vec<web.Ask>, result: TrimResult) {
+    let .Some(sent) = a.framing.sent.take() else { return }
+    if result == .Busy {
+        a.framing.waits += 1
+        if a.framing.waits <= TRIM_WAITS {
+            if !a.framing.held { a.framing.release(mut asks) };
+            return
+        }
+        a.notify(mut asks, "Another change is still saving. The move was given up.")
+    }
+    a.framing.waits = 0
+    let .Some(pending) = a.framing.pending.take() else { return }
+    if result != .Accepted {
+        a.framing.lost += 1;
+        return
+    }
+    if same_view(sent, pending.next) { return }
+    if yarpod.core.with_view(pending.base, sent) is .Share(l) { pending.base = l }
+    a.framing.pending = .Some(move pending)
+    if !a.framing.held { a.framing.release(mut asks) }
+}
+fn Editor.save_share(mut a: Editor, mut asks: Vec<web.Ask>) {
+    if a.framing.pending.is_none() { return }
+    let .Some(s) = a.state.take() else { return }
+    if a.share_edit(s, mut asks) is .Some(edit) { a.commit(s, mut asks, [.Put(edit)]) }
+    a.state = .Some(move s)
+}

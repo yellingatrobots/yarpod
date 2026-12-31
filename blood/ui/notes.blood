@@ -1,0 +1,132 @@
+namespace editor
+
+// A revision tells us *when* to ask. Only the server knows which words
+// survived the cuts and mutes, so only its key can clear the stale notice.
+struct Notebook {
+    checked: i64 = -1, asked: i64 = -1, heard: Option<str> = .None,
+    summary: Option<str> = .None, editing: Option<EditingRow> = .None,
+}
+struct EditingRow { html: str, about: yarpod.core.Chapter }
+fn Notebook.sync(mut n: Notebook, s: State, open: bool, mut asks: Vec<web.Ask>) {
+    let .Some(.Notes(notes)) = yarpod.core.notes_of(s.decisions) else { return }
+    if n.summary == .Some(notes.summary.clone()) { n.summary = .None }
+    if !open {
+        n.asked = -1;
+        return
+    }
+    if n.checked == s.revision || n.asked == s.revision || (notes.heard ?? "") == "" { return }
+    n.asked = s.revision
+    request(mut asks, "/api/notes", "notes:${s.revision}")
+}
+fn Editor.notes_reply(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    if e.msg == "copied" {
+        if e.ok { a.notify(mut asks, "The show notes are on the clipboard.") }
+        else { a.work.notes = "They could not be copied: ${e.value}" }
+        return
+    }
+    if e.msg != "notes:${a.notes.asked}" { return }
+    if !e.ok {
+        a.notify(mut asks, e.value);
+        return
+    }
+    let key = string(decode<std.json.Value>(e.value)?, "heard")
+    a.notes.checked = a.notes.asked;
+    a.notes.heard = .Some(key)
+}
+fn current_notes(decisions: Vec<yarpod.core.Decision>) -> yarpod.core.Notes {
+    let d = yarpod.core.notes_of(decisions) ?? yarpod.core.empty_notes()
+    let .Notes(n) = move d else {
+        assert false;
+        return .{ base: .{ id: "notes" }, summary: "", chapters: [], heard: .None }
+    }
+    n
+}
+fn same_chapter(a: yarpod.core.Chapter, b: yarpod.core.Chapter) -> bool {
+    a.at == b.at && a.segment == b.segment && a.title == b.title
+}
+fn place_in(list: [yarpod.core.Chapter], about: yarpod.core.Chapter, index: u64) -> Option<u64> {
+    if index < list.len() && same_chapter(list[index], about) { return .Some(index) }
+    for i in 0..list.len() { if same_chapter(list[i], about) { return .Some(i) } }
+    .None
+}
+// Queue the change, not the whole decision. A blur and the click that
+// caused it are two commands, and the second must see the first's result.
+enum NoteAction { Edit(NoteEdit), Copy, Write }
+@derive(std.Json) enum NoteEdit {
+    Summary(str), Fit(str), Add(i64), Row { index: u64, about: yarpod.core.Chapter, title: Option<str> }
+}
+fn changed_notes(decisions: Vec<yarpod.core.Decision>, move edit: NoteEdit) -> Option<yarpod.core.Decision> {
+    let notes = current_notes(decisions)
+    match move edit {
+        .Summary(value) => notes.summary = value,
+        .Fit(key) => notes.heard = .Some(key),
+        .Add(at) => notes.chapters.push(.{ at, title: "New chapter", segment: .None }),
+        .Row { index, about, title } => {
+            let i = place_in(notes.chapters, about, index)?
+            if move title is .Some(value) { notes.chapters[i].title = value } else { let _ = notes.chapters
+                    .try_remove(i) }
+        },
+    }
+    .Some(.Notes(notes))
+}
+fn Editor.run_note(mut a: Editor, s: State, move action: NoteAction, mut asks: Vec<web.Ask>) {
+    if a.saving {
+        a.work.queue.push(.Note(action));
+        return
+    }
+    match move action {
+        .Edit(edit) => {
+            if edit is .Summary(value) && current_notes(s.decisions).summary == value { return }
+            let .Some(d) = changed_notes(s.decisions, move edit) else {
+                a.notify(mut asks, "That chapter was changed elsewhere meanwhile. Nothing was changed here.");
+                return
+            }
+            a.commit(s, mut asks, [.Put(d)])
+        },
+        .Copy => {
+            let notes = current_notes(s.decisions)
+            ask(mut asks, "clipboard", quoted(yarpod.core.notes_text(notes.summary, chapters(s, notes))), "copied");
+            return
+        },
+        .Write => {
+            a.work.start(mut asks, "notes", .{ url: "/api/notes/write" }, "{}");
+            return
+        },
+    }
+}
+fn Editor.edit_notes(mut a: Editor, s: State, e: web.Event, act: str, mut asks: Vec<web.Ask>) {
+    if act is "copy-notes" | "write-notes" {
+        if act == "write-notes" { a.work.notes = "" }
+        if !a.saving && a.notes.summary is .Some(text) { a.run_note(s, .Edit(.Summary(text.clone())), mut asks) }
+        a.run_note(s, if act == "write-notes" { .Write } else { .Copy }, mut asks)
+    } else if act == "notes-fit" {
+        if a.notes.heard is .Some(key) { a.run_note(s, .Edit(.Fit(key.clone())), mut asks) }
+    } else if act == "add-chapter" {
+        let .Some(at) = s.source(a.player.out) else {
+            a.notify(mut asks, "This frame is not part of the recording. Move to a host shot.");
+            return
+        }
+        a.run_note(s, .Edit(.Add(at)), mut asks)
+    } else if inside(e, "notes-summary") {
+        a.notes.summary = .Some(e.value.clone())
+        if act == "change" { a.run_note(s, .Edit(.Summary(e.value.clone())), mut asks) }
+    } else if inside(e, "notes-chapters") {
+        let index = std.num.parse_u64(data(e, "index")) ?? { return }
+        if data(e, "noteAct") == "seek" {
+            a.player.seek(mut asks, std.num.parse_i64(data(e, "out")) ?? 0, s.timeline.frames);
+            return
+        }
+        let notes = current_notes(s.decisions)
+        if act == "typing" {
+            if a.notes.editing.is_none() && index < notes.chapters.len() {
+                a.notes.editing = .Some(.{ html: chapter_list(notes, chapters(s, notes), false),
+                    about: notes.chapters[index].clone() })
+            }
+            return
+        }
+        let about = if a.notes.editing.take() is .Some(row) { row.about.clone() }
+        else if index < notes.chapters.len() { notes.chapters[index].clone() } else { return }
+        let title: Option<str> = if act == "change" { .Some(e.value.clone()) } else { .None }
+        a.run_note(s, .Edit(.Row { index, about, title }), mut asks)
+    }
+}

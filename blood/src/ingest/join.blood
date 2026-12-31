@@ -1,0 +1,287 @@
+namespace yarpod.ingest
+
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct JoinedTake {
+    pub part: str, pub host: yarpod.core.Host, pub first: str, pub second: str, pub away: Vec<yarpod.core.Range>,
+    pub second_key: str,
+}
+@derive(std.Json) pub struct Recording { pub parts: Vec<ScannedPart>, pub files: Vec<ListedFile>,
+    pub joined: Vec<JoinedTake> }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct JoinRecord {
+    version: i64 = 1, made_from: str, first: str, away: Vec<yarpod.core.Range>, camera_bytes: u64,
+    sound_bytes: Option<u64>,
+}
+@derive(std.Json) pub struct Source { pub camera: str, pub sound: Option<str>, pub frames: i64 }
+@derive(Copy, std.Json) pub struct Size { pub width: f64, pub height: f64 }
+@derive(std.Json) pub struct Outputs { pub camera: str, pub sound: str }
+priv fn picture(input: i64, frames: i64, box: str) -> str {
+    "[$input:v:0]trim=end_frame=$frames,setpts=PTS-STARTPTS,scale=$box:force_original_aspect_ratio=decrease,pad=$box:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v$input]"
+}
+priv fn sound(input: i64, frames: i64, until: i64, name: str) -> str {
+    "[$input:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=mono,atrim=end_sample=${frames*2000},apad=whole_len=${until*2000}[$name]"
+}
+// Start the first recording with the other host's and end the second with
+// his. A camera's audio and the separate WAV both need the silent gap.
+pub fn join_args_of(first: Source, second: Source, size: Size, frames: i64, out: Outputs) -> Vec<str>
+    fails { Failure } {
+    let gap = frames - first.frames - second.frames
+    if gap < 0 { fail problem("assertion failed: the two files fit in the length") }
+    let w = yarpod.js.number(size.width)
+    let h = yarpod.js.number(size.height)
+    let box = "$w:$h"
+    let graph: Vec<str> = [picture(0, first.frames, box)]
+    if gap > 0 { graph.push("color=c=black:s=${w}x$h:r=24:d=${gap+1},trim=end_frame=$gap,format=yuv420p[gap]") }
+    graph.push(picture(1, second.frames, box))
+    graph.push(if gap > 0 { "[v0][gap][v1]concat=n=3:v=1:a=0[v]" } else { "[v0][v1]concat=n=2:v=1:a=0[v]" })
+    graph.push(sound(0, first.frames, first.frames + gap, "a0"))
+    graph.push(sound(1, second.frames, second.frames, "a1"))
+    graph.push("[a0][a1]concat=n=2:v=0:a=1[a]")
+    let args: Vec<str> = ["-v", "error", "-nostdin", "-y", "-reinit_filter", "0", "-i", first.camera.clone(),
+        "-reinit_filter", "0", "-i", second.camera.clone()]
+    let encode: Vec<str> = ["-map", "[v]", "-map", "[a]", "-r", "24", "-c:v", "libx264", "-preset", "fast", "-crf",
+        "16", "-g", "48", "-c:a", "aac", "-b:a", "192k", out.camera.clone()]
+    if first.sound is .Some(a) && second.sound is .Some(b) {
+        graph.push(sound(2, first.frames, first.frames + gap, "s0"))
+        graph.push(sound(3, second.frames, second.frames, "s1"))
+        graph.push("[s0][s1]concat=n=2:v=0:a=1[s]")
+        args.append_cloned(["-i", a.clone(), "-i", b.clone()])
+        encode.append_cloned(["-map", "[s]", "-c:a", "pcm_s16le", out.sound.clone()])
+    }
+    args.push("-filter_complex")
+    args.push(std.text.join(graph, ";"))
+    args.append_move(move encode)
+    args
+}
+priv fn clock(frames: i64) -> str {
+    let seconds = (frames + 12) / 24
+    let s = seconds % 60
+    if s < 10 { "${seconds/60}:0$s" } else { "${seconds/60}:$s" }
+}
+priv fn key_of(piece: Piece) -> str { if piece.key == "" { base(piece.camera) } else { piece.key.clone() } }
+pub fn joined_lines(joined: Vec<JoinedTake>) -> Vec<str> {
+    joined.map { j =>
+        let times = j.away.map { r =>
+            "${std.text.fmt_f64_fixed(yarpod.core.frame_to_seconds(r.length()),1)} s from ${clock(r.start)}" }
+        let missing = std.text.join(times, ", ")
+        let away = if missing == "" { "" } else { "; away for $missing" }
+        "yarpod: ${j.part}: ${label(j.host)}'s recording is in two files: \"${j.first}\" from the start, then \"${j.second}\" to the end$away. If that is the wrong way round, start again with --first ${std.json.encode(j.second_key)}"
+    }
+}
+priv struct Choice { part: str, host: yarpod.core.Host, key: str }
+priv fn chosen_of(parts: Vec<ScannedPart>, first: str) -> Choice fails { Failure } {
+    let wanted = std.text.lower(first)
+    let found: Vec<Choice> = []
+    for p in parts {
+        for h in yarpod.core.HOSTS {
+            for piece in p.takes.of(h).pieces {
+                if piece.key == wanted || std.text.lower(base(piece.camera)) == wanted ||
+                    std.text.lower(piece.camera) == wanted {
+                    found.push(Choice { part: p.id.clone(), host: h, key: piece.key.clone() })
+                }
+            }
+        }
+    }
+    if found.len() == 1 { return found[0].clone() }
+    if found.is_empty() { fail scan_error("--first $first: no file of a recording in two files is called that") }
+    fail scan_error(
+        "--first $first: ${found.len()} files of a recording in two files is called that; give its path in the episode folder, as in pt1/<name>")
+}
+priv fn read_record(path: str) -> Option<JoinRecord> needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let raw = try { read_text(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        _ => ?
+    }
+    let data = try { std.json.Value.parse(raw)? } catch {
+        e => fail problem(e.format())
+    }
+    if field(data, "version").as_i64() != .Some(1) { return .None }
+    if data.get_view("soundBytes").is_none() { fail problem("$path: not a record of a joined take") }
+    let record = try { std.json.decode<JoinRecord>(raw)? } catch {
+        std.json.Bad { .. } => fail problem("$path: not a record of a joined take")
+    }
+    if record.away.any({ r => r.start < 0 ||
+            r.end <= r.start }) { fail problem("$path: its times away are not ranges") }
+    .Some(record)
+}
+priv fn made_from(pieces: Vec<Piece>, other: ScannedTake, files: Vec<ListedFile>) -> str fails { Failure } {
+    let inputs: Vec<str> = []
+    for p in pieces {
+        inputs.push(p.camera.clone())
+        if p.sound is .Some(s) { inputs.push(s.clone()) }
+    }
+    inputs.push(other.camera.clone() ?? other.prepped.clone() ?? "")
+    if other.sound is .Some(s) { inputs.push(s.clone()) }
+    let facts: Vec<str> = []
+    for path in inputs {
+        let .Some(index) = files.find_index({ f => f.path == path }) else { fail problem("no file stamp for $path") }
+        facts.push(fact(files[index])?)
+    }
+    let list = std.text.join(facts, ",")
+    "[$list]"
+}
+priv fn source(folder: str, piece: Piece, media: yarpod.core.Media) -> Source {
+    let raw: Option<str> = if piece.sound is .Some(p) { .Some(join(folder, p)) } else { .None }
+    .{ camera: media.path.clone(), sound: raw, frames: media.frames }
+}
+priv fn microphone(piece: Piece) -> str { piece.sound.clone() ?? piece.camera.clone() }
+priv fn talking(path: str, stop: Option<Stop>) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    talking_of(levels_of(path, stop)?)
+}
+priv struct Task { folder: str, id: str, host: yarpod.core.Host, key: Option<str>, made_from: str }
+priv fn place(task: Task, pieces: Vec<Piece>, other: str) -> u64 needs { std.sys.Process, std.sys.Clock,
+    std.tasks.Tasks, std.os.Libc } fails { Failure } {
+    let a = pieces[0]
+    let b = pieces[1]
+    if task.key is .Some(k) { return if a.key == k { 0 } else { 1 } }
+    let paths = [other.clone(), microphone(a), microphone(b)]
+    let failure = std.sync.Mutex.new(3u64)
+    let results = std.tasks.for_n_bounded(3, max_decoders()) { index =>
+        measure_one(failure, index) { stop => try talking(join(task.folder, paths[index]), stop) }
+    }
+    let speech = measured(move failure, move results)?
+    let length = speech[0].len()
+    for index in 1..3u64 { if speech[index].len() > length { speech[index].truncate(length) } }
+    let .Some(index) = first_of(speech[1], speech[2], speech[0])? else {
+        fail scan_error(
+            "${task.id}: ${label(task.host)}'s recording is in two files, and the sound does not say which came first: ${base(a.camera)} or ${base(b.camera)}. Start again with --first ${key_of(a)} or --first ${key_of(b)}")
+    }
+    index
+}
+priv fn join_media(path: str, piece: bool, stop: Option<Stop>) -> yarpod.core.Media
+    needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let media = probe(path, .Share, false, stop)?
+    if piece { require_steady_picture(path, stop)? }
+    media
+}
+priv fn make_join(task: Task, pieces: Vec<Piece>, other: ScannedTake, out: Outputs) -> JoinRecord
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.os.Libc } fails { Failure,
+    std.sys.IoError } {
+    let dir = task.folder
+    let picture_path = other.camera.clone() ?? other.prepped.clone() ?? ""
+    let paths = [pieces[0].camera.clone(), pieces[1].camera.clone(), picture_path.clone()]
+    let failure = std.sync.Mutex.new(3u64)
+    let results = std.tasks.for_n_bounded(3, max_decoders()) { index =>
+        measure_one(failure, index) { stop => try join_media(join(dir, paths[index]), index != 2, stop) }
+    }
+    let media = measured(move failure, move results)?
+    let frames = media[2].frames
+    let total = media[0].frames + media[1].frames
+    if total > frames {
+        let files = "${base(pieces[0].camera)} and ${base(pieces[1].camera)}"
+        fail scan_error(
+            "${task.id}: ${label(task.host)}'s two files ($files) last ${clock(total)} together, longer than the other host's ${clock(frames)}: one of them may belong to another part")
+    }
+    let i = place(task, pieces, other.sound.clone() ?? picture_path)?
+    let first = source(dir, pieces[i], media[i])
+    let second = source(dir, pieces[1 - i], media[1 - i])
+    let scratch = "${parent(out.camera)}/making-${suffix()?}"
+    std.sys.Fs.create_dir_mode(scratch, 0o700)?
+    defer std.sys.Fs.remove_tree(scratch)?
+    let temp = Outputs { camera: "$scratch/camera.mp4", sound: "$scratch/sound.wav" }
+    let failed = std.sync.Mutex.new(2u64)
+    let shown = std.tasks.for_n_bounded(2, max_decoders()) { index =>
+        measure_one(failed, index) { stop => try active_ranges_of_share(media[index], stop) }
+    }
+    let active = measured(move failed, move shown)?
+    let a = active[i]
+    let b = active[1 - i]
+    let size = Size { width: media[i].width, height: media[i].height }
+    let _ = run("ffmpeg", join_args_of(first, second, size, frames, temp)?, deadline_ms: 7200000)?
+    if first.sound.is_none() { remove_if_present(out.sound)? } else { std.sys.Fs.rename(temp.sound, out.sound)? }
+    std.sys.Fs.rename(temp.camera, out.camera)?
+    let start = if a.is_empty() { 0i64 } else { a[a.len() - 1].end }
+    let end = if b.is_empty() { frames } else { frames - second.frames + b[0].start }
+    let away: Vec<yarpod.core.Range> = if start < end { [yarpod.core.range(start, end)] } else { [] }
+    let sound_bytes: Option<u64> = if first.sound.is_none() { .None } else { .Some(stat(out.sound)?.len) }
+    .{ made_from: task.made_from.clone(), first: pieces[i].key.clone(), away, camera_bytes: stat(out.camera)?.len,
+        sound_bytes }
+}
+priv fn forget_prepared(mut take: ScannedTake) {
+    take.prepped = .None
+    take.transcript = .None
+    take.manifest = .None
+    take.analysis = .None
+}
+// A host now supplied as one file must not reuse prep from an old join.
+priv fn forget_join(folder: str, name: str, mut take: ScannedTake) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(prepped) = take.prepped else { return }
+    if !prepped.starts_with("../") && !prepped.contains("yarpod/prep/") { return }
+    let path = join(folder, prepped)
+    let record = "${parent(path)}/joined/$name.json"
+    if size_of(record)?.is_none() { return }
+    std.sys.Fs.remove(path)?
+    std.sys.Fs.remove(record)?
+    forget_prepared(mut take)
+}
+priv fn record_take(folder: str, part: ScannedPart, host: yarpod.core.Host, key: Option<str>,
+    mut files: Vec<ListedFile>,
+    mut joined: Vec<JoinedTake>) -> ScannedTake
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError } {
+    let name = host.name()
+    let take = part.takes.of(host).to_owned()
+    take.away = .Some([])
+    if take.pieces.is_empty() {
+        forget_join(folder, name, mut take)?
+        return take
+    }
+    let other = part.takes.of(host.other())
+    if !other.pieces
+        .is_empty() { fail scan_error(
+            "${part.id}: Josh and Ian are both in two files, so neither shows where the other's go") }
+    let prep = make_prep_dir(folder, part)?
+    let dir = "$prep/joined"
+    std.sys.Fs.make_dir_all(dir)?
+    let out = Outputs { camera: "$dir/$name.mp4", sound: "$dir/$name.wav" }
+    let path = "$dir/$name.json"
+    if take.prepped is .Some(p) && parent(join(folder, p)) != prep {
+        fail problem(
+            "${part.id}: $p was prepared where yarpod can no longer write, so it cannot tell whether it still fits ${label(host)}'s two files")
+    }
+    let known = read_record(path)?
+    let input = made_from(take.pieces, other, files)?
+    let record = if known is .Some(r) && r.made_from == input && size_of(out.camera)? == .Some(r.camera_bytes) &&
+        size_of(out.sound)? == r.sound_bytes && (key.is_none() || key == .Some(r.first.clone())) {
+        r.clone()
+    } else {
+        // Invalidate podio's obsolete work first, even if the new join fails.
+        if take.prepped is .Some(p) { std.sys.Fs.remove(join(folder, p))? }
+        remove_if_present(path)?
+        forget_prepared(mut take)
+        let task = Task { folder: folder.clone(), id: part.id.clone(), host, key: key.clone(), made_from: input }
+        let made = make_join(task, take.pieces, other, out)?
+        write_whole(path, "${std.json.encode(made)}\n", .None)?
+        made
+    }
+    let .Some(i) = take.pieces
+        .find_index({ p => p.key == record.first }) else { fail problem(
+            "assertion failed: the record names one of the two pieces") }
+    let first = take.pieces[i]
+    let second = take.pieces[1 - i]
+    joined.push(JoinedTake { part: part.id.clone(), host, first: base(first.camera), second: base(second.camera),
+        away: record.away.clone(), second_key: key_of(second) })
+    let outputs: Vec<str> = [out.camera.clone(), path]
+    if first.sound.is_some() { outputs.push(out.sound.clone()) }
+    for file in outputs { files.push(stated(relative(folder, file), stat(file)?)) }
+    take.camera = .Some(relative(folder, out.camera))
+    take.sound = if first.sound.is_some() { .Some(relative(folder, out.sound)) } else { .None }
+    take.away = .Some(record.away)
+    take
+}
+pub fn recording_of(folder: str, first: Option<str>) -> Recording
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError } {
+    let files = list_episode(folder)?
+    let parts = scan(files)?
+    let choice: Option<Choice> = if first is .Some(name) { .Some(chosen_of(parts, name)?) } else { .None }
+    let joined: Vec<JoinedTake> = []
+    for p in mut parts {
+        let source = p.clone()
+        for host in yarpod.core.HOSTS {
+            let key: Option<str> = if choice is .Some(c) && c.part == p.id &&
+                c.host == host { .Some(c.key.clone()) } else { .None }
+            let take = record_take(folder, source, host, key, mut files, mut joined)?
+            if host == .Josh { p.takes.josh = take } else { p.takes.ian = take }
+        }
+    }
+    .{ parts, files, joined }
+}

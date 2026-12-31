@@ -1,0 +1,117 @@
+namespace yarpod.ingest
+
+pub fn episode_number_of(dir: str) -> yarpod.core.Whole fails { Failure } {
+    let rule = pattern(r#"(?i)^ep(?:isode)?[-_ ]?(\d+)"#)?
+    let fields = dir.split("/")
+    let index = fields.len()
+    while index > 0 {
+        index -= 1
+        if rule.captures(fields[index]) is .Some(name) && numeric(name.text(fields[index], 1) ?? "") is .Some(number) {
+            return yarpod.core.Whole(number)
+        }
+    }
+    fail problem("$dir: no folder on this path is named for an episode (ep29, ep30, ...)")
+}
+priv const ASSETS: [str; 4] = ["opening_sequence.mp4", "hackers_opening_sequence.mp4", "closing_credits.mp4",
+    "MX/31 70S COP SHOW/POOR BUT HONEST s.AIF"]
+priv fn assets_of(stock: Vec<yarpod.core.Media>) -> yarpod.core.ShowAssets {
+    let count = stock.len()
+    .{
+        opening: stock[0].clone(),
+        coding_opening: if count == 4 { .Some(stock[1].clone()) } else { .None },
+        closing: stock[count - 2].clone(),
+        transition_music: stock[count - 1].clone(),
+    }
+}
+priv fn clipped(ranges: Vec<yarpod.core.Range>, frames: i64) -> Vec<yarpod.core.Range> {
+    let kept: Vec<yarpod.core.Range> = []
+    for stretch in ranges {
+        if stretch.intersect(yarpod.core.range(0, frames)) is .Some(value) { kept.push(value) }
+    }
+    kept
+}
+priv fn in_folder(dir: str, path: Option<str>) -> Option<str> {
+    if path is .Some(file) { .Some(join(dir, file)) } else { .None }
+}
+priv fn take_of(folder: str, part: ScannedPart, host: yarpod.core.Host, media: yarpod.core.Media) -> yarpod.core.Take
+    needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let files = part.takes.of(host)
+    let away = clipped(files.away.clone() ?? [], media.frames)
+    let data = if files.prepped.is_some() {
+        read_podio(PodioFiles { transcript: in_folder(folder, files.transcript), manifest: in_folder(folder,
+                files.manifest), analysis: in_folder(folder, files.analysis) })?
+    } else { Podio {} }
+    .{ host, media: media.clone(), words: data.words, bleeps: data.bleeps, away }
+}
+// Only the offsets and clipping depend on other measurements. Assemble in
+// scan order so scheduling never affects clocks or the bytes of episode.json.
+priv fn parts_of(folder: str, input: Vec<ScannedPart>, data: Measurements) -> Vec<yarpod.core.Part> needs { std.sys.Fs }
+    fails { Failure, std.sys.IoError } {
+    let offset = 0i64
+    let next_share = 0u64
+    let parts: Vec<yarpod.core.Part> = []
+    for index in 0..input.len() {
+        let part = input[index]
+        let josh = take_of(folder, part, .Josh, data.cameras[index * 2])?
+        let ian = take_of(folder, part, .Ian, data.cameras[index * 2 + 1])?
+        let frames = std.num.min(josh.media.frames, ian.media.frames)
+        let shares: Vec<yarpod.core.ScreenShare> = []
+        for _share in part.shares {
+            let share = data.shares[next_share].clone()
+            share.active = clipped(share.active, frames)
+            shares.push(share)
+            next_share += 1
+        }
+        let claps = data.boards[index].filter { at => at < frames }
+        parts.push(yarpod.core.Part { id: part.id.clone(), offset, frames, takes: yarpod.core.Takes { josh, ian },
+            shares, claps })
+        offset += frames
+    }
+    parts
+}
+priv fn checked(episode: yarpod.core.Episode) -> yarpod.core.Episode fails { Failure } {
+    try { yarpod.core.parse_episode(std.json.Value.parse(std.json.encode(episode))?)? } catch {
+        yarpod.core.EpisodeError { message } => fail Failure { error: "EpisodeError", message },
+        bad => fail problem(bad.format()),
+    }
+}
+pub fn load_episode(dir: str, source: Option<str>) -> yarpod.core.Episode
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError } {
+    let folder = absolute(dir)?
+    let root = source.clone() ?? std.sys.Env.var("YELLING_AT_ROBOTS_LIBRARY") ?? ""
+    if root == "" { fail problem("no library: set YELLING_AT_ROBOTS_LIBRARY to the folder with the show's assets") }
+    let library = absolute(root)?
+    let number = episode_number_of(folder)?
+    let recording = recording_of(folder, .None)?
+    let made: Vec<ListedFile> = []
+    for part in recording.parts {
+        let paths = files_of(part)
+        for path in paths {
+            let .Some(index) = recording.files
+                .find_index({ file => file.path == path }) else { fail problem("no file stamp for $path") }
+            made.push(recording.files[index].clone())
+        }
+    }
+    let coding = false
+    for index in 0..4u64 {
+        let path = join(library, ASSETS[index])
+        let stats = try { stat(path)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } if index == 1 => continue,
+            _ => ?
+        }
+        if index == 1 { coding = true }
+        made.push(stated(path, stats))
+    }
+    let key = cache_key_of(folder, made)?
+    let home = cache_home()
+    if read_cache(folder, home, key)? is .Some(episode) { return checked(episode)? }
+    let data = measure(passes_of(folder, recording.parts, library, coding)?)?
+    let assets = assets_of(data.stock)
+    let parts = parts_of(folder, recording.parts, data)?
+    let frames = 0i64
+    for part in parts { frames += part.frames }
+    let episode = yarpod.core.Episode { number, dir: folder.clone(), frames, parts, assets }
+    let _ = write_cache(folder, home, key, episode)?
+    checked(episode)?
+}

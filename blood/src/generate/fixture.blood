@@ -1,0 +1,189 @@
+namespace yarpod.generate
+
+// Separate judge executable. There is deliberately no DNS, network, TLS or
+// process capability: even a storage redirect can only reach the test's fetch.
+// Calls are lockstep. The harness writes exactly one line at each turn and
+// bounds the lifetime of the child (including a stalled callback).
+priv fn receive() -> std.json.Value needs { std.sys.Stdio } fails { Failure } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < 8388608 {
+        let n = try { std.sys.Stdio.read_in(mut data)? } catch {
+            e => fail problem(e.kind.message())
+        }
+        if n == 0 { fail problem("fixture closed before replying") }
+        if data.byte(data.len() - 1) == 10 {
+            return try { std.json.Value.parse_bytes(data.view_of())? } catch {
+                e => fail problem(e.format())
+            }
+        }
+    }
+    fail problem("fixture reply exceeded 8 MiB")
+}
+priv fn ask(method: str, args: str) -> std.json.Value needs { std.sys.Stdio } fails { Failure } {
+    let line = "{\"method\":${std.json.encode(method)},\"args\":$args}\n"
+    try { std.sys.Stdio.write_out(line)? } catch {
+        e => fail problem(e.kind.message())
+    }
+    let reply = receive()?
+    if reply.get_view("error").is_some() { fail decode<Failure>(reply)? }
+    field(reply, "ok")
+}
+priv fn fetched(req: http.ClientRequest) -> http.StubReply needs { std.sys.Stdio } fails { Failure } {
+    let method = if req.method == .Get { "GET" } else { "POST" }
+    let headers = Map.new<str, str>()
+    for h in req.headers.entries() { headers.insert(h.name.clone(), std.text.from_utf8_lossy(h.value)) }
+    let body = match req.body {
+        .Empty => "null",
+        .Bytes(bytes) => std.json.encode(std.enc.hex_str(bytes)),
+        .Text(s) => std.json.encode(std.enc.hex_str(s)),
+        .Json(s) => {
+            headers.insert("Content-Type", "application/json")
+            std.json.encode(std.enc.hex_str(s))
+        },
+    }
+    let v = ask("fetch", "[${std.json.encode(req.url)},\"$method\",${std.json.encode(headers)},$body]")?
+    let status = decode<u16>(field(v, "status"))?
+    let bytes = try { std.enc.hex_decode_vec(text(v, "hex"))? } catch {
+        _ => fail problem("bad fixture body")
+    }
+    let fields = http.ClientHeaders.new()
+    if v.get_view("location") is .Some(.Str(url)) {
+        try { fields.append("location", url)? } catch {
+            _ => fail problem("bad fixture Location")
+        }
+    }
+    .Ok { status, headers: fields, body: bytes }
+}
+// Delegate body handles and reads to the package's in-memory client. Supply
+// its next reply from the original test after seeing the actual request.
+priv layer Network: http.Client needs { http.Client, http.ClientStubCtrl, std.sys.Stdio } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let reply = try { fetched(req)? } catch {
+            e => http.StubReply.Err(.Transport(e.message))
+        }
+        http.ClientStubCtrl.set_default_reply(.Some(reply))
+        http.Client.open(req)?
+    }
+    ..
+}
+priv fn client_call(q: std.json.Value) -> str needs { http.Client, std.sys.Fs, std.sys.Random, std.sys.Clock }
+    fails { Failure } {
+    let c = Comfy.new(text(q, "key"))?
+    let id = text(q, "id")
+    match text(q, "method") {
+        "new" => "null",
+        "balance" => std.json.encode(c.balance_cents()?),
+        "upload" => std.json.encode(c.upload(text(q, "path"))?),
+        "submit" => std.json.encode(c.submit(decode(field(q, "graph"))?)?),
+        "status" => std.json.encode(c.status(id)?),
+        "error" => std.json.encode(c.error_of(id)?),
+        "outputs" => std.json.encode(c.outputs_of(id, text(q, "save"))?),
+        "cancel" => {
+            c.cancel(id)?;
+            "null"
+        },
+        "download" => {
+            c.download(decode(field(q, "file"))?, text(q, "target"))?;
+            "null"
+        },
+        _ => fail problem("unknown client method"),
+    }
+}
+// Use the very clock and stand-ins the tests create, including the time a
+// status check takes. No sleeps are simulated in the orchestrator itself.
+priv layer TestClock: std.sys.Clock needs { std.sys.Clock, std.sys.Stdio } {
+    fn wall() -> std.time.Timestamp {
+        let .Ok(now) = try ask("now", "[]") else {
+            assert false;
+            return .{ ns: 0 }
+        }
+        let .Some(ms) = now.as_i64() else {
+            assert false;
+            return .{ ns: 0 }
+        }
+        .{ ns: ms * 1000000 }
+    }
+    fn sleep(d: std.time.Duration) {
+        let slept = try ask("sleep", "[${d.ns/1000000}]")
+        assert slept.is_ok()
+    }
+    ..
+}
+priv layer StandIn: VideoClient needs { std.sys.Stdio } {
+    fn upload(path: str) -> str fails { Failure } { decode(ask("upload", "[${std.json.encode(path)}]")?)? }
+    fn submit(graph: Map<str, Node>) -> str fails { Failure } { decode(ask("submit",
+            "[${yarpod.js.stringify(graph)}]")?)? }
+    fn status(id: str) -> Status fails { Failure } { decode(ask("status", "[${std.json.encode(id)}]")?)? }
+    fn error_of(id: str) -> Option<str> fails { Failure } { decode(ask("errorOf", "[${std.json.encode(id)}]")?)? }
+    fn outputs_of(id: str, save: str) -> Vec<ComfyFile> fails { Failure } {
+        decode(ask("outputsOf", "[${std.json.encode(id)},${std.json.encode(save)}]")?)?
+    }
+    fn download(file: ComfyFile, target: str) fails { Failure } {
+        let _ = ask("download", "[${std.json.encode(file)},${std.json.encode(target)}]")?
+    }
+    fn cancel(id: str) fails { Failure } { let _ = ask("cancel", "[${std.json.encode(id)}]")? }
+}
+priv fn notify(event: Notice) -> Result<(), Failure> needs { std.sys.Stdio } {
+    try {
+        let _ = match event {
+            .Entry(e) => ask("entry", "[${std.json.encode(e)}]")?,
+            .Submitting => ask("submitting", "[]")?,
+            .Submitted { id, credits } => ask("submitted", "[${std.json.encode(id)},${std.json.encode(credits)}]")?,
+            .Waiting { .. } => return .Ok(()),
+        }
+        ()
+    }
+}
+priv fn video_fixture(q: std.json.Value) -> str needs { VideoClient, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let c = decode<Catalogue>(field(q, "catalogue"))?
+    let ledger = Ledger.new(decode(field(q, "ceiling"))?, decode(field(q, "entries"))?)?
+    let seed = decode<f64>(field(q, "seed"))?
+    let req = field(q, "request")
+    match text(q, "method") {
+        "video" => std.json.encode(generate_video(c, decode(req)?, seed, mut ledger, notify)?),
+        "collect" => {
+            let r = decode<VideoRequest>(req)?
+            let m = model_of(c, r.model_id)?
+            std.json.encode(collect_video(m, r, text(req, "comfyJob"), decode(field(req, "credits"))?, notify)?)
+        },
+        "start" => {
+            let jobs = Jobs.new(decode(field(q, "limits"))?)?
+            std.json.encode(start_bakeoff(mut jobs, c, decode(req)?, mut ledger, notify, { _ => () })?)
+        },
+        "model" => {
+            let task = decode<BakeoffTask>(req)?
+            let end = run_model(c, task, seed, mut ledger, notify, { outcome =>
+                let payload = match outcome {
+                    .Ok(v) => std.json.encode(v),
+                    .Err(e) => "{\"kind\":\"failed\",\"error\":${std.json.encode(e)}}"
+                }
+                try {
+                    let _ = ask("ended", "[$payload]")?;
+                    ()
+                }
+            })?
+            match end {
+                .Failed(error) => fail problem(error),
+                .Completed { result,
+                    refused } => "{\"result\":${result.encode()},\"refusedWith\":${std.json.encode(refused)}}",
+            }
+        },
+        _ => fail problem("unknown video operation"),
+    }
+}
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Env } fails { std.sys.IoError } {
+    let reply = try {
+        let q = receive()?
+        let result = match text(q, "method") {
+            "key" => std.json.encode(load_api_key()?),
+            "refusal" => std.json.encode(is_model_refusal(text(q, "words"))),
+            "video" | "collect" | "start" | "model" => provide { std.sys.Clock.Fixed, TestClock,
+                StandIn } { video_fixture(q)? },
+            _ => provide { http.Client.Stub(.{}), Network, std.sys.Clock.Fixed } { client_call(q)? },
+        }
+        "{\"ok\":$result}"
+    } catch {
+        e => std.json.encode(e)
+    }
+    std.sys.Stdio.write_out("$reply\n")?
+}

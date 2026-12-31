@@ -1,0 +1,61 @@
+namespace yarpod.core
+
+@derive(std.Json) priv struct SlotHistory {
+    names: Vec<str>, now: str, carried: Option<str>, recording: bool, place: Availability, empty: Availability,
+}
+@derive(std.Json) priv struct WorkProjection {
+    @std.Json(flatten) jobs: Jobs, credits: Vec<CreditEntry>, first: bool, filed: Option<str>, slots: Vec<SlotHistory>,
+}
+priv fn work_projection(events: [StoredEvent], present: Option<str>) -> WorkProjection fails { EventError } {
+    let jobs = project_jobs(events)?
+    let credits = project_credits(events)?
+    let first = is_first_set(jobs.stills)
+    let stills = Set.new<str>()
+    let slots: Vec<SlotHistory> = []
+    for v in jobs.videos {
+        let _ = stills.insert(v.still.clone())
+        slots.push(SlotHistory {
+            names: slot_names(events, v.slot, v.line), now: slot_now(events, v.slot, v.line),
+            carried: slot_carried(events, v.slot, v.line), recording: recording_changed(events, v.slot, v.line),
+            place: place_of(events, v.job, present)?, empty: place_of(events, v.job, .None)?,
+        })
+    }
+    WorkProjection { jobs, credits, first, filed: filed_still(events, stills), slots }
+}
+
+@derive(std.Json) priv struct EditorProjection {
+    history: History, place: Place, prompts: Map<str, Map<str, str>>, setups: Map<str, Setup>,
+    undo: Option<Swap>, redo: Option<Swap>,
+}
+// The projection previews the ops with slot contents retained in their own
+// names. The server supplies its own placement policy when applying a swap.
+priv fn keep_named(decisions: Vec<std.json.Value>, d: std.json.Value) -> Kept {
+    let next = decisions.clone()
+    next.push(d.clone())
+    Kept { decisions: next, id: raw_id(d) }
+}
+priv fn editor_projection(events: [StoredEvent], q: std.json.Value) -> EditorProjection fails { EventError,
+    std.json.Bad } {
+    let history = project_history(events)?
+    let ids = std.json.decode<Vec<str>>(field(q, "ids").encode())?
+    let place = project_place(events, { id => ids.contains(id) })
+    let current = project_decisions(events, [])? ?? DecisionsProjection { revision: 0, decisions: [] }
+    let used = Set.new<str>()
+    for id in std.json.decode<Vec<str>>(field(q, "used").encode())? { let _ = used.insert(id.clone()) }
+    let undo: Option<Swap> = if history.undo.is_empty() { .None } else {
+        .Some(swap_of(history.undo[history.undo.len() - 1], .Undo, current.decisions, used, keep_named))
+    }
+    let redo: Option<Swap> = if history.redo.is_empty() { .None } else {
+        .Some(swap_of(history.redo[history.redo.len() - 1], .Redo, current.decisions, used, keep_named))
+    }
+    EditorProjection { history, place, prompts: project_undo(events), setups: project_setups(events), undo, redo }
+}
+@derive(std.Json) priv struct CharacterMatches { found: Vec<std.json.Value>, name: str, called: Vec<str> }
+priv fn character_matches(q: std.json.Value) -> CharacterMatches fails { std.json.Bad } {
+    let prompt = string_field(q, "prompt") ?? ""
+    let chars = std.json.decode<Vec<std.json.Value>>(field(q, "characters").encode())?
+    let names = chars.map { item => string_field(item, "name") ?? "" }
+    let found = characters_in(prompt, names).map { i => chars[i].clone() }
+    CharacterMatches { found, name: character_name(prompt), called: names.map(called_name) }
+}
+@derive(std.Json) priv struct VarietyMatch { variety: Option<Variety>, found: Map<str, str> }

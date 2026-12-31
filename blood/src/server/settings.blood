@@ -1,0 +1,25 @@
+namespace yarpod.server
+
+priv const SHAPE: str = "expected only a microphone name or null in the microphone field"
+priv fn settings(v: std.json.Value) -> bool {
+    v.len() == 1 && (v.get_view("microphone") is .Some(.Null) | .Some(.Str(_)))
+}
+priv fn read_settings(dir: str) -> std.json.Value needs { std.sys.Fs } fails { Failure } {
+    let path = "$dir/settings.json"
+    let bytes = try { read_if_present(path)? } catch {
+        e => fail problem("cannot read $path: Error: ${io_message(e)}")
+    }
+    let .Some(raw) = bytes else { return obj([("microphone", .Null)]) }
+    let v = try { std.json.Value.parse_bytes(raw)? } catch {
+        e => fail problem("$path is not JSON: ${e.format()}")
+    }
+    if !settings(v) { fail problem("$path: $SHAPE") }
+    v
+}
+priv fn save_settings(dir: str, v: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Failure,
+    std.sys.IoError } {
+    if !settings(v) { fail reject(400, SHAPE) }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic("$dir/settings.json", std.bytes.of_str(pretty(v)))?
+    v.clone()
+}

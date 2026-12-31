@@ -1,0 +1,150 @@
+namespace yarpod.assist
+
+@derive(std.Json) pub struct Correction {
+    pub kind: str, pub decision: str, pub id: str, @std.Json(omit_empty) pub frames: Option<i64> = .None, pub text: str,
+}
+priv fn clock(at: i64) -> str {
+    let code = yarpod.core.timecode(at)
+    code[0..code.len() - 3].clone()
+}
+priv fn span(r: yarpod.core.Range) -> str { "${clock(r.start)} to ${clock(r.end)}" }
+priv fn shift(a: i64, b: i64) -> str {
+    let amount = fixed(yarpod.core.frame_to_seconds((a - b).abs()), 2)
+    let direction = if b < a { "earlier" } else { "later" }
+    "$amount s $direction, from ${clock(a)} to ${clock(b)}"
+}
+priv fn why(entry: Entry) -> str fails { Failure } {
+    if entry.base.reason.is_empty() { return "" }
+    let who = if entry.base.origin == .Proposer { "the proposer's reason" } else { "his reason" }
+    " ($who: ${line(entry.base.reason)?})"
+}
+priv fn words_of(talk: Conversation) -> Vec<yarpod.core.TurnWord> {
+    let words: Vec<yarpod.core.TurnWord> = []
+    for t in talk.turns { words.append_cloned(t.words) }
+    words
+}
+@derive(Copy, Eq) priv enum Portion { Within, From, Until }
+// Keep turn order: an interjection reads as a phrase rather than single
+// words scattered through the other host's sentence.
+priv fn quote(words: Vec<yarpod.core.TurnWord>, mode: Portion, start: i64, end: i64) -> str fails { Failure } {
+    let indices: Vec<u64> = []
+    for i in 0..words.len() {
+        let at = words[i].range.start
+        if mode == .From {
+            if indices.is_empty() && at < start { continue }
+            indices.push(i)
+            if indices.len() == 12 { break }
+        } else if at < end && (mode == .Until || at >= start) { indices.push(i) }
+    }
+    let n = indices.len()
+    if n == 0 { return "nothing" }
+    let shown: Vec<str> = []
+    let i = if mode == .Until && n > 12 { n - 12 } else { 0u64 }
+    while i < n {
+        if i == 12 && n > 24 && mode == .Within {
+            shown.push("…");
+            i = n - 12
+        }
+        shown.push(line(words[indices[i]].text)?)
+        i += 1
+    }
+    let body = std.text.join(shown, " ")
+    "“$body”"
+}
+priv fn within(words: Vec<yarpod.core.TurnWord>, r: yarpod.core.Range) -> str fails { Failure } { quote(words, .Within,
+        r.start, r.end)? }
+priv fn edge_moves(mut found: Vec<Correction>, words: Vec<yarpod.core.TurnWord>, kind: str, name: str, a: Entry,
+    b: Entry) fails { Failure } {
+    for first in [true, false] {
+        let from = if first { a.range.start } else { a.range.end }
+        let to = if first { b.range.start } else { b.range.end }
+        if from == to { continue }
+        let grows = if first { to < from } else { to > from }
+        let side = if first { "start" } else { "end" }
+        let now = if grows == (kind == "cut") { "cut" } else { "kept" }
+        let said = quote(words, .Within, std.num.min(from, to), std.num.max(from, to))?
+        let text = "moved the $side of $name ${shift(from,to)}; now $now: $said"
+        found.push(Correction { kind: "moved", decision: kind.clone(), id: a.base.id.clone(),
+            frames: .Some((to - from).abs()), text })
+    }
+}
+priv fn compare_span(mut found: Vec<Correction>, words: Vec<yarpod.core.TurnWord>, kind: str, name: str,
+    a: Option<Entry>, b: Option<Entry>) fails { Failure } {
+    if a is .Some(before) && b is .Some(after) { edge_moves(mut found, words, kind, name, before, after)? }
+    else if a is .Some(old) {
+        let text = "removed $name of ${span(old.range)}${why(old)?}"
+        found.push(Correction { kind: "removed", decision: kind.clone(), id: old.base.id.clone(), text })
+    } else if b is .Some(new) {
+        let text = "added $name of ${span(new.range)}${why(new)?}: ${within(words,new.range)?}"
+        found.push(Correction { kind: "added", decision: kind.clone(), id: new.base.id.clone(), text })
+    }
+}
+priv fn segment_changes(mut found: Vec<Correction>, words: Vec<yarpod.core.TurnWord>, from: Vec<Entry>, to: Vec<Entry>)
+    fails { Failure } {
+    let segments = pair(from, to, .Segments)
+    for ij in segments.both {
+        let a = from[ij.0]
+        let b = to[ij.1]
+        let before = a.range.start
+        let after = b.range.start
+        if before != after {
+            let text =
+                "moved the segment “${line(a.title)?}” ${shift(before,after)}; it now starts before: ${quote(words,.From,after,0)?}"
+            found.push(Correction { kind: "moved", decision: "segment", id: a.base.id.clone(),
+                frames: .Some((after - before).abs()), text })
+        }
+        if a.title != b.title {
+            let text = "retitled the segment at ${clock(after)} from “${line(a.title)?}” to “${line(b.title)?}”"
+            found.push(Correction { kind: "retitled", decision: "segment", id: a.base.id.clone(), text })
+        }
+    }
+    for i in segments.removed {
+        let a = from[i]
+        let at = a.range.start
+        let text =
+            "removed the segment “${line(a.title)?}” at ${clock(at)}${why(a)?}; it started before: ${quote(words,.From,at,0)?}"
+        found.push(Correction { kind: "removed", decision: "segment", id: a.base.id.clone(), text })
+    }
+    for j in segments.added {
+        let b = to[j]
+        let at = b.range.start
+        let text =
+            "added a segment “${line(b.title)?}” at ${clock(at)}${why(b)?}; after: ${quote(words,.Until,0,at)?} and before: ${quote(words,.From,at,0)?}"
+        found.push(Correction { kind: "added", decision: "segment", id: b.base.id.clone(), text })
+    }
+}
+priv fn cut_changes(mut found: Vec<Correction>, words: Vec<yarpod.core.TurnWord>, from: Vec<Entry>, to: Vec<Entry>)
+    fails { Failure } {
+    let cuts = pair(from, to, .Cuts)
+    for ij in cuts.both {
+        let a = from[ij.0]
+        let name = "the ${a.certainty} cut of ${span(a.range)}"
+        edge_moves(mut found, words, "cut", name, a, to[ij.1])?
+    }
+    for i in cuts.removed {
+        let a = from[i]
+        let text = "removed the ${a.certainty} cut of ${span(a.range)}${why(a)?}; now kept: ${within(words,a.range)?}"
+        found.push(Correction { kind: "removed", decision: "cut", id: a.base.id.clone(), text })
+    }
+    for j in cuts.added {
+        let b = to[j]
+        let duration = fixed(yarpod.core.frame_to_seconds(b.range.length()), 1)
+        let text = "added a cut of ${span(b.range)} ($duration s)${why(b)?}; now cut: ${within(words,b.range)?}"
+        found.push(Correction { kind: "added", decision: "cut", id: b.base.id.clone(), text })
+    }
+}
+pub fn differences(from: Vec<yarpod.core.Decision>, to: Vec<yarpod.core.Decision>,
+    talk: Conversation) -> Vec<Correction> fails { Failure } {
+    let a = edit_of(from)
+    let b = edit_of(to)
+    let words = words_of(talk)
+    let found: Vec<Correction> = []
+    compare_span(mut found, words, "coldOpen", "the cold open", a.cold, b.cold)?
+    compare_span(mut found, words, "show", "the show", a.show, b.show)?
+    segment_changes(mut found, words, a.segments, b.segments)?
+    cut_changes(mut found, words, a.cuts, b.cuts)?
+    found
+}
+pub fn corrections_of(state: EpisodeState, episode: yarpod.core.Episode) -> Vec<Correction> fails { Failure } {
+    differences(applied_proposal(state)?.decisions, state.decisions, conversation(episode))?
+}

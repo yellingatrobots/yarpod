@@ -1,0 +1,179 @@
+namespace yarpod.server
+
+priv fn devices() -> std.json.Value needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    devices_of(podio(["devices"], 30)?)
+}
+priv fn devices_of(stdout: str) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for line in stdout.split("\n") {
+        if !line.starts_with("*") && !line.starts_with(" ") { continue }
+        let i = 1u64
+        while i < line.len() && line.byte(i) == 32 { i += 1 }
+        let start = i
+        while i < line.len() && std.text.is_ascii_digit(line.byte(i)) { i += 1 }
+        if start == i || i + 2 >= line.len() || line.byte(i) != 32 || line.byte(i + 1) != 32 { continue }
+        let raw = line[i + 2..line.len()]
+        if js_space(std.text.decode_char(raw, 0).c) || raw.contains("\r") || raw.contains("\u{2028}") ||
+            raw.contains("\u{2029}") { continue }
+        out.push(obj([("id", json(line[start..i])), ("name", json(js_trim(raw)))]))
+    }
+    json(out)
+}
+priv fn speech_of(path: str) -> std.json.Value needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let data = podio(["speech", path.clone()], 60)?
+    let v = try { std.json.Value.parse(data)? } catch {
+        _ => fail problem("$path: podio speech did not print JSON")
+    }
+    if number(v, "version") != 1 { fail problem("$path: podio speech did not print a version 1 answer") }
+    if !has(v, "speech") { fail problem("$path: podio speech printed no speech") }
+    let speech = field(v, "speech")
+    if speech.is_null() { return .Null }
+    if !speech.is_object() { fail problem("$path: podio speech printed no speech") }
+    let start = field(speech, "start").as_f64() ?? -1.0;
+    let end = field(speech, "end").as_f64() ?? -1.0
+    if start < 0.0 ||
+        end <= start { fail problem("$path: podio speech printed a start and an end that are not a stretch") }
+    obj([("start", json(start)), ("end", json(end))])
+}
+priv fn measure_voice(path: str) -> std.json.Value needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let data = run_audio("ffprobe $path", "ffprobe", ["-v", "error", "-show_streams", "-of", "json", path.clone()], 30)?
+    sound_of(path, stream_list(path, data)?)?
+}
+priv fn sound_of(path: str, list: Vec<std.json.Value>) -> std.json.Value fails { Failure } {
+    if list.any({ s => text(s,
+            "codec_type") == "video" }) { fail problem("$path: a voice-over has no picture, and this has one") }
+    let .Some(i) = list.find_index({ s => text(s,
+            "codec_type") == "audio" }) else { fail problem("$path: it has no sound") }
+    let frames = stream_frames(list[i], "$path: its sound has no length")?
+    if frames < 1.0 { fail problem("$path: the recording is shorter than one frame") }
+    obj([("path", json(path)), ("frames", json(frames)), ("width", json(0i64)), ("height", json(0i64)), ("hasVideo",
+            .Bool(false)), ("hasAudio", .Bool(true))])
+}
+priv fn raw_path(recorded: str) -> str fails { Failure } {
+    let name = std.path.file_name(recorded) ?? ""
+    if !name.ends_with(".wav") || name.len() <= 4 { fail reject(409,
+            "$recorded is not a .wav file, so it is no recording a microphone gave") }
+    if name.ends_with("_prepped.wav") && name.len() > 12 { return "${recorded[0..recorded.len()-12]}.wav" }
+    recorded.clone()
+}
+priv fn inside_state(what: str, path: str, dir: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let real = std.sys.Fs.resolve(path)?
+    if inside(real, dir)? { return }
+    let leads = if real == path { "" } else { " (it leads to $real)" }
+    fail reject(409, "$what, $path, is outside the episode's state folder$leads; nothing was touched")
+}
+priv fn require_finalize(raw: str, dir: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let name = "the file the microphone gave, $raw,"
+    let file = try { is_file(raw)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail reject(409, "$name is gone"),
+        e => fail reject(409, "$name cannot be read: ${io_message(e)}"),
+    }
+    if !file { fail reject(409, "$name is not a file") }
+    inside_state("the file the microphone gave", raw, dir)?
+    let folder = std.path.parent(raw) ?? ""
+    inside_state("the recording's folder", folder, dir)?
+    let keep = "$folder/kept"
+    if real_path(keep)?.is_some() { inside_state("the folder podio keeps its work in", keep, dir)? }
+    else if std.sys.Fs.exists(keep)? { fail reject(409,
+            "the folder podio keeps its work in, $keep, is a link that leads nowhere; nothing was touched") }
+}
+// Give each run its own name, even after a failure. The original recording
+// remains in place and podio normally sees another link to those same bytes.
+priv fn second_name(raw: str, second: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.link_os(std.path.OsPath.from_str(raw), std.path.OsPath.from_str(second))? } catch {
+        std.sys.IoError { kind: .Exists, .. } => return false,
+        _ => { let _ = try { std.sys.Fs.copy_file_with(raw, second, overwrite: .FailIfExists)? } catch {
+                std.sys.IoError { kind: .Exists, .. } => return false,
+                _ => ?
+            } },
+    }
+    true
+}
+priv fn finalize_voice(raw: str) -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { Failure,
+    std.sys.IoError } {
+    let dir = std.path.parent(raw) ?? ""
+    let keep = "$dir/kept"
+    for n in 1..1001 {
+        let stem = "${file_stem(raw)}_final_$n"
+        let second = "$dir/$stem.wav";
+        let file = "$dir/${stem}_prepped.wav";
+        let kept = "$keep/$stem"
+        if std.sys.Fs.exists(file)? || std.sys.Fs.exists(kept)? || !second_name(raw, second)? { continue }
+        let _ = podio(["prep", second, "--rig", "josh", "--keep-temp", keep.clone()], 1200)?
+        if !existing(file)? { fail problem("podio prep ended well but wrote no $file") }
+        let path = "$kept/${stem}_manifest.json"
+        let why = "podio prep wrote $file, but its manifest $path cannot be read: "
+        let bytes = try { std.sys.Fs.read(path)? } catch {
+            std.sys.IoError { kind: .NotFound,
+                .. } => fail problem("${why}ENOENT: no such file or directory, open '$path'"),
+            e => fail problem("$why${io_message(e)}"),
+        }
+        let manifest = try { std.json.Value.parse_bytes(bytes)? } catch {
+            e => fail problem("$why${json_diagnostic(std.text.from_utf8_lossy(bytes),e)}")
+        }
+        let bleeps = try { yarpod.ingest.bleeps_of_manifest(manifest, 0, path)? } catch {
+            e => fail problem(e.message)
+        }
+        return obj([("file", json(file)), ("bleeps", json(bleeps.len()))])
+    }
+    fail problem("$raw has the files of 1000 finalize runs beside it; move them away and finalize again")
+}
+// The worker owns the microphone process. The HTTP owner can request Stop,
+// but it never waits on the child's pipes and never hands out its descriptor.
+priv fn await_record(mut child: std.sys.IoChild, stop: std.sync.Channel<str>, job: str, limit: u64) -> str
+    needs { std.sys.Clock, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let end = std.sys.Clock.now() + limit * 1000000 + 1000000000
+    let asked = false
+    let stderr = std.bytes.Bytes.new()
+    while true {
+        if std.tasks.scope_cancelled() { fail problem("the server is closing") }
+        if !asked && stop.try_recv() is .Ok(id) && id == job {
+            // An already closed input is not the reason the child failed.
+            try { child.write_all(std.bytes.of_str("q\n"))? } catch {
+                std.sys.IoError { kind: .BrokenPipe, .. } => child.close_stdin(),
+                _ => ?
+            }
+            asked = true;
+            end = std.sys.Clock.now() + 15000000000
+        }
+        if std.sys.Clock
+            .now() >= end { fail problem(if asked { "podio bumper did not stop within 15 s of being told to" } else {
+                "podio bumper exceeded the recording deadline" }) }
+        // Keep enough whole bytes for 2000 UTF-16 units. wait_within can
+        // buffer more stderr even on the poll that observes the child's exit.
+        if stderr.len() > 8192 { stderr.consume(stderr.len() - 8192) }
+        let n = try { child.read_stderr_within(mut stderr, 10000000)? } catch {
+            std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => continue,
+            _ => ?
+        }
+        if n == 0 && child.wait_within(10000000)?.is_some() { break }
+    }
+    std.text.from_utf8_lossy(stderr.view_of())
+}
+priv fn record_voice(raw: str, device: std.json.Value, job: str, limit: u64,
+    stop: std.sync.Channel<str>) -> std.json.Value needs { std.sys.Process, std.sys.Clock } fails { Failure,
+    std.sys.IoError } {
+    let cmd = std.sys.command("podio")
+    cmd.args = ["bumper", raw.clone()];
+    cmd.timeout_ns = (limit + 16000) * 1000000
+    if device is .Str(name) {
+        cmd.args.push("--device");
+        cmd.args.push(name.clone())
+    }
+    let child = try { std.sys.spawn_io(cmd, .{ stdin: .Pipe, stdout: .Null, stderr: .Capture, own_group: true,
+            reset_sigpipe: true })? } catch {
+        std.sys.IoError { kind: .NotFound,
+            .. } => fail problem("podio bumper could not be started: spawn podio ENOENT"),
+        std.sys.IoError { kind: .Denied, .. } => fail problem("podio bumper could not be started: spawn podio EACCES"),
+        _ => ?,
+    }
+    let tail = try { await_record(mut child, stop, job, limit)? } catch {
+        e => {
+            std.sys.IoChild.abort(move child);
+            fail e
+        }
+    }
+    let status = std.sys.IoChild.wait(move child)?
+    if status != .Code(0) { fail diagnostic("podio bumper failed (${exit_code(status)})", tail, true) }
+    .Null
+}

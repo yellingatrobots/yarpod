@@ -1,0 +1,118 @@
+namespace yarpod.core
+
+@derive(Copy, std.Json) pub struct Limit { pub min: i64, pub max: i64 }
+@derive(Copy, std.Json) pub struct AudioLimits {
+    @std.Json(rename: "in") pub stop: Option<Limit> = .None,
+    @std.Json(rename: "out") pub start: Option<Limit> = .None,
+}
+@derive(std.Json) pub struct BothLimits { pub josh: AudioLimits = AudioLimits {},
+    pub ian: AudioLimits = AudioLimits {} }
+@derive(std.Json) pub struct SegmentLimits { pub stop: Limit, pub at: Limit, pub audio: BothLimits }
+
+pub fn segment_with(s: Segment, stop: i64, at: i64) -> Segment {
+    let audio = Audios { josh: cut_audio_inside(s.audio.josh, at - stop), ian: cut_audio_inside(s.audio.ian,
+            at - stop) }
+    Segment { stop, at, audio, ..s.clone() }
+}
+priv fn stop_floor(ds: Vec<Decision>, id: str, at: i64) -> i64 {
+    let floor = 0i64
+    for d in ds {
+        if d.id() == id { continue }
+        if d is .Show(x) { floor = std.num.max(floor, x.range.start) }
+        if d is .Cut(c) && c.range.end <= at { floor = std.num.max(floor, c.range.end) }
+        if d is .Segment(s) && s.at < at { floor = std.num.max(floor, s.at + 1) }
+    }
+    std.num.min(floor, at)
+}
+priv fn at_ceiling(ds: Vec<Decision>, id: str, at: i64) -> i64 {
+    let ceiling = std.i64.MAX
+    for d in ds {
+        if d.id() == id { continue }
+        if d is .Show(x) { ceiling = std.num.min(ceiling, x.range.end - 1) }
+        if d is .Cut(c) && c.range.start > at { ceiling = std.num.min(ceiling, c.range.start - 1) }
+        if d is .Segment(s) && s.at > at { ceiling = std.num.min(ceiling, s.stop - 1) }
+    }
+    std.num.max(ceiling, at)
+}
+// A cut covering a segment has taken over the frames that it removed.
+pub fn segment_at(ds: Vec<Decision>, s: Segment, at: i64) -> Segment {
+    let covered = ds.any { d => d is .Cut(c) && c.range.contains(s.at) }
+    let removed = if covered { 0i64 } else { std.num.max(s.at - s.stop, 0) }
+    segment_with(s, std.num.max(at - removed, stop_floor(ds, s.base.id, at)), at)
+}
+
+@derive(Copy) priv struct Room { frames: i64, beside: Audios }
+priv fn audio_limits(host: Host, own: Cut, first: Cut, video: Option<i64>, before: Room, after: Room) -> AudioLimits {
+    let removed = own.range.length()
+    let late = std.num.max(before.beside.of(host).start, 0)
+    let early = std.num.max(-after.beside.of(host).stop, 0)
+    let silent_before = before.frames - std.num.min(late, before.frames / 2)
+    let silent_after = std.num.max(after.frames / 2, after.frames - early)
+    let stop = first.audio.of(host).stop
+    let start = own.audio.of(host).start
+    let runs_on = if video is .Some(frames) {
+        std.num.max(frames / 2, frames - std.num.max(-start, 0))
+    } else { share_gap(after.frames, Gap { after: std.num.max(start, 0), before: early }).after }
+    let comes_in = if video is .Some(frames) {
+        frames - std.num.min(std.num.max(stop, 0), frames / 2)
+    } else { share_gap(before.frames, Gap { after: late, before: std.num.max(-stop, 0) }).before }
+    AudioLimits {
+        stop: if first.base.id == own.base.id { .Some(Limit { min: -silent_before, max: std.num.min(removed,
+                    runs_on) }) } else { .None },
+        start: .Some(Limit { min: -std.num.min(removed, comes_in), max: silent_after }),
+    }
+}
+pub fn segment_limits(parts: [Part], ds: Vec<Decision>, s: Segment) -> SegmentLimits {
+    segment_limits_at([p.offset for p in parts], ds, s)
+}
+pub fn segment_limits_at(offsets: Vec<i64>, ds: Vec<Decision>, s: Segment) -> SegmentLimits {
+    let limits = SegmentLimits {
+        stop: Limit { min: stop_floor(ds, s.base.id, s.at), max: s.at },
+        at: Limit { min: s.stop, max: at_ceiling(ds, s.base.id, s.at) }, audio: BothLimits {},
+    }
+    let .Some(i) = ds.find_index({ d => d is .Show(_) }) else { return limits }
+    let .Show(show) = ds[i] else {
+        assert false;
+        return limits
+    }
+    let joins = segment_cuts(ds)
+    let .Some(own) = joins.find({ c => c.base.id == s.base.id }) else { return limits }
+    let removed: Vec<Cut> = []
+    for d in ds { if d is .Cut(c) && c.range.inside(show.range) { removed.push(c.clone()) } }
+    removed.append_move(move joins)
+    removed.sort_by_key { c => c.range.start }
+    let first = own.clone()
+    for n in 0..removed.len() {
+        let c = removed[removed.len() - 1 - n]
+        if c.range.end == first.range.start { first = c.clone() }
+    }
+    // A part edge can be nearer than the next join. Only a join at the
+    // actual edge competes with this segment for the available silence.
+    let start = first.range.start
+    let lo = show.range.start
+    let hi = show.range.end
+    for offset in offsets {
+        if offset < start { lo = std.num.max(lo, offset) }
+        if offset > s.at { hi = std.num.min(hi, offset) }
+    }
+    let earlier = default_cut_audio()
+    let later = default_cut_audio()
+    for c in removed {
+        if c.range.end < start && c.range.end >= lo {
+            lo = c.range.end;
+            earlier = c.audio
+        }
+        if c.range.start > s.at && c.range.start <= hi {
+            hi = c.range.start;
+            later = c.audio
+        }
+    }
+    let before = Room { frames: start - lo, beside: earlier }
+    let after = Room { frames: hi - s.at, beside: later }
+    let video: Option<i64> = if s.slot.video is .Some(v) { .Some(v.frames) } else { .None }
+    limits.audio = BothLimits {
+        josh: audio_limits(.Josh, own, first, video, before, after),
+        ian: audio_limits(.Ian, own, first, video, before, after),
+    }
+    limits
+}

@@ -1,0 +1,271 @@
+namespace yarpod.generate
+
+pub const SEED_MAX: i64 = 2147483646
+@derive(Copy, std.Json) @std.Json(rename_all: "kebab-case")
+pub enum GateKind { None, AntiDeception, NeedsPermission, BlocksRealPeople, BansParody, Unknown }
+@derive(std.Json) pub struct Gate { pub kind: GateKind, pub quote: str, pub url: str }
+@derive(std.Json) pub struct Phase { pub before: Option<str>, pub usdPerSecond: f64 }
+@derive(std.Json) @std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Price {
+    PerSecond { phases: Vec<Phase>, usdFlat: f64, multiplier: f64, guardSeconds: f64 },
+    Tokens { tokensPerFrame: f64, framesPerSecond: f64, framesExtra: f64, usdPer1kTokens: f64 },
+    Stepped { unitsPerSecond: f64, unitsPerStep: f64, usdPerStep: f64 },
+    GpuTime { creditsPerGpuSecond: f64, gpuSecondsBudget: Map<str, f64> },
+}
+@derive(std.Json) pub struct Node { pub class_type: str, pub inputs: std.json.Value }
+@derive(std.Json) pub struct VideoModel {
+    pub id: str, pub name: str, pub provider: str, pub seconds: Vec<i64>, pub gate: Gate, pub price: Price,
+    pub priceFormula: str, pub saveNode: str, pub graph: Map<str, Node>, pub promptTemplate: Option<str>,
+}
+@derive(std.Json) pub struct Catalogue { pub creditsPerUsd: f64, pub models: Vec<VideoModel> }
+@derive(Copy, std.Json) pub struct Cost { pub credits: f64, pub guardCredits: f64, pub usd: f64 }
+@derive(std.Json) pub struct Inputs { pub image: str, pub prompt: str, pub seconds: i64, pub seed: f64 }
+
+priv fn bad(at: str, why: str) -> Failure { problem("catalogue: $at $why") }
+priv fn object(v: std.json.Value, at: str) fails { Failure } {
+    if !v.is_object() { fail bad(at, "is not an object") }
+}
+priv fn required(v: std.json.Value, at: str) -> str fails { Failure } {
+    let s = v.as_str() ?? ""
+    if s == "" { fail bad(at, "is not text") }
+    s
+}
+priv fn positive(v: std.json.Value, at: str) -> f64 fails { Failure } {
+    let x = v.as_f64() ?? 0.0
+    if x <= 0.0 || !x.is_finite() { fail bad(at, "is not a positive number") }
+    x
+}
+priv fn optional(p: std.json.Value, key: str, default_value: f64, at: str) -> f64 fails { Failure } {
+    let .Some(v) = p.get_view(key) else { return default_value }
+    let x = v.as_f64() ?? -1.0
+    if x < 0.0 || !x.is_finite() { fail bad("$at.$key", "is not a number") }
+    x
+}
+priv fn phases_of(p: std.json.Value, at: str) -> Vec<Phase> fails { Failure } {
+    let .Some(v) = p.get_view("phases") else {
+        return [Phase { before: .None, usdPerSecond: positive(field(p, "usd_per_second"), "$at.usd_per_second")? }]
+    }
+    let .List(items) = v else { fail bad("$at.phases", "is not a list of phases") }
+    if items.len() == 0 { fail bad("$at.phases", "is not a list of phases") }
+    let out: Vec<Phase> = []
+    for i in 0..items.len() {
+        let entry = items.get(i)
+        object(entry, "$at.phases[$i]")?
+        let before: Option<str> = .None
+        if entry.get_view("before") is .Some(date) {
+            let s = required(date, "before")?
+            let iso = if s.len() == 10 { "${s}T00:00:00.000Z" } else { s.clone() }
+            if (try std.time.parse_rfc3339(iso)) is .Err(_) { fail bad("$at.phases[$i].before", "is not a date") }
+            before = .Some(iso)
+        }
+        out.push(.{ before, usdPerSecond: positive(field(entry, "usd_per_second"), "$at.usd_per_second")? })
+    }
+    if out[out.len() - 1].before.is_some() { fail bad("$at.phases", "has no open-ended last phase") }
+    out
+}
+priv fn parse_price(p: std.json.Value, at: str) -> Price fails { Failure } {
+    object(p, at)?
+    match text(p, "kind") {
+        "per_second" => .PerSecond { phases: phases_of(p, at)?, usdFlat: optional(p, "usd_flat", 0.0, at)?,
+            multiplier: optional(p, "multiplier", 1.0, at)?, guardSeconds: optional(p, "guard_seconds", 0.0, at)? },
+        "tokens" => .Tokens { tokensPerFrame: positive(field(p, "tokens_per_frame"), "$at.tokens_per_frame")?,
+            framesPerSecond: positive(field(p, "frames_per_second"), "$at.frames_per_second")?, framesExtra: optional(p,
+                "frames_extra", 0.0, at)?,
+            usdPer1kTokens: positive(field(p, "usd_per_1k_tokens"), "$at.usd_per_1k_tokens")? },
+        "stepped" => .Stepped { unitsPerSecond: positive(field(p, "units_per_second"), "$at.units_per_second")?,
+            unitsPerStep: positive(field(p, "units_per_step"), "$at.units_per_step")?, usdPerStep: positive(field(p,
+                "usd_per_step"), "$at.usd_per_step")? },
+        "gpu_time" => {
+            let .Object { keys, values } = field(p, "gpu_seconds_budget") else { fail bad("$at.gpu_seconds_budget",
+                    "is not an object") }
+            let budget = Map.new<str, f64>()
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                budget.insert(key.clone(), positive(values.get(i), "$at.gpu_seconds_budget.$key")?)
+            }
+            .GpuTime { creditsPerGpuSecond: positive(field(p, "credits_per_gpu_second"), "$at.credits_per_gpu")?,
+                gpuSecondsBudget: budget }
+        },
+        _ => fail bad("$at.kind", "is not a known price kind: ${string_of(p,"kind")}"),
+    }
+}
+priv fn check_graph(v: std.json.Value, at: str) fails { Failure } {
+    match v {
+        .List(items) => for i in 0..items.len() { check_graph(items.get(i), "$at[$i]")? },
+        .Object { keys, values } => for i in 0..keys.len() { check_graph(values.get(i), "$at.${keys.get(i)}")? },
+        .Null => fail bad(at, "is not an object"),
+        _ => return,
+    }
+}
+priv fn parse_graph(v: std.json.Value, at: str) -> Map<str, Node> fails { Failure } {
+    let .Object { keys, values } = v else { fail bad(at, "is not an object") }
+    let graph = Map.new<str, Node>()
+    for i in 0..keys.len() {
+        let id = keys.get(i)
+        let node = values.get(i)
+        object(node, "$at.$id")?
+        let inputs = field(node, "inputs")
+        object(inputs, "$at.$id.inputs")?
+        check_graph(inputs, "$at.$id.inputs")?
+        graph.insert(id.clone(), .{ class_type: required(field(node, "class_type"), "$at.$id.class_type")?, inputs })
+    }
+    graph
+}
+priv fn parse_gate(v: std.json.Value, at: str) -> Gate fails { Failure } {
+    object(v, at)?
+    let kind = try { std.json.decode<GateKind>(field(v, "kind").encode())? } catch {
+        std.json.Bad { .. } => fail bad("$at.kind", "is not a known gate: ${string_of(v,"kind")}"),
+    }
+    .{ kind, quote: required(field(v, "quote"), "$at.quote")?, url: required(field(v, "url"), "$at.url")? }
+}
+priv fn parse_model(m: std.json.Value, i: u64) -> VideoModel fails { Failure } {
+    object(m, "models[$i]")?
+    let id = required(field(m, "id"), "models[$i].id")?
+    let at = "model $id"
+    let .List(items) = field(m, "durations") else { fail bad("$at.durations", "is not a list") }
+    let seconds: Vec<i64> = []
+    for j in 0..items.len() {
+        let entry = items.get(j)
+        let .Some(s) = yarpod.core.video_seconds_of(entry) else { fail bad("$at.durations",
+                "holds ${js_string(entry)}, not 8, 10, 12") }
+        seconds.push(s)
+    }
+    if seconds.is_empty() { fail bad("$at.durations", "is empty") }
+    let p = field(m, "price")
+    let price = parse_price(p, "$at.price")?
+    let graph = parse_graph(field(m, "graph"), "$at.graph")?
+    let save = required(field(m, "save_node"), "$at.save_node")?
+    if !(graph.get_view(save) is .Some(n) && n.class_type == "SaveVideo") { fail bad("$at.save_node",
+            "is not a SaveVideo") }
+    if price is .GpuTime { gpuSecondsBudget, .. } {
+        for s in seconds { if !gpuSecondsBudget.contains("$s") { fail bad("$at.price.gpu_seconds_budget",
+                    "has no budget for $s s") } }
+    }
+    .{ id, name: required(field(m, "name"), "$at.name")?, provider: required(field(m, "provider"), "$at.provider")?,
+        seconds, gate: parse_gate(field(m, "gate"), "$at.gate")?, price, priceFormula: required(field(p, "formula"),
+            "$at.formula")?,
+        saveNode: save, graph, promptTemplate: if m.get_view("prompt_template") is .Some(t) { .Some(required(t,
+                "$at.prompt_template")?) } else { .None } }
+}
+pub fn parse_catalogue(v: std.json.Value) -> Catalogue fails { Failure } {
+    object(v, "the file")?
+    let .Some(.List(items)) = v.get_view("models") else { fail bad("models", "is not a list") }
+    let models: Vec<VideoModel> = []
+    let ids = Set.new<str>()
+    for i in 0..items.len() {
+        let m = parse_model(items.get(i), i)?
+        let _ = ids.insert(m.id.clone())
+        models.push(m)
+    }
+    if models.len() != ids.len() { fail bad("models", "lists an id twice") }
+    .{ creditsPerUsd: positive(field(v, "credits_per_usd"), "credits_per_usd")?, models }
+}
+pub fn catalogue_path() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    std.path.normalize("${std.sys.Process.self_path()?}/../../assets/catalogue.json")
+}
+pub fn load_catalogue() -> Catalogue needs { std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let path = catalogue_path()?
+    let bytes = std.sys.Fs.read(path)?
+    let v = try { std.json.Value.parse_bytes(bytes)? } catch {
+        e => fail problem(e.format())
+    }
+    parse_catalogue(v)?
+}
+pub fn model_of(c: Catalogue, id: str) -> view VideoModel fails { Failure } {
+    for m in c.models { if m.id == id { return m } }
+    let known = std.text.join([m.id.clone() for m in c.models], ", ")
+    fail problem("unknown video model \"$id\". Known: $known")
+}
+priv fn budget_of(p: Price, seconds: i64) -> f64 {
+    if p is .GpuTime { gpuSecondsBudget, .. } { return gpuSecondsBudget.get("$seconds") ?? {
+            assert false;
+            return 0.0
+        } }
+    1800.0
+}
+pub fn deadline_seconds_of(m: VideoModel, seconds: i64) -> f64 { budget_of(m.price, seconds) }
+priv fn estimate(c: Catalogue, p: Price, s: f64, now: str) -> f64 {
+    let usd = match p {
+        .PerSecond { phases, usdFlat, multiplier, .. } => {
+            let rate = 0.0
+            for phase in phases {
+                if phase.before is .Some(end) && now >= end { continue }
+                rate = phase.usdPerSecond
+                break
+            }
+            (rate * s + usdFlat) * multiplier
+        },
+        .Tokens { tokensPerFrame, framesPerSecond, framesExtra,
+            usdPer1kTokens } => (tokensPerFrame * (framesPerSecond * s + framesExtra))
+            .floor() / 1000.0 * usdPer1kTokens,
+        .Stepped { unitsPerSecond, unitsPerStep,
+            usdPerStep } => (unitsPerSecond * s / unitsPerStep).ceil() * usdPerStep,
+        .GpuTime { creditsPerGpuSecond, .. } => return creditsPerGpuSecond * budget_of(p, s.to_i64()),
+    }
+    usd * c.creditsPerUsd
+}
+pub fn price_of(c: Catalogue, m: VideoModel, seconds: i64, now: str) -> Cost fails { Failure } {
+    if !m.seconds.contains(seconds) { fail problem("assertion failed: ${m.id} accepts $seconds s") }
+    let s = seconds.to_f64()
+    let guard = if m.price is .PerSecond { guardSeconds, .. } { std.num.max(s, guardSeconds) } else { s }
+    let amount = estimate(c, m.price, s, now)
+    if !amount.is_finite() || amount <= 0.0 { fail problem("assertion failed: a price is a positive number") }
+    let credits = hundredths(amount) / 100.0
+    .{ credits, guardCredits: hundredths(estimate(c, m.price, guard, now)) / 100.0, usd: credits / c.creditsPerUsd }
+}
+priv fn replace_once(s: str, token: str, value: str) -> str {
+    let .Ok(i) = try s.find(token) else { return s.clone() }
+    "${s[0..i]}$value${s[i+token.len()..s.len()]}"
+}
+// Replace entire placeholder leaves; the owner's words are never rescanned.
+priv fn substitute(v: std.json.Value, inputs: Inputs, prompt: str) -> std.json.Value fails { Failure } {
+    match v {
+        .Str(s) => match s {
+            "$$IMAGE" => .Str(inputs.image.clone()),
+            "$$PROMPT" => .Str(prompt.clone()),
+            "$$DURATION" => std.json.Value.from_i64(inputs.seconds),
+            "$$DURATION_STRING" => .Str("${inputs.seconds}"),
+            "$$SEED" => std.json.Value.from_f64(inputs.seed),
+            _ => {
+                if s.starts_with("$$") && s.len() > 1 {
+                    for i in 1..s.len() {
+                        let b = s.byte(i);
+                        if b != 95 && (b < 65 || b > 90) { return v.clone() }
+                    }
+                    fail problem("assertion failed: the graph's placeholder $s is known")
+                }
+                v.clone()
+            },
+        },
+        .List(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(substitute(items.get(i), inputs, prompt)?) }
+            .List(out)
+        },
+        .Object { keys, values } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() { out.push(substitute(values.get(i), inputs, prompt)?) }
+            .Object { keys: keys.clone(), values: out }
+        },
+        _ => v.clone(),
+    }
+}
+pub fn build_graph(m: VideoModel, inputs: Inputs) -> Map<str, Node> fails { Failure } {
+    if !m.seconds.contains(inputs.seconds) { fail problem("assertion failed: ${m.id} accepts ${inputs.seconds} s") }
+    if inputs.seed.floor() != inputs.seed { fail problem("assertion failed: the seed is a whole number") }
+    if inputs.seed < 1.0 ||
+        inputs.seed > SEED_MAX.to_f64() { fail problem("assertion failed: the seed is within every model's range") }
+    if inputs.prompt.trim() == "" { fail problem("assertion failed: the motion prompt is not empty") }
+    let prompt = if m.promptTemplate is .Some(t) { replace_once(replace_once(t, "{duration}", "${inputs.seconds}"),
+            "{prompt}", inputs.prompt) } else { inputs.prompt.clone() }
+    let graph = Map.new<str, Node>()
+    for id in m.graph.keys_view() {
+        let .Some(node) = m.graph.get_view(id) else {
+            assert false;
+            continue
+        }
+        graph.insert(id.clone(), .{ class_type: node.class_type.clone(), inputs: substitute(node.inputs, inputs,
+                prompt)? })
+    }
+    graph
+}

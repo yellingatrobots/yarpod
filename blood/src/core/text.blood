@@ -1,0 +1,50 @@
+namespace yarpod.core
+
+// ECMAScript whitespace includes the BOM but not NEXT LINE.
+priv fn space(c: u32) -> bool {
+    (9 <= c && c <= 13) || c == 32 || c == 160 || c == 0x1680 ||
+        (0x2000 <= c && c <= 0x200a) || c == 0x2028 || c == 0x2029 ||
+        c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+priv fn trimmed(s: str) -> str {
+    let start = 0u64
+    let end = s.len()
+    while start < end {
+        let d = std.text.decode_char(s, start)
+        if !space(d.c) { break }
+        start += d.len
+    }
+    while end > start {
+        let i = std.text.char_start_before(s, end)
+        if !space(std.text.decode_char(s, i).c) { break }
+        end = i
+    }
+    s[start..end].clone()
+}
+
+priv fn code_units(s: str) -> Vec<u16> {
+    let units: Vec<u16> = []
+    for c in s.chars() {
+        if c < 65536 { units.push(c.to_u16()) }
+        else {
+            units.push((0xd800 + ((c - 65536) >> 10)).to_u16())
+            units.push((0xdc00 + (c & 1023)).to_u16())
+        }
+    }
+    units
+}
+
+priv fn field(value: std.json.Value, key: str) -> std.json.Value {
+    value.get(key) ?? .Null
+}
+
+priv fn string_field(value: std.json.Value, key: str) -> Option<str> {
+    value.get_view(key)?.as_str()
+}
+
+priv fn integer(v: std.json.Value) -> Option<i64> {
+    if v.as_i64() is .Some(n) { return .Some(n) }
+    let f = v.as_f64()?
+    if f.floor() == f { .Some(f.to_i64()) } else { .None }
+}

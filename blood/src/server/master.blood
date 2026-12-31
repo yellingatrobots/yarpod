@@ -1,0 +1,113 @@
+namespace yarpod.server
+
+priv fn master_target(mov: str) -> str { "${mov[0..mov.len()-4]}_mastered.mp4" }
+priv fn master_args(mov: str) -> Vec<str> { ["master", mov.clone(), "--out", master_target(mov)] }
+priv fn master(mov: str, command: Vec<str> = ["podio"], deadline_ms: u64 = 1800000) -> str needs { std.sys.Process,
+    std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let target = master_target(mov)
+    let args: Vec<str> = []
+    for i in 1..command.len() { args.push(command[i].clone()) }
+    for arg in master_args(mov) { args.push(arg.clone()) }
+    let _ = run_audio_ms("podio master", command[0], move args, deadline_ms)?
+    if real_path(target)?.is_none() { fail problem("podio master ended well but wrote no $target") }
+    target
+}
+priv fn unfinished(a: App) -> Vec<str> {
+    let names: Vec<str> = []
+    let seen = Set.new<str>()
+    for sound in a.timeline.sounds {
+        if sound.role != .VoiceOver { continue }
+        let .Some(id) = sound.decision else { continue }
+        if seen.contains(id) { continue }
+        let _ = seen.insert(id.clone())
+        let .Some(decision) = decision_by_id(a.decisions, id) else { continue }
+        let .Some(slot) = decision.slot() else { continue }
+        if slot.voice_over is .Some(voice) && voice.finalized.is_some() { continue }
+        if decision is .Segment(segment) {
+            if std.text.trim(segment.title) == "" { names.push("the segment with id ${json(id).encode()}") }
+            else { names.push("the segment ${json(segment.title).encode()}") }
+        } else { names.push("the closing") }
+    }
+    names
+}
+@derive(std.Json) priv struct RenderRequest { mov: str, revision: i64, master: bool }
+priv fn start_master(mut app: App, job: str, request: RenderRequest) {
+    progress(mut app, job, 0.0, .Some("mastering"))
+    schedule(mut app, job, "master", [json(request.mov)], json(request))
+}
+priv fn run_render(mut app: App, job: str, revision: i64, master: bool) needs { std.sys.Clock, std.sys.Fs,
+    std.sys.Stdio,
+    http.Client } fails { Failure, std.sys.IoError } {
+    let episode = app.options.episode
+    let mov = "${app.options.dirs.final}/episode-${yarpod.js.number(episode.number)}-revision-$revision.mov"
+    let request = RenderRequest { mov: mov.clone(), revision, master }
+    if app.store.events.any({ event => event.kind == "render-made" && text(event.fields, "job") == job }) &&
+        real_path(mov)?.is_some() && is_file(mov)? {
+        if master { start_master(mut app, job, request) }
+        else { record_end(mut app, job, "render", .Ok(render_result(request))) }
+        return
+    }
+    let timeline = timeline_at(app, revision)?
+    std.sys.Fs.make_dir_all(app.options.dirs.final)?
+    let args: Vec<std.json.Value> = [json(episode), json(timeline), json(mov), json(job)]
+    schedule(mut app, job, "renderFinal", move args, json(request))
+}
+priv fn render(mut a: App, v: std.json.Value) -> std.json.Value needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio,
+    http.Client } fails { Failure, std.sys.IoError } {
+    fields(v)?
+    let master = flag(v, "master")?
+    let waiting = unfinished(a)
+    if !waiting.is_empty() {
+        fail reject(409,
+            "a voice-over that plays in the show is not finalized: ${std.text.join(waiting,", ")}. Finalize each, or remove it, and render again")
+    }
+    alone(a, .Save)?
+    let revision = a.store.revision
+    let job = reserve(mut a, .Render, obj([("revision", json(revision)), ("master", json(master))]))?
+    run_render(mut a, job, revision, master)?
+    job_id(job)
+}
+priv fn render_result(request: RenderRequest) -> std.json.Value {
+    obj([("mov", json(request.mov)), ("path", json(request.mov)), ("revision", json(request.revision))])
+}
+priv fn rendered(mut app: App, job: str, request: RenderRequest) -> Option<std.json.Value> needs { std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let mov = in_log(app.store.dir, request.mov)
+    app.store.record([obj([("type", .Str("render-made")), ("job", json(job)), ("mov", json(mov))])])?
+    if !request.master { return .Some(render_result(request)) }
+    start_master(mut app, job, request)
+    .None
+}
+priv fn final_name(o: Options) -> str {
+    let n = yarpod.js.number(o.episode.number)
+    let episode = if n.len() == 1 { "0$n" } else { n.clone() }
+    "yelling_at_robots_s01_e$episode.mp4"
+}
+priv fn clear_partial(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        _ => ?
+    }
+}
+priv fn publish_master(options: Options, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let target = "${options.dirs.assets}/${final_name(options)}"
+    std.sys.Fs.make_dir_all(options.dirs.assets)?
+    let partial = "$target.${options.job_run.clone() ?? "run"}.partial"
+    clear_partial(partial)?
+    // Normally the two names share gigabytes of data. Copy across mounts
+    // or when the volume does not support hard links.
+    try { std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(partial))? } catch {
+        std.sys.IoError { kind: .NotPermitted | .Denied, .. } => { let _ = std.sys.Fs.copy_file(path, partial)? },
+        std.sys.IoError { kind: .Other(code), .. } if code == std.os.EXDEV || code == std.os.ENOTSUP ||
+            code == std.os.ENOSYS => { let _ = std.sys.Fs.copy_file(path, partial)? },
+        _ => ?,
+    }
+    defer clear_partial(partial)?
+    std.sys.Fs.rename(partial, target)?
+    target
+}
+priv fn mastered(options: Options, request: RenderRequest, path: str) -> std.json.Value needs { std.sys.Fs }
+    fails { std.sys.IoError } {
+    let target = publish_master(options, path)?
+    patch(render_result(request), obj([("mastered", json(path)), ("final", json(target))]))
+}

@@ -1,0 +1,70 @@
+namespace yarpod.generate
+
+// Node reports a directory at read time, other lookup failures at open.
+// These diagnostics are also displayed by the editor and saved in the log.
+priv fn file_error(kind: std.sys.IoKind, operation: str, path: str) -> str {
+    let why = match kind {
+        .NotFound => "ENOENT: no such file or directory",
+        .NotDir => "ENOTDIR: not a directory",
+        .Denied => "EACCES: permission denied",
+        .NotPermitted => "EPERM: operation not permitted",
+        .Other(40) => "ELOOP: too many symbolic links encountered",
+        .Exists => "EEXIST: file already exists",
+        .IsDir => return "EISDIR: illegal operation on a directory, read",
+        _ => kind.message(),
+    }
+    "$why, $operation '$path'"
+}
+
+pub fn bare_stem(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if i > 0 && (c == 45 || c == 95) { continue }
+        if (c < 65 || c > 90) && (c < 97 || c > 122) && !std.text.is_ascii_digit(c) { return false }
+    }
+    true
+}
+priv fn extension(name: str) -> str {
+    let file = std.path.file_name(name) ?? ""
+    let i = std.text.rfind(file, ".") ?? 0
+    if i == 0 || file == ".." { "" } else { file[i..file.len()].clone() }
+}
+// All extensions compete for the same name: a video can reuse a still's stem.
+pub fn next_free_stem(files: Vec<str>, stem: str, from: u64) -> str fails { Failure } {
+    if !bare_stem(stem) { fail problem("assertion failed: \"$stem\" is a bare file stem") }
+    if from < 1 { fail problem("assertion failed: numbering starts at 1") }
+    let taken = Set.new<str>()
+    for file in files { let _ = taken.insert(file[0..file.len() - extension(file).len()].clone()) }
+    for i in 0..1000u64 {
+        if i > std.u64.MAX - from { break }
+        let candidate = if i + from == 1 { stem.clone() } else { "${stem}_${i+from}" }
+        if !taken.contains(candidate) { return candidate }
+    }
+    fail problem("no free name for $stem within 1000 tries")
+}
+@derive(Copy) pub enum Asset { Still, Video }
+pub fn file_into(folder: str, source: str, name: str, kind: Asset) -> str needs { std.sys.Fs } fails { Failure,
+    std.sys.IoError } {
+    if !bare_stem(name) { fail problem("a name is letters, digits, _ and -: \"$name\"") }
+    let ext = std.text.lower(extension(source))
+    if ext == "" { fail problem("the file to keep has no extension: $source") }
+    let dir = std.path.join(folder, match kind {
+        .Still => "GFX",
+        .Video => "BUMPERS"
+    })
+    std.sys.Fs.make_dir_all(dir)?
+    for _ in 0..3 {
+        let files = std.sys.Fs.list(dir)?
+        let stem = next_free_stem([entry.name.clone() for entry in files], name, 1)?
+        let target = std.path.join(dir, "$stem$ext")
+        try {
+            let _ = std.sys.Fs.copy_file_with(source, target, overwrite: .FailIfExists)?
+            return target
+        } catch {
+            std.sys.IoError { kind: .Exists, .. } => continue,
+            _ => ?
+        }
+    }
+    fail problem("could not file $name in $dir: its names kept being taken")
+}

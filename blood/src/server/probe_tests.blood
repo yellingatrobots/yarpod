@@ -1,0 +1,21 @@
+namespace yarpod.server
+
+test "whole frames in a probe never include a partial frame"(seed: u64, mut t: std.Tape) {
+    let ticks = t.pick(10000000)
+    let n = 1 + t.pick(1000)
+    let d = 1 + t.pick(90000)
+    let stream = obj([("time_base", .Str("$n/$d")), ("duration_ts", json(ticks))])
+    let frames = stream_frames(stream, "missing duration")?
+    assert frames == (ticks * n * 24 / d).to_f64()
+}
+
+test "only decimal digits may give the two sides of the time base" {
+    for value in ["1/0", "+1/50", "1/+50", "1/ 50", "-1/50", "1/50/1", "1.0/50"] {
+        let stream = obj([("time_base", json(value)), ("duration_ts", json(100i64))])
+        let .Err(e) = try stream_frames(stream, "missing duration") else {
+            assert false;
+            return
+        }
+        assert e.message == "missing duration"
+    }
+}

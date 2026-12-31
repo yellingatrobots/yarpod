@@ -1,0 +1,242 @@
+namespace yarpod.ingest
+
+@derive(Show, std.Json) pub struct Failure { pub error: str = "Error", pub message: str }
+priv fn problem(message: str) -> Failure { Failure { message: message.clone() } }
+priv fn pattern(source: str) -> regex.Matcher fails { Failure } {
+    // These expressions are all constants of the file formats we read.
+    try { regex.Matcher.compile(source, .{})? } catch {
+        e => fail problem("invalid format expression $source: $e")
+    }
+}
+priv fn utf16_len(s: str) -> u64 {
+    let n = 0u64
+    for c in s.chars() { n += if c > 65535 { 2 } else { 1 } }
+    n
+}
+priv fn prefix_index(text: str, units: u64) -> u64 {
+    let at = 0u64
+    let n = 0u64
+    for c in text.chars() {
+        n += if c > 65535 { 2 } else { 1 }
+        if n > units { break }
+        at += std.text.decode_char(text, at).len
+    }
+    at
+}
+priv fn tail(text: str) -> str {
+    let len = utf16_len(text)
+    let start = if len > 2000 { prefix_index(text, len - 2000) } else { 0u64 }
+    std.text.trim(text[start..text.len()])
+}
+@derive(std.Json) pub struct Output { pub stdout: str, pub stderr: str }
+pub struct Options { pub deadline_ms: u64, pub cwd: str = "", pub own_group: bool = false,
+    pub stop: Option<Stop> = .None }
+priv fn expired(program: str, ms: u64) -> Failure {
+    problem("$program passed its deadline of ${yarpod.js.number(ms.to_f64() / 1000.0)} s")
+}
+priv fn signal_name(n: u8) -> str {
+    match n {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        6 => "SIGABRT",
+        9 => "SIGKILL",
+        11 => "SIGSEGV",
+        13 => "SIGPIPE",
+        15 => "SIGTERM",
+        _ => "signal $n"
+    }
+}
+// Alternate the pipes. Waiting on stdout alone can deadlock on a full stderr
+// pipe. A short wait on the idle side is enough when sound is flowing.
+priv fn read_pipe(mut child: std.sys.IoChild, stdout: bool, mut buf: std.bytes.Bytes, wait: u64) -> Option<u64>
+    fails { Failure } {
+    try {
+        if stdout { .Some(child.read_stdout_within(mut buf, wait)?) }
+        else { .Some(child.read_stderr_within(mut buf, wait)?) }
+    } catch {
+        std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => .None,
+        e => fail problem("${e.path}: ${e.kind.message()}"),
+    }
+}
+pub enum OutputEvent { Bytes { data: [u8] }, Line { text: str } }
+priv fn drain(mut child: std.sys.IoChild, program: str, options: Options, send: OutputEvent -> Result<(), Failure>,
+    check_signal: () -> Result<(), Failure>) -> str
+    needs { std.sys.Clock } fails { Failure } {
+    let end = std.sys.Clock.now() + options.deadline_ms * 1000000
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let out_done = false
+    let err_done = false
+    let last = ""
+    while !out_done || !err_done {
+        check_signal()?
+        if std.sys.Clock.now() >= end { fail expired(program, options.deadline_ms) }
+        let active = false
+        if !out_done && read_pipe(mut child, true, mut out, 2000000)? is .Some(n) {
+            out_done = n == 0
+            if !out_done {
+                send(.Bytes(out.view_of()))?;
+                out.clear();
+                active = true
+            }
+        }
+        if !err_done && read_pipe(mut child, false, mut err, if active { 1u64 } else { 2000000u64 })? is .Some(n) {
+            err_done = n == 0
+            let start = 0u64
+            for i in 0..err.len() {
+                let c = err.byte(i)
+                if c != 10 && c != 13 { continue }
+                if c == 10 && i > 0 && err.byte(i - 1) == 13 {
+                    start = i + 1;
+                    continue
+                }
+                send(.Line(std.text.from_utf8_lossy(err.view_range(start, i))))?
+                start = i + 1
+            }
+            if err_done && start < err.len() {
+                send(.Line(std.text.from_utf8_lossy(err.view_range(start, err.len()))))?;
+                start = err.len()
+            }
+            if start > 0 {
+                last.push(std.text.from_utf8_lossy(err.view_range(0, start)))
+                if last.len() > 16000 { last = last[last.floor_char_boundary(last.len() - 12000)..last.len()].clone() }
+                err.consume(start)
+            }
+        }
+    }
+    while true {
+        check_signal()?
+        let now = std.sys.Clock.now()
+        if now >= end { fail expired(program, options.deadline_ms) }
+        let status = try { child.wait_within(std.num.min(end - now, 20000000))? } catch {
+            e => fail problem("$program: ${e.kind.message()}")
+        }
+        if status.is_some() { break }
+    }
+    last
+}
+pub fn run_streaming(program: str, args: Vec<str>, options: Options, on_stdout: [u8] -> Result<(), Failure>,
+    on_stderr: str -> ())
+    needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    stream(program, args, options) { event =>
+        match event {
+            .Bytes(data) => on_stdout(data),
+            .Line(line) => {
+                on_stderr(line);
+                .Ok(())
+            }
+        }
+    }?
+}
+pub fn stream(program: str, args: Vec<str>, options: Options, send: OutputEvent -> Result<(), Failure>)
+    needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    if !options.own_group {
+        return execute(program, args, options, send, { =>
+            if stopped(options.stop) { .Err(problem("measurement cancelled")) } else { .Ok(()) }
+        })?
+    }
+    // A worker group is outside the terminal's group. Abort it on an
+    // ending signal, restore the previous handlers, then re-raise.
+    provide { std.sys.Signals.Live } {
+        let watcher = try { std.sys.Signals.open([.Int, .Term, .Hup])? } catch {
+            e => fail problem(e.kind.message())
+        }
+        let signal: Option<i32> = .None
+        let result = try execute(program, args, options, send, { =>
+            match try std.sys.Signals.try_recv(watcher) {
+                .Ok(.None) => .Ok(()),
+                .Ok(.Some(s)) => {
+                    signal = .Some(s.number());
+                    .Err(problem("$program interrupted"))
+                },
+                .Err(e) => .Err(problem(e.kind.message())),
+            }
+        })
+        try { std.sys.Signals.close(move watcher)? } catch {
+            e => fail problem(e.kind.message())
+        }
+        if signal is .Some(n) {
+            try { std.sys.Process.kill(std.sys.Process.pid().to_u64(), n)? } catch {
+                e => fail problem(e.message())
+            }
+        }
+        result?
+    }
+}
+priv fn execute(program: str, args: Vec<str>, options: Options, send: OutputEvent -> Result<(), Failure>,
+    check_signal: () -> Result<(), Failure>)
+    needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    if !options.cwd.is_empty() { std.sys.in_dir(mut cmd, options.cwd) }
+    std.sys.timeout(mut cmd, options.deadline_ms * 1000000)
+    let child = try {
+        std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: options.own_group,
+            reset_sigpipe: true })?
+    } catch {
+        e => {
+            let what = if e.kind == .NotFound { "ENOENT" } else { e.kind.message() }
+            fail problem("$program could not be started: spawn $program $what")
+        }
+    }
+    let last = try { drain(mut child, program, options, send, check_signal)? } catch {
+        e => {
+            std.sys.IoChild.abort(move child)
+            fail e
+        }
+    }
+    let status = try { std.sys.IoChild.wait(move child)? } catch {
+        e => fail problem("$program: ${e.kind.message()}")
+    }
+    let how = match status {
+        .Code(0) => return,
+        .Code(n) => "exited with $n",
+        .Signal(n) => "was killed by ${signal_name(n)}",
+        .Unknown => "ended without a status"
+    }
+    fail problem("$program $how: ${tail(last)}")
+}
+pub fn run(program: str, args: Vec<str>, options: Options) -> Output needs { std.sys.Process, std.sys.Clock }
+    fails { Failure } {
+    let bytes = std.bytes.Bytes.new()
+    let lines: Vec<str> = []
+    run_streaming(program, args, options, {
+        chunk => bytes.push_bytes(chunk);
+        .Ok(())
+    }, { line => lines.push(line.clone()) })?
+    Output { stdout: std.text.from_utf8_lossy(bytes.view_of()), stderr: std.text.join(lines, "\n") }
+}
+// A seek can land a packet late. Start two frames earlier, then count
+// samples on the same first_pts clock as the renderer.
+pub fn decode_sound(path: str, rate: i64, deadline_ms: u64, stretch: Option<yarpod.core.Range>, stop: Option<Stop>,
+    sample: i16 -> ())
+    needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    if rate % 24 != 0 { fail problem("assertion failed: $rate Hz is not whole samples a frame") }
+    let args: Vec<str> = ["-v", "error", "-nostdin"]
+    let filter = "aresample=$rate:async=1:first_pts=0"
+    if stretch is .Some(r) {
+        let seek = std.num.max(0, r.start - 2)
+        if seek > 0 {
+            args.push("-ss");
+            args.push(std.text.fmt_f64_fixed(yarpod.core.frame_to_seconds(seek), 6))
+        }
+        let first = (r.start - seek) * (rate / 24)
+        let end = (r.end - seek) * (rate / 24)
+        filter.push(",atrim=start_sample=$first:end_sample=$end")
+    }
+    args.append_cloned(["-i", path.clone(), "-map", "0:a:0", "-vn", "-af", filter, "-ac", "1", "-f", "s16le", "-"])
+    let odd: Option<u8> = .None
+    run_streaming("ffmpeg", args, .{ deadline_ms, stop }, { chunk =>
+        let i = 0u64
+        if odd is .Some(low) {
+            sample((low.to_u16() | (chunk[0].to_u16() << 8)).to_i16())
+            i = 1
+        }
+        while i + 1 < chunk.len {
+            sample(std.bytes.load_i16_le(chunk, i));
+            i += 2
+        }
+        odd = if i < chunk.len { .Some(chunk[i]) } else { .None }
+        .Ok(())
+    }, { _line => () })?
+}

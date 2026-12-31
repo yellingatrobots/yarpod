@@ -1,0 +1,85 @@
+namespace yarpod.generate
+
+@derive(Copy, std.Json) pub struct Limits { pub stills: u64 = 2, pub video: u64 = 5 }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum JobKind { Stills, Video }
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum JobState { Queued, Running, Done, Failed,
+    Refused }
+@derive(std.Json) pub struct Job {
+    pub id: str, pub kind: JobKind, pub label: str, pub state: JobState = .Queued,
+    pub result: std.json.Value = .Null, pub words: Option<str> = .None, pub error: Option<str> = .None,
+}
+pub enum JobEnd { Completed { result: std.json.Value, refused: Option<str> }, Failed { error: str } }
+pub struct Jobs { priv limits: Limits, priv jobs: Vec<Job> = [] }
+pub fn Jobs.new(limits: Limits) -> Jobs fails { Failure } {
+    if limits.stills < 1 { fail problem("assertion failed: at least one set of stills may run") }
+    if limits.video < 1 { fail problem("assertion failed: at least one video may run") }
+    .{ limits }
+}
+pub fn Jobs.list(j: Jobs) -> [Job] { j.jobs.view_of() }
+pub fn Jobs.get(j: Jobs, id: str) -> Option<view Job> from { j } {
+    for job in j.jobs { if job.id == id { return .Some(job) } }
+    .None
+}
+// The owner of the queue starts a task on each Running notification. It
+// supplies the terminal event to settle; no closure outlives its scope.
+priv fn start_next(mut j: Jobs, kind: JobKind, tell: Job -> ()) {
+    let limit = match kind {
+        .Stills => j.limits.stills,
+        .Video => j.limits.video
+    }
+    let running = 0u64
+    for job in j.jobs { if job.kind == kind && job.state == .Running { running += 1 } }
+    for job in mut j.jobs {
+        if running >= limit { break }
+        if job.kind != kind || job.state != .Queued { continue }
+        job.state = .Running
+        running += 1
+        tell(job)
+    }
+}
+pub fn Jobs.add(mut j: Jobs, kind: JobKind, label: str, tell: Job -> ()) -> Job {
+    let job = Job { id: "job-${j.jobs.len()+1}", kind, label: label.clone() }
+    j.jobs.push(job.clone())
+    tell(job)
+    start_next(mut j, kind, tell)
+    job
+}
+pub fn Jobs.settle(mut j: Jobs, id: str, move end: JobEnd, tell: Job -> ()) fails { Failure } {
+    let .Some(i) = j.jobs.find_index { job => job.id == id } else { fail problem("assertion failed: job $id exists") }
+    if j.jobs[i].state != .Running { fail problem("assertion failed: job $id is running before it ends") }
+    match move end {
+        .Failed(message) => {
+            j.jobs[i].state = .Failed;
+            j.jobs[i].error = .Some(message)
+        },
+        .Completed { result, refused } => {
+            j.jobs[i].state = if refused.is_some() { .Refused } else { .Done }
+            j.jobs[i].result = result
+            j.jobs[i].words = refused
+        },
+    }
+    tell(j.jobs[i])
+    let kind = j.jobs[i].kind
+    start_next(mut j, kind, tell)
+}
+priv fn jobs_query(q: std.json.Value) -> str fails { Failure } {
+    let j = Jobs.new(decode(field(q, "limits"))?)?
+    let commands = decode<Vec<std.json.Value>>(field(q, "commands"))?
+    let record: Vec<Job> = []
+    for command in commands {
+        let id = text(command, "id")
+        if id == "" {
+            let _ = j.add(decode(field(command, "kind"))?, text(command, "label")) { job => record.push(job.clone()) }
+            continue
+        }
+        let .Some(job) = j.get(id) else { fail problem("unknown job $id") }
+        let end: JobEnd = if command.get_view("how").is_some() {
+            let how = decode<u64>(field(command, "how"))?
+            if how == 0 { .Failed("broken") } else { .Completed { result: .Str(job.label.clone()),
+                    refused: if how == 1 { .Some("no") } else { .None } } }
+        } else if field(command, "error") is .Str(message) { .Failed(message) }
+        else { .Completed { result: field(command, "result"), refused: field(command, "refusedWith").as_str() } }
+        j.settle(id, move end) { event => record.push(event.clone()) }?
+    }
+    "{\"record\":${std.json.encode(record)},\"jobs\":${std.json.encode(j.jobs)}}"
+}

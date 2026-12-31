@@ -37,7 +37,9 @@ repository) holds the audio terms: take, rig, prep, span, manifest, master.
 | Two-up           | Both hosts side by side, each a centred half-width slice of his camera.                                                                               |
 | Timeline         | What `derive` makes from an episode and its decisions: shots, sounds and markers on the output clock.                                                 |
 | Shot             | One stretch of picture on the timeline.                                                                                                               |
-| Chunk            | Two seconds of the timeline, rendered and cached for the preview.                                                                                     |
+| Preview          | The edited show as played in the editor, made from the same **Timeline** as the final render.                                                         |
+| Chunk            | Up to two seconds of picture or sound rendered and cached for the **Preview**.                                                                        |
+| Movie            | A complete video file, such as a candidate for a **Slot**. Playing part of it does not make that part a **Chunk**.                                    |
 | Starting point   | A full set of decisions made by the proposer at ingest, each with a reason.                                                                           |
 | Proposer         | The model-driven step that makes a starting point.                                                                                                    |
 | Watch-down       | Watching the show as currently decided, changing decisions on the way.                                                                                |

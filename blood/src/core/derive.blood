@@ -1,0 +1,300 @@
+namespace yarpod.core
+
+// A join consists of consecutive cuts (including segments) in a single
+// container. Its first and last edges choose the cover and each host's sound.
+priv struct Join { first: Cut, last: Cut }
+priv struct Sorted {
+    show: Container, cold: Option<Container>, opening: Option<Opening>, closing: Option<Closing>,
+    cuts: Vec<Cut>, segments: Vec<Segment>, pictures: Vec<Picture>,
+    joins: Vec<Join>, starting: Map<i64, u64>, ending: Map<i64, u64>, videos: Map<i64, i64>,
+}
+// Cold open and show can touch in source time without being neighbours on air.
+priv fn edge(show: bool, frame: i64) -> i64 { if show { frame } else { -1 - frame } }
+
+pub fn segment_cut(s: Segment) -> Cut {
+    Cut { base: s.base.clone(), range: range(s.stop, s.at), cover: .None, certainty: .Certain, audio: s.audio }
+}
+
+pub fn segment_cuts(ds: Vec<Decision>) -> Vec<Cut> {
+    let show: Option<Range> = .None
+    for d in ds { if d is .Show(x) {
+            show = .Some(x.range);
+            break
+        } }
+    let ends = Set.new<i64>()
+    if show is .Some(r) {
+        for d in ds { if d is .Cut(c) && c.range.inside(r) { let _ = ends.insert(c.range.end) } }
+    }
+    let cuts: Vec<Cut> = []
+    for d in ds {
+        if d is .Segment(s) && (s.stop < s.at || (s.slot.video.is_some() && !ends.contains(s.at))) {
+            cuts.push(segment_cut(s))
+        }
+    }
+    cuts
+}
+
+priv fn sorted_decisions(ds: Vec<Decision>) -> Sorted {
+    let shows: Vec<Container> = []
+    let cold: Option<Container> = .None
+    let opening: Option<Opening> = .None
+    let closing: Option<Closing> = .None
+    let cuts: Vec<Cut> = []
+    let segments: Vec<Segment> = []
+    let pictures: Vec<Picture> = []
+    let videos = Map.new<i64, i64>()
+    for d in ds {
+        match d {
+            .Show(x) => shows.push(x.clone()),
+            .ColdOpen(x) => { cold = .Some(x.clone()) },
+            .Opening(x) => { opening = .Some(x.clone()) },
+            .Closing(x) => { closing = .Some(x.clone()) },
+            .Cut(x) => cuts.push(x.clone()),
+            .Picture(x) => pictures.push(x.clone()),
+            .Segment(s) => {
+                segments.push(s.clone())
+                if s.slot.video is .Some(v) { videos.insert(s.at, v.frames) }
+            },
+            .Mute(_) | .Notes(_) | .Art(_) => (),
+        }
+    }
+    assert shows.len() == 1
+    let show = shows[0].clone()
+    cuts.sort_by_key { c => c.range.start }
+    segments.sort_by_key { s => s.at }
+    pictures.sort_by_key { p => p.range.start }
+    let removed = cuts.clone()
+    removed.append_move(segment_cuts(ds))
+    removed.sort_by_key { c => c.range.start }
+    let joins: Vec<Join> = []
+    let starting = Map.new<i64, u64>()
+    let ending = Map.new<i64, u64>()
+    for c in move removed {
+        let own = c.range.inside(show.range)
+        let n = joins.len()
+        if n > 0 && joins[n - 1].last.range.end == c.range.start && joins[n - 1].last.range.inside(show.range) == own {
+            joins[n - 1].last = move c
+        } else {
+            joins.push(Join { first: c.clone(), last: move c })
+        }
+    }
+    for i in 0..joins.len() {
+        let j = joins[i]
+        let own = j.first.range.inside(show.range)
+        starting.insert(edge(own, j.first.range.start), i)
+        ending.insert(edge(own, j.last.range.end), i)
+    }
+    Sorted { show, cold, opening, closing, cuts, segments, pictures, joins, starting, ending, videos }
+}
+
+@derive(Copy, std.Json) pub struct Gap { pub after: i64, pub before: i64 }
+// When both legs do not fit, the earlier leg gets its half rounded down
+// or what the later one leaves, whichever is greater.
+pub fn share_gap(gap: i64, asks: Gap) -> Gap {
+    let after = std.num.min(asks.after, std.num.max(gap / 2, gap - asks.before))
+    let before = std.num.min(asks.before, gap - after)
+    assert after >= 0 && before >= 0 && after + before <= gap
+    Gap { after, before }
+}
+
+priv struct Stretch {
+    part: u64, source: Range, out: Range, earlier: Option<u64>, later: Option<u64>,
+    video: Option<i64>, video_later: bool,
+}
+// A single walk preserves the relative order of shots and sounds without
+// copying the takes or the transcript for each stretch.
+priv enum Piece { Hosts(u64), Picture(Shot), Audio(Sound) }
+priv struct Walk { out: i64 = 0, stretches: Vec<Stretch> = [], pieces: Vec<Piece> = [], markers: Vec<Marker> = [] }
+priv fn Walk.mark(mut w: Walk, id: str, kind: str, out: i64) {
+    w.markers.push(Marker { decision: id.clone(), kind: kind.clone(), out })
+}
+priv fn Walk.clip(mut w: Walk, media: Media, frames: i64, decision: Option<str>, move sign: Option<SignText>) {
+    w.pieces.push(.Picture(Shot {
+        out: range(w.out, w.out + frames), source: .Clip { media: media.clone(), start: 0, sign },
+        decision: decision.clone(),
+    }))
+}
+priv fn Walk.file(mut w: Walk, media: Media, start: i64, offset: i64, frames: i64, role: SoundRole,
+    decision: Option<str>) {
+    w.pieces.push(.Audio(Sound {
+        out: range(w.out + offset, w.out + offset + frames), source: .File { media: media.clone(), start },
+        role, decision: decision.clone(),
+    }))
+}
+priv fn Walk.voice(mut w: Walk, slot: Slot, id: Option<str>) {
+    if slot.voice_over is .Some(v) {
+        w.file(voice_over_file(v), v.range.start, v.offset, v.range.length(), .VoiceOver, id)
+    }
+}
+priv fn Walk.video(mut w: Walk, e: Episode, s: Segment, video: Media) {
+    let music = e.assets.transition_music
+    let head = s.slot.music_head_frames
+    let sting = std.num.min(MUSIC_STING_FRAMES, music.frames - MUSIC_STING_START)
+    let id = Option.Some(s.base.id.clone())
+    w.clip(video, video.frames, id, .None)
+    w.file(music, MUSIC_HEAD_START, 0, head, .Music, id)
+    w.file(music, MUSIC_STING_START, head, sting, .Sting, id)
+    w.voice(s.slot, id)
+    w.out += video.frames
+}
+priv fn Walk.hosts(mut w: Walk, e: Episode, sorted: Sorted, show: bool, source: Range) {
+    for i in 0..e.parts.len() {
+        let .Some(r) = source.intersect(e.parts[i].range()) else { continue }
+        let out = range(w.out, w.out + r.length())
+        let earlier = sorted.ending.lookup(edge(show, r.start))
+        let later = sorted.starting.lookup(edge(show, r.end))
+        let video: Option<i64> = if show { sorted.videos.lookup(r.start) } else { .None }
+        let video_later = if show &&
+            later is .Some(j) { sorted.videos.contains(sorted.joins[j].last.range.end) } else { false }
+        w.pieces.push(.Hosts(w.stretches.len()))
+        w.stretches.push(Stretch { part: i, source: r, out, earlier, later, video, video_later })
+        w.out = out.end
+    }
+}
+@derive(Copy) priv struct Boundary { at: i64, cut: bool, index: u64 }
+priv fn Walk.play(mut w: Walk, e: Episode, sorted: Sorted, container: Container, show: bool) {
+    let events: Vec<Boundary> = []
+    for i in 0..sorted.cuts.len() {
+        let r = sorted.cuts[i].range
+        if r.inside(container.range) { events.push(Boundary { at: r.start, cut: true, index: i }) }
+    }
+    if show {
+        for i in 0..sorted.segments.len() { events.push(Boundary { at: sorted.segments[i].stop, cut: false,
+                index: i }) }
+    }
+    events.sort_by_key { b => b.at }
+    let cursor = container.range.start
+    let first: Option<i64> = .None
+    for b in events {
+        assert cursor <= b.at
+        if !b.cut {
+            let s = sorted.segments[b.index]
+            // A plain segment is just a marker: it must not split a shot or a sound.
+            if s.stop == s.at && s.slot.video.is_none() {
+                w.mark(s.base.id, "segment", w.out + b.at - cursor)
+                continue
+            }
+        }
+        if cursor < b.at {
+            if first.is_none() { first = .Some(w.out) }
+            w.hosts(e, sorted, show, range(cursor, b.at))
+        }
+        if b.cut {
+            let c = sorted.cuts[b.index]
+            w.mark(c.base.id, "cut", w.out)
+            cursor = c.range.end
+        } else {
+            let s = sorted.segments[b.index]
+            w.mark(s.base.id, "segment", w.out)
+            cursor = s.at
+            if s.slot.video is .Some(video) { w.video(e, s, video) }
+        }
+    }
+    let at = first ?? w.out
+    w.hosts(e, sorted, show, range(cursor, container.range.end))
+    if show { w.mark(container.base.id, "show", at) } else { w.mark(container.base.id, "coldOpen", 0) }
+}
+priv fn Walk.opening(mut w: Walk, assets: ShowAssets, chosen: Option<Opening>) {
+    let id: Option<str> = .None
+    let coding = false
+    let sign: Option<SignText> = .None
+    if chosen is .Some(c) {
+        id = .Some(c.base.id.clone())
+        w.mark(c.base.id, "opening", w.out)
+        coding = c.credits == .Coding
+        if coding && !c.title.is_empty() { sign = .Some(SignText { text: c.title.clone(), range: range(SIGN_START,
+                    SIGN_END) }) }
+    }
+    let frames = if coding { CODING_OPENING_PICTURE_FRAMES } else { OPENING_PICTURE_FRAMES }
+    let sound = if coding { CODING_OPENING_SOUND_FRAMES } else { OPENING_SOUND_FRAMES }
+    let media = if coding {
+        let .Some(m) = assets.coding_opening else {
+            assert false;
+            return
+        }
+        m
+    } else { assets.opening }
+    w.clip(media, frames, id, move sign)
+    w.file(media, 0, 0, std.num.min(sound, media.frames), .Opening, id)
+    w.out += frames
+}
+priv fn Walk.closing(mut w: Walk, stock: Media, chosen: Option<Closing>) {
+    let id: Option<str> = .None
+    if chosen is .Some(c) { id = .Some(c.base.id.clone()) }
+    let video = if chosen is .Some(c) && c.slot.video is .Some(v) { v } else { stock }
+    let frames = std.num.min(video.frames, CLOSING_FRAMES)
+    w.clip(video, frames, id, .None)
+    let end = w.out + CLOSING_FRAMES
+    if frames < CLOSING_FRAMES {
+        w.pieces.push(.Picture(Shot { out: range(w.out + frames, end), source: .Black, decision: id.clone() }))
+    }
+    w.file(stock, 0, 0, std.num.min(CLOSING_FRAMES, stock.frames), .Closing, id)
+    if chosen is .Some(c) {
+        w.voice(c.slot, id)
+        w.mark(c.base.id, "closing", w.out)
+    }
+    w.out = end
+}
+
+priv fn range_markers(mut markers: Vec<Marker>, ds: Vec<Decision>, stretches: Vec<Stretch>) {
+    for d in ds {
+        let source = match d {
+            .Mute(m) => m.range,
+            .Picture(p) => p.range,
+            _ => continue
+        }
+        // Stretches are in output order, including a cold open recorded later.
+        for s in stretches {
+            if s.source.intersect(source) is .Some(r) {
+                markers.push(Marker { decision: d.id().to_owned(), kind: d.kind(),
+                    out: s.out.start + r.start - s.source.start })
+                break
+            }
+        }
+    }
+    markers.sort_by { a, b =>
+        if a.out != b.out { a.out.cmp(b.out) } else { std.slice.cmp(code_units(a.decision), code_units(b.decision)) }
+    }
+}
+
+// The only public constructor of a timeline accepts an episode and a checked
+// decision set. Both adapters run the same parser before entering here.
+pub fn derive(episode: Episode, decisions: Vec<Decision>) -> Timeline {
+    let sorted = sorted_decisions(decisions)
+    let walk = Walk {}
+    if sorted.cold is .Some(cold) { walk.play(episode, sorted, cold, false) }
+    walk.opening(episode.assets, sorted.opening)
+    walk.play(episode, sorted, sorted.show, true)
+    walk.closing(episode.assets.closing, sorted.closing)
+    let frames = walk.out
+    let spans = layouts(episode, sorted, walk.stretches)
+    let shots: Vec<Shot> = []
+    let sounds: Vec<Sound> = []
+    for piece in move walk.pieces {
+        match move piece {
+            .Picture(shot) => shots.push(move shot),
+            .Audio(sound) => sounds.push(move sound),
+            .Hosts(i) => {
+                let s = walk.stretches[i]
+                shots_of(mut shots, s, spans, episode.parts[s.part])
+                host_sounds(mut sounds, episode, s, sorted)
+            },
+        }
+    }
+    let end = 0i64
+    for shot in shots {
+        assert shot.out.start == end && !shot.out.is_empty()
+        end = shot.out.end
+    }
+    assert end == frames
+    let muted = Muted { josh: muted_ranges(decisions, .Josh), ian: muted_ranges(decisions, .Ian) }
+    let heard: Vec<Sound> = []
+    for sound in move sounds {
+        let .Some(out) = sound.out.intersect(range(0, frames)) else { continue }
+        sound.out = out
+        with_mutes(episode, mut sound, muted)
+        heard.push(move sound)
+    }
+    range_markers(mut walk.markers, decisions, walk.stretches)
+    Timeline { frames, shots, sounds: heard, markers: walk.markers }
+}

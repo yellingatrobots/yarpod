@@ -1,0 +1,229 @@
+namespace yarpod.server
+
+priv fn response(status: u16, v: std.json.Value) -> http.Response {
+    json_response(status, yarpod.js.stringify(v))
+}
+priv fn json_response(status: u16, move body: str) -> http.Response {
+    http.Response.text(status,
+        move body).with_content_type("application/json; charset=utf-8").with_header("Cache-Control", "no-store")
+}
+priv fn error_reply(e: Failure) -> http.Response {
+    let answer = if e.quoted is .Some(q) { json_response(e.status, "{\"error\":$q}") } else { response(e.status,
+            obj([("error", .Str(e.message.clone()))])) }
+    if e.allow is .Some(methods) { answer.with_header("Allow", methods) } else { answer }
+}
+priv fn digits(s: str) -> bool {
+    if s.len() == 0 || s.len() > 9 { return false }
+    for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return false } }
+    true
+}
+priv fn refuse_other_sites(req: http.Request) fails { Failure } {
+    let host = req.header("host") ?? ""
+    let local = false
+    for name in ["127.0.0.1", "localhost", "[::1]"] {
+        if host == name {
+            local = true;
+            break
+        }
+        if !host.starts_with("$name:") || host.len() == name.len() + 1 { continue }
+        local = true
+        for i in (name.len() + 1)..host.len() { if host.byte(i) < 48 || host.byte(i) > 57 { local = false } }
+    }
+    if !local { fail reject(403, "this server answers only as localhost") }
+    if req.method() != .Get && req.header("origin") is .Some(origin) && origin != "http://$host" { fail reject(403,
+            "a change must come from the editor's own page") }
+}
+priv fn expected(path: str) -> str fails { Failure } {
+    match path {
+        "/api/decisions" | "/api/undo" | "/api/redo" | "/api/render" | "/api/starting-point" | "/api/enhance" |
+            "/api/bakeoff" | "/api/save" | "/api/notes/write" | "/api/learn/accept" | "/api/learn/dismiss" => "POST",
+        "/api/learn" | "/api/place" => "GET, POST",
+        "/api/settings" => "GET, PUT",
+        "/api/state" | "/api/frame" | "/api/share" | "/api/turns" | "/api/peaks" | "/api/peaks/fine" |
+            "/api/peaks/file" | "/api/events" | "/api/jobs" | "/api/stills" | "/api/videos" | "/api/setups" |
+            "/api/proposals" | "/api/characters" | "/api/models" | "/api/ledger" | "/api/balance" | "/api/notes" |
+            "/api/file" | "/api/art" | "/api/devices" => "GET",
+        _ => {
+            if !path.starts_with("/api/") { return "GET" }
+            let p = path.split("/")
+            if p.len() >= 4 && p[3] != "" {
+                if p.len() == 4 && (p[2] is "without" | "setup") { return "GET" }
+                if p[2] == "proposals" && digits(p[3]) && !p[3].starts_with("0") {
+                    if p.len() == 4 { return "GET" }
+                    if p.len() == 5 && p[4] == "apply" { return "POST" }
+                }
+                if ((p[2] == "chunk" && p.len() == 5) || (p[2] == "without" && p.len() == 7 && p[4] == "chunk")) &&
+                    (p[p.len() - 2] is "audio" | "video") && digits(p[p.len() - 1]) { return "GET" }
+                if p[2] == "slots" && p.len() == 5 && (p[4] is "stills" | "video" | "pick") { return "POST" }
+                if p[2] == "art" && p.len() == 5 && (p[3] is "cover" | "thumbnail") &&
+                    (p[4] is "stills" | "pick") { return "POST" }
+                if p[2] == "slots" && p.len() >= 5 && p[4] == "voice-over" {
+                    if p.len() == 5 { return "DELETE" }
+                    if p.len() == 6 && (p[5] is "start" | "stop" | "finalize" | "trim") { return "POST" }
+                }
+            }
+            fail reject(404, "no such route: $path")
+        },
+    }
+}
+priv fn body(req: http.Request, optional: bool) -> std.json.Value fails { Failure } {
+    let bytes = req.body_bytes()
+    if bytes.len > 1048576 { fail reject(413, "the body is larger than 1048576 bytes") }
+    if bytes.len == 0 && optional { return obj([]) }
+    try { std.json.Value.parse(std.text.from_utf8_lossy(bytes))? } catch {
+        std.json.Bad { .. } => fail reject(400, "the body is not JSON")
+    }
+}
+priv fn object_without(v: std.json.Value, skip: Vec<str>) -> std.json.Value {
+    let pairs: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if !skip.contains(keys.get(i)) { pairs.push((keys.get(i).clone(),
+                    values.get(i).clone())) } }
+    }
+    obj(move pairs)
+}
+priv fn job_list(a: App) -> Vec<std.json.Value> fails { Failure } {
+    let works = try { yarpod.core.project_work(a.store.events)? } catch {
+        e => fail problem(e.message)
+    }
+    let list: Vec<std.json.Value> = []
+    for work in works {
+        let event = patch(obj([("type", .Str("job"))]), object_without(json(work), ["request", "steps", "line"]))
+        if live(a, work.job) is .Some(current) { event = patch(event, json(current)) }
+        if work.slot is .Some(slot) { event = patch(event, obj([("slot", .Str(yarpod.core.slot_now(a.store.events, slot,
+                    work.line)))])) }
+        list.push(event)
+    }
+    list
+}
+priv enum Answer {
+    Reply(http.Response), Events, Later(str),
+    Media { path: str, mime: str, render_ms: Option<i64> = .None },
+}
+// A local stand-in receives the request before the caller can close the
+// server. Confirm that handoff across the fixture pipe, not completion.
+priv fn handed(a: App, move reply: std.json.Value) -> Answer {
+    if a.options.rpc.is_some() { return .Later("handoff/${text(reply,"job")}") }
+    .Reply(response(200, reply))
+}
+priv fn test_callback(mut a: App, req: http.Request) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    let event = body(req, false)?
+    let job = text(event, "job")
+    let name = text(event, "event")
+    let args = decode<Vec<std.json.Value>>(field(event, "args"))?
+    callback(mut a, job, name, args)?
+    // A bake-off's ended callback is awaited. When it queued a probe,
+    // acknowledge it only after the model's result reaches the log.
+    if name == "ended" && !args.is_empty() {
+        for call in a.waiting {
+            if call.method == "probe" && text(call.data, "job") == job && field(call.data, "model") == args[0] {
+                return .Later(call.key.clone())
+            }
+        }
+    }
+    .Reply(response(200, .Null))
+}
+priv fn route(mut a: App, req: http.Request, path: str, streams: u64) -> Answer needs { std.tasks.Tasks, std.sys.Random,
+    std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs, http.Client } fails { Failure, std.sys.IoError } {
+    refuse_other_sites(req)?
+    if path == "/__test_callback" && req.method() == .Post && a.options.rpc.is_some() &&
+        a.options.callback_key is .Some(key) && req.header("authorization") == .Some("Bearer $key") {
+        return test_callback(mut a, req)?
+    }
+    let allowed = expected(path)?
+    let method = http.method_name(req.method())
+    if !allowed.split(", ").contains(method) { fail Failure { status: 405, message: "$path takes $allowed, not $method",
+            allow: .Some(allowed) } }
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    if (path is "/api/turns" | "/api/peaks" | "/api/peaks/fine" | "/api/peaks/file" | "/api/frame" | "/api/share") ||
+        path.starts_with("/api/chunk/") || path.starts_with("/api/without/") {
+        return preview(mut a, path, query)?
+    }
+    if path.starts_with("/api/setup/") { return setup(mut a, named(path[11..path.len()],
+            "the path is not percent-encoded text")?)? }
+    if path.starts_with("/api/proposals") { return .Reply(response(200, proposal_route(mut a, path, req)?)) }
+    if (path.starts_with("/api/slots/") || path.starts_with("/api/art/")) && path.ends_with("/stills") {
+        let parts = path.split("/")
+        let v = body(req, false)?
+        let id = named(parts[3], "the path is not percent-encoded text")?
+        let reply = ask_stills(mut a, parts[2] == "art", id, v)?
+        return handed(a, move reply)
+    }
+    if path.starts_with("/api/art/") && path.ends_with("/pick") {
+        let parts = path.split("/")
+        return art_pick(mut a, parts[3], body(req, false)?)?
+    }
+    if path.starts_with("/api/slots/") && path.split("/")[4] == "voice-over" { return voice_route(mut a, path, req)? }
+    if path.starts_with("/api/slots/") && (path.ends_with("/video") || path.ends_with("/pick")) {
+        let parts = path.split("/")
+        let id = named(parts[3], "the path is not percent-encoded text")?
+        let v = body(req, false)?
+        if parts[4] == "pick" { return pick_video(mut a, id, v)? }
+        return .Reply(response(200, ask_video(mut a, id, v)?))
+    }
+    if path == "/api/file" {
+        let .Some(file) = http.Form.get_cloned(query, "path") else { fail reject(400, "path is missing") }
+        let real = media_inside(a.options, file)?
+        return .Media { path: real.clone(), mime: media_type(real) ?? "application/octet-stream" }
+    }
+    resource(mut a, req, path, method, streams)?
+}
+priv fn resource(mut a: App, req: http.Request, path: str, method: str, streams: u64) -> Answer
+    needs { std.tasks.Tasks, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs, http.Client }
+    fails { Failure, std.sys.IoError } {
+    let result = match path {
+        "/api/learn" => if method == "GET" { waiting_lesson(a)? } else { learn(mut a, body(req, true)?)? },
+        "/api/learn/dismiss" => dismiss(mut a, body(req, false)?)?,
+        "/api/learn/accept" => accept_lesson(mut a, body(req, false)?)?,
+        "/api/videos" => video_views(a)?,
+        "/api/bakeoff" => ask_bakeoff(mut a, body(req, false)?)?,
+        "/api/art" => art(a.options)?,
+        "/api/save" => save(mut a)?,
+        "/api/characters" => characters(a.options.dirs.library)?,
+        "/api/stills" => still_views(a)?,
+        "/api/starting-point" => starting_point(mut a, body(req, true)?, .None)?,
+        "/api/enhance" => return enhance(mut a, body(req, false)?)?,
+        "/api/render" => render(mut a, body(req, true)?)?,
+        "/api/notes" => obj([("heard", json(heard(mut a)?))]),
+        "/api/notes/write" => {
+            let reply = write_notes(mut a)?
+            return handed(a, move reply)
+        },
+        "/api/state" => state(a)?,
+        "/api/decisions" => change(mut a, body(req, false)?)?,
+        "/api/undo" | "/api/redo" => step_history(mut a, if path == "/api/undo" { "undo" } else { "redo" }, body(req,
+            false)?)?,
+        "/api/events" => {
+            if streams >= 32 { fail reject(503, "more than 32 event streams are open") }
+            return .Events
+        },
+        "/api/place" => if method == "GET" { place(a) } else { place_set(mut a, body(req, false)?)? },
+        "/api/settings" => if method == "GET" { read_settings(a.options.dirs.config)? } else { save_settings(
+                a.options.dirs.config, body(req, false)?)? },
+        "/api/setups" => json(yarpod.core.project_setups(a.store.events)),
+        "/api/jobs" => {
+            let events = job_list(a)?.map { event => job_json(a.store, event, "message") }
+            return .Reply(json_response(200, "[${std.text.join(events,",")}]"))
+        },
+        "/api/models" => models(a)?,
+        "/api/ledger" => ledger_view(a)?,
+        "/api/devices" => {
+            a.serial += 1
+            return wait_for(mut a, "devices/${a.serial}", "devices", [], .Null)?
+        },
+        "/api/balance" => return wait_for(mut a, "balance", "generate.balance", [], .Null)?,
+        _ => return browser_asset(a.options, path)?,
+    }
+    .Reply(response(200, result))
+}
+priv fn handle(mut a: App, req: http.Request, streams: u64) -> Answer needs { std.tasks.Tasks, std.sys.Random,
+    std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs, http.Client } {
+    let path = std.text.from_utf8_lossy(req.path())
+    let error = try { return route(mut a, req, path, streams)? } catch {
+        Failure { status, message, allow, .. } => Failure { status, message, allow },
+        std.sys.IoError { kind, path: at } => problem(io_message(.{ kind, path: at })),
+    }
+    if error.status == 500 { std.sys.Stdio.eprintln("${http.method_name(req.method())} $path: ${error.message}") }
+    .Reply(error_reply(error))
+}

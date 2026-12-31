@@ -1,0 +1,130 @@
+namespace editor
+
+struct Tone { bleep: Bleep, out: Option<yarpod.core.Range> }
+fn audible(s: State, source: yarpod.core.Range) -> Option<yarpod.core.Range> {
+    for shot in s.timeline.shots {
+        let .Some(start) = s.source(shot.out.start) else { continue }
+        if source.intersect(yarpod.core.range(start, start + shot.out.length())) is .Some(r) {
+            let delta = shot.out.start - start
+            return .Some(yarpod.core.range(delta + r.start, delta + r.end))
+        }
+    }
+    .None
+}
+fn tones(s: State) -> Vec<Tone> {
+    let list: Vec<Tone> = []
+    for p in s.episode.parts { for b in p.bleeps { list.push(.{ bleep: b.clone(), out: audible(s, b.range) }) } }
+    list.sort_by { a, b => a.bleep.range.start.cmp(b.bleep.range.start) }
+    list
+}
+fn bleep_button(t: Tone, i: u64, bar: Option<Viewport> = .None) -> str {
+    let b = t.bleep
+    let action = if t.out.is_some() { "Play bleep" } else { "Not in show" }
+    let title = esc("${host(b.host)} · ${b.term} · ${tc(b.range.start)} source · $action")
+    let extra = if t.out.is_none() { "disabled" } else { "" }
+    let note = "♪"
+    if bar is .Some(v) {
+        let .Some(r) = t.out else { return "" }
+        let lo = std.num.max(v.left, r.start.to_f64());
+        let hi = std.num.min(v.left + v.span, r.end.to_f64())
+        if hi <= lo { return "" }
+        let center = (lo + hi) / 2.0 - v.left
+        extra = "style='left:${num(center*100.0/v.span)}%;--length:${num((hi-lo)*100.0/v.span)}cqw'"
+        note = ""
+    }
+    "<button class='bleep ${label(b.host)}' data-act='bleep' data-id='$i' title=\"$title\" aria-label=\"$title\" $extra>$note</button>"
+}
+@derive(Copy) struct Word { row: u64, col: u64, range: yarpod.core.Range, index: u64 = 0, section: u64 = 0 }
+struct Script { words: Vec<Word> = [], lines: Vec<Word> = [], segments: Vec<yarpod.core.Segment> = [],
+    cuts: Vec<yarpod.core.Range> = [], markers: Map<u64, str> }
+fn Script.context(t: Script, at: i64) -> u64 {
+    let lo = 0u64;
+    let hi = t.words.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if t.words[mid].range.start <= at { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { 0 } else { lo - 1 }
+}
+fn script(s: State, turns: [yarpod.core.Turn], bleeps: [Tone]) -> Script {
+    let t = Script { markers: Map.new<u64, str>() }
+    for d in s.decisions {
+        if d is .Segment(slot) { t.segments.push(slot.clone()) }
+        if d is .Cut(c) { t.cuts.push(c.range) }
+    }
+    t.segments.sort_by { a, b => a.at.cmp(b.at) }
+    for row in 0..turns.len() {
+        for col in 0..turns[row].words.len() { t.words.push(.{ row, col, range: turns[row].words[col].range }) }
+    }
+    t.words.sort_by { a, b => a.range.start.cmp(b.range.start) }
+    let section = 0u64
+    for i in 0..t.words.len() {
+        while section < t.segments.len() && t.segments[section].at <= t.words[i].range.start { section += 1 }
+        t.words[i].index = i;
+        t.words[i].section = section
+    }
+    t.lines = t.words.clone()
+    t.lines.sort_by { a, b => if a.section == b.section { a.row.cmp(b.row) } else { a.section.cmp(b.section) } }
+    let first = 0u64
+    for i in 0..bleeps.len() {
+        let b = bleeps[i].bleep
+        while first < t.words.len() && t.words[first].range.end <= b.range.start { first += 1 }
+        let j = first
+        while j < t.words.len() && (turns[t.words[j].row].host != b.host ||
+            t.words[j].range.end <= b.range.start) { j += 1 }
+        if j == t.words.len() { j = t.context(b.range.start) }
+        let before = t.markers.get(j) ?? ""
+        t.markers.insert(j, "$before${bleep_button(bleeps[i],i)}")
+    }
+    t
+}
+fn split_at(s: yarpod.core.Segment) -> str {
+    "<button data-act='select' data-id=\"${esc(s.base.id)}\" class='break segment'>${icon("segment")}${tc(s.at)}<b>${esc(s.title)}</b></button>"
+}
+fn Script.paper(t: Script, turns: [yarpod.core.Turn], at: Option<i64>, span: Option<yarpod.core.Range>) -> str {
+    let body = "";
+    let next = 0u64;
+    let row = turns.len()
+    let active = if at is .Some(frame) { t.context(frame) } else { t.words.len() }
+    if t.lines.is_empty() { body = t.markers.get(0) ?? "" }
+    for w in t.lines {
+        if next < w.section || row != w.row {
+            if row != turns.len() { body.push("</p></article>") }
+            while next < w.section {
+                body.push(split_at(t.segments[next]));
+                next += 1
+            }
+            row = w.row
+            let h = turns[row].host
+            body
+                .push(
+                "<article class='turn'><button class='${label(h)}' data-act='source' data-id='${w.range.start}'>${host(h)} <small>${tc(w.range.start)}</small></button><p>")
+        }
+        let css = "word"
+        if t.cuts.any({ r => r.overlaps(w.range) }) { css.push(" cut") }
+        if span is .Some(r) && r.overlaps(w.range) { css.push(" selected") }
+        if w.index == active && w.range.contains(at ?? -1) { css.push(" current") }
+        body.push(t.markers.get(w.index) ?? "")
+        body.push("<span data-word='${w.index}' class='$css'>${esc(turns[row].words[w.col].text)}</span> ")
+    }
+    if row != turns.len() { body.push("</p></article>") }
+    while next < t.segments.len() {
+        body.push(split_at(t.segments[next]));
+        next += 1
+    }
+    if body == "" { "No transcript available" } else { body }
+}
+fn Script.caption(t: Script, turns: [yarpod.core.Turn], at: Option<i64>) -> str {
+    let glyph = icon("script")
+    if at.is_none() || t.words.is_empty() { return "$glyph<small>Open script</small>" }
+    let w = t.words[t.context(at ?? 0)]
+    let turn = turns[w.row]
+    let start = if w.col < 7 || turn.words.len() < 17 { 0u64 } else { std.num.min(w.col - 7, turn.words.len() - 17) }
+    let words: Vec<str> = []
+    for i in start..std.num.min(turn.words.len(), start + 17) {
+        let word = turn.words[i]
+        if i == w.col && w.range.contains(at ?? -1) { words.push("<mark>${esc(word.text)}</mark>") }
+        else if !t.cuts.any({ r => r.overlaps(word.range) }) { words.push(esc(word.text)) }
+    }
+    "$glyph<b class='${label(turn.host)}'>${host(turn.host)}</b><span>${std.text.join(words," ")}</span>"
+}

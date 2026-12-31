@@ -1,0 +1,90 @@
+namespace yarpod.render
+
+@derive(std.Json) priv struct ReplyError { error: str, message: str }
+@derive(std.Json) priv struct Planned { plan: Plan, key: str }
+@derive(std.Json) priv struct Title { escaped: str, @std.Json(flatten) layout: SignLines }
+priv fn decode<T: std.Json>(q: std.json.Value, key: str) -> T fails { std.json.Bad } {
+    std.json.decode<T>((q.get(key) ?? std.json.Value.Null).encode())?
+}
+priv fn plan_request(q: std.json.Value, font: str) -> Plan fails { yarpod.core.AssertionError, std.json.Bad } {
+    if q.get_view("media").is_some() {
+        return plan_recorded(decode<yarpod.core.Media>(q, "media")?, decode<i64>(q, "frame")?)?
+    }
+    let e = decode<yarpod.core.Episode>(q, "episode")?
+    let t = decode<yarpod.core.Timeline>(q, "timeline")?
+    if q.get_view("out").is_some() {
+        return plan_still(e, t, decode<i64>(q, "out")?, decode<i64>(q, "width")?, font)?
+    }
+    let pcm: Vec<str> = if q.get_view("pcm").is_some() { decode<Vec<str>>(q, "pcm")? } else { [] }
+    plan_chunk(e, t, decode<yarpod.core.ChunkRequest>(q, "request")?, pcm, font)?
+}
+@derive(std.Json) priv struct Final { progress: Vec<f64> }
+priv fn query(q: std.json.Value, op: str, font: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    fails { yarpod.core.AssertionError, std.json.Bad, RenderError, std.sys.IoError } {
+    if op == "renderCacheKey" {
+        return std.json.encode(cache_key(decode<Plan>(q, "plan")?, decode<Map<str, Stamp>>(q, "stamps")?)?)
+    }
+    if op == "renderViewedShare" {
+        let .Share(layout) = decode<yarpod.core.Layout>(q, "layout")? else { fail yarpod.core.assertion("not a share") }
+        return std.json.encode(viewed_share(decode<yarpod.core.Media>(q, "media")?, layout,
+            decode<yarpod.core.ShareView>(q, "view")?)?)
+    }
+    if op == "renderEscaped" { return std.json.encode(escaped(decode<str>(q, "value")?)) }
+    if op == "renderSign" {
+        let title = decode<str>(q, "title")?
+        return std.json.encode(Title { escaped: escaped(title), layout: sign_lines(title)? })
+    }
+    if op == "renderPlan" {
+        let plan = plan_request(q, font)?
+        if q.get_view("stamps").is_none() { return std.json.encode(plan) }
+        let key = cache_key(plan, decode<Map<str, Stamp>>(q, "stamps")?)?
+        return std.json.encode(Planned { plan, key })
+    }
+    if op == "renderShare" {
+        return std.json.encode(render_share(decode<yarpod.core.Media>(q, "media")?, decode<i64>(q, "frame")?,
+            decode<str>(q, "cacheDir")?)?)
+    }
+    if op == "renderChunk" || op == "renderStill" || op == "renderFinal" {
+        let e = decode<yarpod.core.Episode>(q, "episode")?
+        let t = decode<yarpod.core.Timeline>(q, "timeline")?
+        if op == "renderFinal" {
+            let progress: Vec<f64> = []
+            render_final(e, t, decode<str>(q, "outPath")?, font) { fraction => progress.push(fraction) }?
+            return std.json.encode(Final { progress })
+        }
+        let dir = decode<str>(q, "cacheDir")?
+        let limit = if q.get_view("limitBytes").is_some() { decode<i64>(q, "limitBytes")? } else { DEFAULT_LIMIT_BYTES }
+        if op == "renderChunk" {
+            return std.json.encode(render_chunk(e, t, decode<yarpod.core.ChunkRequest>(q, "request")?, dir, limit,
+                font)?)
+        }
+        return std.json.encode(render_still(e, t, decode<i64>(q, "out")?, decode<i64>(q, "width")?, dir, limit, font)?)
+    }
+    fail yarpod.core.AssertionError { message: "unknown operation: $op" }
+}
+// The font stays beside its licence in the original assets. Resolve it
+// relative to blood/out/yarpod, not the caller's working directory.
+pub fn font_path() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let binary = std.sys.Process.self_path()?
+    let out = std.path.parent_view(binary) ?? ""
+    let blood = std.path.parent_view(out) ?? ""
+    std.path.join(blood, "assets/fonts/OrbitronMedium.otf")
+}
+pub fn respond(q: std.json.Value, op: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let font = font_path()?
+    try {
+        let reply = query(q, op, font)?
+        "{\"ok\":$reply}"
+    } catch {
+        yarpod.core.AssertionError { message } => {
+            let error = if message == "Reduce of empty array with no initial value" { "TypeError" } else { "Error" }
+            std.json.encode(ReplyError { error, message })
+        },
+        RenderError { message } => std.json.encode(ReplyError { error: "Error", message }),
+        std.sys.IoError { path, kind } => std.json.encode(ReplyError { error: "Error",
+            message: io_failure(std.sys.io(kind, path)).message }),
+        bad => std.json.encode(ReplyError { error: "BadRequest", message: bad.format() }),
+    }
+}

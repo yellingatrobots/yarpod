@@ -1,0 +1,428 @@
+namespace yarpod.core
+
+@derive(Show) pub struct DecisionError { pub message: str }
+@derive(Show) pub struct EpisodeError { pub message: str }
+pub const FRAMES_MAX: i64 = 24 * 60 * 60 * FRAME_RATE
+pub const PARTS_MAX: u64 = 16
+pub const DECISIONS_MAX: u64 = 2000
+// Lengths are rounded down; the show's own file holds part of the last frame.
+priv const MUSIC_FRAMES_MIN: i64 = MUSIC_STING_START + MUSIC_STING_FRAMES - 1
+
+// Keep a missing key distinct from JSON null for upcasting. Every reader
+// names the field at fault, even in a list inside a decision inside a log.
+priv struct Node { value: Option<view std.json.Value>, path: str }
+priv fn node(v: std.json.Value, path: str) -> Node { Node { value: .Some(v), path: path.clone() } }
+priv fn Node.key(n: Node, name: str) -> Node {
+    let value: Option<view std.json.Value> = match n.value {
+        .Some(v) => v.get_view(name),
+        .None => .None
+    }
+    Node { value, path: "${n.path}.$name" }
+}
+priv fn Node.item(n: Node, index: u64) -> Node {
+    let value: Option<view std.json.Value> = match n.value {
+        .Some(v) => v.at_view(index),
+        .None => .None
+    }
+    Node { value, path: "${n.path}[$index]" }
+}
+priv fn Node.problem(n: Node, why: str) -> DecisionError { DecisionError { message: "${n.path} $why" } }
+priv fn Node.missing(n: Node) -> bool { n.value.is_none() }
+priv fn Node.null_value(n: Node) -> bool { n.value is .Some(.Null) }
+priv fn Node.object(n: Node) fails { DecisionError } {
+    if !(n.value is .Some(.Object { .. })) { fail n.problem("is not an object") }
+}
+priv fn Node.count(n: Node) -> u64 fails { DecisionError } {
+    let .Some(.List(items)) = n.value else { fail n.problem("is not a list") }
+    items.len()
+}
+priv fn Node.text(n: Node) -> str fails { DecisionError } {
+    let .Some(.Str(s)) = n.value else { fail n.problem("is not text") }
+    s.clone()
+}
+priv fn Node.flag(n: Node) -> bool fails { DecisionError } {
+    let .Some(.Bool(b)) = n.value else { fail n.problem("is not true or false") }
+    b
+}
+priv fn Node.number(n: Node) -> f64 fails { DecisionError } {
+    if n.value is .Some(v) { if v.as_f64() is .Some(f) { return f } }
+    fail n.problem("is not a number")
+}
+priv fn Node.int(n: Node) -> Option<i64> { integer(n.value?) }
+priv fn Node.whole(n: Node) -> Whole fails { DecisionError } {
+    if n.value is .Some(v) && v.as_f64() is .Some(f) && Whole.check(f) is .Some(i) { return i }
+    fail n.problem("is not a whole number, zero or more")
+}
+priv fn Node.frames(n: Node, signed: bool) -> i64 fails { DecisionError } {
+    let i = n.int()
+    if !signed && (i ?? -1) < 0 { fail n.problem("is not a whole number of frames, zero or more") }
+    let .Some(value) = i else { fail n.problem("is not a whole number of frames") }
+    if value < -FRAMES_MAX || value > FRAMES_MAX { fail n.problem("is more than 24 hours of frames ($FRAMES_MAX)") }
+    value
+}
+priv fn Node.frame(n: Node) -> i64 fails { DecisionError } { n.frames(false)? }
+priv fn control(s: str) -> Option<u64> {
+    let index = 0u64
+    for c in s.chars() {
+        if c < 32 || (127 <= c && c <= 159) { return .Some(index) }
+        index += if c > 65535 { 2u64 } else { 1u64 }
+    }
+    .None
+}
+priv fn Node.absolute(n: Node) -> str fails { DecisionError } {
+    let s = n.text()?
+    if control(s) is .Some(index) { fail n.problem("has a control character at $index") }
+    if !s.starts_with("/") { fail n.problem("\"$s\" is not an absolute path") }
+    s
+}
+priv fn Node.one(n: Node, choices: Vec<str>) -> str fails { DecisionError } {
+    if n.value is .Some(.Str(s)) { if choices.contains(s) { return s.clone() } }
+    let names = std.text.join(choices, ", ")
+    fail n.problem("is not one of $names")
+}
+priv fn Node.range(n: Node) -> Range fails { DecisionError } {
+    n.object()?
+    let start = n.key("start").frame()?
+    let end = n.key("end").frame()?
+    if end < start { fail n.problem("ends before it starts") }
+    Range { start, end }
+}
+priv fn Node.media(n: Node) -> Media fails { DecisionError } {
+    n.object()?
+    Media {
+        path: n.key("path").absolute()?, frames: n.key("frames").frame()?,
+        width: n.key("width").whole()?, height: n.key("height").whole()?,
+        has_video: n.key("hasVideo").flag()?, has_audio: n.key("hasAudio").flag()?,
+    }
+}
+priv fn Node.spoken(n: Node) -> Speech fails { DecisionError } {
+    n.object()?
+    let start = n.key("start").number()?
+    let end = n.key("end").number()?
+    if start < 0.0 { fail n.key("start").problem("is before the start of its part") }
+    if end < start { fail n.problem("ends before it starts") }
+    Speech { start, end }
+}
+priv fn Node.check_media(n: Node, media: Media) fails { DecisionError } {
+    if !media.has_video { fail n.problem("has no picture") }
+    if !media.has_audio { fail n.problem("has no sound") }
+}
+priv fn Node.take(n: Node, host: Host) -> Take fails { DecisionError } {
+    n.object()?
+    if !(n.key("host").value is .Some(.Str(s))) || s != host.name() {
+        fail n.key("host").problem("is not ${host.name()}")
+    }
+    let media = n.key("media").media()?
+    n.key("media").check_media(media)?
+    let words: Vec<Word> = []
+    let list = n.key("words")
+    for i in 0..list.count()? {
+        let w = list.item(i)
+        let t = w.spoken()?
+        words.push(Word { text: w.key("text").text()?, start: t.start, end: t.end,
+            confidence: w.key("confidence").number()? })
+    }
+    let bleeps: Vec<Bleep> = []
+    let tones = n.key("bleeps")
+    for i in 0..tones.count()? {
+        let b = tones.item(i)
+        let t = b.spoken()?
+        bleeps.push(Bleep { start: t.start, end: t.end, term: b.key("term").text()? })
+    }
+    let away: Vec<Range> = []
+    let gaps = n.key("away")
+    let end = 0i64
+    for i in 0..gaps.count()? {
+        let gap = gaps.item(i)
+        let r = gap.range()?
+        if r.is_empty() { fail gap.problem("is empty") }
+        if r.start < end { fail gap.problem("starts before the one before it ends") }
+        if r.end > media.frames { fail gap.problem("ends past the take's ${media.frames} frames") }
+        end = r.end
+        away.push(r)
+    }
+    Take { host, media, words, bleeps, away }
+}
+priv fn Node.id(n: Node) -> str fails { DecisionError } {
+    n.object()?
+    let id = n.key("id").text()?
+    if id.is_empty() { fail n.key("id").problem("is empty") }
+    id
+}
+priv fn Node.share(n: Node) -> ScreenShare fails { DecisionError } {
+    let id = n.id()?
+    let media = n.key("media").media()?
+    if !media.has_video { fail n.key("media").problem("has no picture") }
+    let active: Vec<Range> = []
+    let list = n.key("active")
+    for i in 0..list.count()? {
+        let part = list.item(i)
+        let r = part.range()?
+        if r.is_empty() { fail part.problem("is empty") }
+        if r.end > media.frames { fail part.problem("ends at frame ${r.end}, past the share's ${media.frames} frames") }
+        active.push(r)
+    }
+    ScreenShare { id, media, active }
+}
+priv fn Node.part(n: Node, offset: i64) -> Part fails { DecisionError } {
+    let id = n.id()?
+    if n.key("offset").int() != .Some(offset) { fail n.key("offset")
+            .problem("is not $offset, where the part before it ends") }
+    let frames = n.key("frames").frame()?
+    if frames == 0 { fail n.key("frames").problem("is zero") }
+    let t = n.key("takes")
+    t.object()?
+    let takes = Takes { josh: t.key("josh").take(.Josh)?, ian: t.key("ian").take(.Ian)? }
+    for r in takes.josh.away {
+        if takes.ian.away.any({ other => r.overlaps(other) }) { fail t.problem("has both hosts away at once") }
+    }
+    let shortest = std.num.min(takes.josh.media.frames, takes.ian.media.frames)
+    if shortest != frames { fail n.key("frames").problem("is not $shortest, the length of its shortest take") }
+    let shares: Vec<ScreenShare> = []
+    let list = n.key("shares")
+    let ids = Set.new<str>()
+    for i in 0..list.count()? {
+        let share = list.item(i).share()?
+        let _ = ids.insert(share.id.clone())
+        shares.push(share)
+    }
+    if ids.len() != shares.len() { fail list.problem("has two shares with one id") }
+    let claps: Vec<i64> = []
+    let marks = n.key("claps")
+    for i in 0..marks.count()? { claps.push(marks.item(i).frame()?) }
+    Part { id, offset, frames, takes, shares, claps }
+}
+priv fn Node.picture_length(n: Node, m: Media, minimum: i64) fails { DecisionError } {
+    if m.frames < minimum { fail n.problem("has ${m.frames} frames, fewer than the $minimum its picture plays") }
+}
+priv fn Node.assets(n: Node) -> ShowAssets fails { DecisionError } {
+    n.object()?
+    let opening = n.key("opening").media()?
+    let c = n.key("codingOpening")
+    let coding_opening: Option<Media> = if c.missing() || c.null_value() { .None } else { .Some(c.media()?) }
+    let closing = n.key("closing").media()?
+    let m = n.key("transitionMusic")
+    let music = m.media()?
+    n.key("opening").check_media(opening)?
+    if coding_opening is .Some(file) { c.check_media(file)? }
+    n.key("closing").check_media(closing)?
+    n.key("opening").picture_length(opening, OPENING_PICTURE_FRAMES)?
+    if coding_opening is .Some(file) { c.picture_length(file, CODING_OPENING_PICTURE_FRAMES)? }
+    if closing.frames == 0 { fail n.key("closing").problem("is empty") }
+    if !music.has_audio { fail m.problem("has no sound") }
+    if music.frames < MUSIC_FRAMES_MIN { fail m
+            .problem("has ${music.frames} frames, fewer than the $MUSIC_FRAMES_MIN its ending needs") }
+    ShowAssets { opening, coding_opening, closing, transition_music: music }
+}
+priv fn Node.episode(n: Node) -> Episode fails { DecisionError } {
+    n.object()?
+    let number = n.key("number").whole()?
+    let dir = n.key("dir").absolute()?
+    let list = n.key("parts")
+    let count = list.count()?
+    if count > PARTS_MAX { fail list.problem("has $count parts, more than $PARTS_MAX") }
+    let parts: Vec<Part> = []
+    let offset = 0i64
+    let ids = Set.new<str>()
+    for i in 0..count {
+        let part = list.item(i).part(offset)?
+        offset += part.frames
+        let _ = ids.insert(part.id.clone())
+        parts.push(part)
+    }
+    if parts.is_empty() { fail list.problem("is empty") }
+    if ids.len() != count { fail list.problem("has two parts with one id") }
+    if n.key("frames").int() != .Some(offset) { fail n.key("frames").problem("is not $offset, the sum of the parts") }
+    let frames = n.key("frames").frame()?
+    Episode { number, dir, frames, parts, assets: n.key("assets").assets()? }
+}
+pub fn parse_episode(v: std.json.Value) -> Episode fails { EpisodeError } {
+    try { node(v, "episode").episode()? } catch {
+        DecisionError { message } => fail EpisodeError { message: "not an episode: $message" }
+    }
+}
+
+priv fn Node.host(n: Node) -> Host fails { DecisionError } {
+    if n.one(["josh", "ian"])? == "josh" { .Josh } else { .Ian }
+}
+priv fn Node.within(n: Node, lo: f64, hi: f64) -> f64 fails { DecisionError } {
+    let x = n.number()?
+    if x < lo || x > hi {
+        let lower = if lo == 0.0 { "0" } else { "$lo" }
+        fail n.problem("is not from $lower to ${hi.to_i64()}")
+    }
+    if x == 0.0 { 0.0 } else { x }
+}
+priv fn Node.placement(n: Node) -> Option<ShareView> fails { DecisionError } {
+    if n.missing() { return .None }
+    n.object()?
+    let v = ShareView {
+        zoom: n.key("zoom").within(SHARE_ZOOM_MIN, SHARE_ZOOM_MAX)?,
+        x: n.key("x").within(0.0, 1.0)?, y: n.key("y").within(0.0, 1.0)?,
+    }
+    if v.zoom == 1.0 && v.x == 0.5 && v.y == 0.5 { .None } else { .Some(v) }
+}
+priv fn Node.layout(n: Node) -> Layout fails { DecisionError } {
+    n.object()?
+    let kind = n.key("kind").one(["twoUp", "single", "share"])?
+    if kind == "twoUp" { return .TwoUp }
+    if kind == "single" { return .Single(n.key("host").host()?) }
+    let share = n.key("share").text()?
+    let placement = n.key("view").placement()?
+    let preset: Preset = match n.key("preset").one(["overlay", "rail", "shelf", "loupe"])? {
+        "overlay" => .Overlay,
+        "rail" => .Rail,
+        "shelf" => .Shelf,
+        _ => .Loupe,
+    }
+    let corner: Corner = match n.key("corner").one(["topLeft", "topRight", "bottomLeft", "bottomRight"])? {
+        "topLeft" => .TopLeft,
+        "topRight" => .TopRight,
+        "bottomLeft" => .BottomLeft,
+        _ => .BottomRight,
+    }
+    .Share(ShareLayout { share, preset, corner, placement })
+}
+priv fn Node.leg(n: Node) -> CoverLeg fails { DecisionError } {
+    n.object()?
+    CoverLeg { host: n.key("host").host()?, frames: n.key("frames").frame()? }
+}
+priv fn Node.cover(n: Node) -> Option<Cover> fails { DecisionError } {
+    if n.null_value() { return .None }
+    n.object()?
+    let value = n.key("offset")
+    let frames = if value.missing() { 0i64 } else { value.frames(true)? }
+    .Some(Cover {
+        before: n.key("before").leg()?, after: n.key("after").leg()?,
+        offset: if frames == 0 { .None } else { .Some(frames) },
+    })
+}
+
+// A segment has two independent edges over a video. A cut has one track:
+// the same host cannot start again before he stops.
+priv fn Node.audio(n: Node, frames: i64, cut: bool) -> CutAudio fails { DecisionError } {
+    n.object()?
+    let stop = n.key("in").frames(true)?
+    let start = n.key("out").frames(true)?
+    if cut && stop > start { fail n.key("in").problem("is $stop, later than its out of $start") }
+    let removed = if cut { "of the cut" } else { "the segment removes" }
+    if stop > frames { fail n.key("in").problem("is $stop, past the $frames frames $removed") }
+    if start < -frames { fail n.key("out").problem("is $start, before the $frames frames $removed") }
+    CutAudio { stop, start }
+}
+priv fn Node.audios(n: Node, frames: i64, cut: bool) -> Audios fails { DecisionError } {
+    if n.missing() { return default_cut_audio() }
+    n.object()?
+    Audios { josh: n.key("josh").audio(frames, cut)?, ian: n.key("ian").audio(frames, cut)? }
+}
+pub fn cut_audio_inside(a: CutAudio, frames: i64) -> CutAudio {
+    CutAudio { stop: std.num.min(a.stop, frames), start: std.num.max(a.start, -frames) }
+}
+priv fn Node.optional_media(n: Node) -> Option<Media> fails { DecisionError } {
+    if n.null_value() { .None } else { .Some(n.media()?) }
+}
+priv fn Node.voice(n: Node) -> Option<VoiceOver> fails { DecisionError } {
+    if n.null_value() { return .None }
+    n.object()?
+    // The old recording predates In, Out and Position.
+    if n.key("recorded").missing() && !n.key("path").missing() { return .Some(whole_voice_over(n.media()?)) }
+    .Some(VoiceOver {
+        recorded: n.key("recorded").media()?, finalized: n.key("finalized").optional_media()?,
+        range: n.range_field()?, offset: n.key("offset").frame()?,
+    })
+}
+priv fn Node.range_field(n: Node) -> Range fails { DecisionError } { n.key("range").range()? }
+priv fn Node.optional_text(n: Node) -> Option<str> fails { DecisionError } {
+    if n.null_value() { .None } else { .Some(n.text()?) }
+}
+priv fn Node.choice(n: Node) -> Option<str> fails { DecisionError } {
+    if n.missing() { .None } else { n.optional_text()? }
+}
+priv fn Node.seconds(n: Node) -> Option<i64> fails { DecisionError } {
+    if n.null_value() || n.missing() { return .None }
+    if n.value is .Some(v) { if video_seconds_of(v) is .Some(s) { return .Some(s) } }
+    fail n.problem("is none of 8, 10, 12")
+}
+priv fn Node.slot(n: Node) -> Slot fails { DecisionError } {
+    n.object()?
+    Slot {
+        video: n.key("video").optional_media()?, voice_over: n.key("voiceOver").voice()?,
+        music_head_frames: n.key("musicHeadFrames").frame()?,
+        still: n.key("still").choice()?, model: n.key("model").choice()?, seconds: n.key("seconds").seconds()?,
+        still_prompt: n.key("stillPrompt").text()?, motion_prompt: n.key("motionPrompt").text()?,
+    }
+}
+priv fn Node.title(n: Node) -> str fails { DecisionError } {
+    let title = trimmed(n.text()?)
+    if control(title).is_some() { fail n.problem("has a control character") }
+    if code_units(title).len() > EPISODE_TITLE_CHARS_MAX { fail n
+            .problem("is longer than $EPISODE_TITLE_CHARS_MAX characters") }
+    title
+}
+priv fn Node.chapters(n: Node) -> Vec<Chapter> fails { DecisionError } {
+    let chapters: Vec<Chapter> = []
+    for i in 0..n.count()? {
+        let c = n.item(i)
+        c.object()?
+        let at = c.key("at").int() ?? -1
+        if at < 0 { fail c.key("at").problem("is not a frame") }
+        chapters.push(Chapter { title: c.key("title").text()?, segment: c.key("segment").optional_text()?, at })
+    }
+    chapters
+}
+priv fn Node.decision(n: Node) -> Decision fails { DecisionError } {
+    n.object()?
+    let id = n.key("id").text()?
+    let origin: Origin = if n.key("origin").one(["proposer", "user"])? == "user" { .User } else { .Proposer }
+    let base = Base { id, origin, reason: n.key("reason").text()? }
+    let kind = n.key("kind").one(["show", "coldOpen", "segment", "cut", "picture", "mute", "opening", "closing", "art",
+        "notes"])?
+    match kind {
+        "show" => .Show(Container { base, range: n.range_field()? }),
+        "coldOpen" => .ColdOpen(Container { base, range: n.range_field()? }),
+        "segment" => {
+            let at = n.key("at").frame()?
+            let s = n.key("stop")
+            let stop = if s.missing() { at } else { s.frame()? }
+            if stop > at { fail s.problem("is $stop, after its at of $at") }
+            .Segment(Segment {
+                base, stop, at, title: n.key("title").text()?, slot: n.key("slot").slot()?,
+                audio: n.key("audio").audios(at - stop, false)?,
+            })
+        },
+        "cut" => {
+            let r = n.range_field()?
+            let cover = n.key("cover").cover()?
+            let certainty: Certainty = if n.key("certainty").one(["certain",
+                "judgment"])? == "certain" { .Certain } else { .Judgment }
+            .Cut(Cut { base, range: r, cover, certainty, audio: n.key("audio").audios(r.length(), true)? })
+        },
+        "picture" => {
+            let r = n.range_field()?
+            let layout = n.key("layout").layout()?
+            let c = n.key("covers")
+            let covers: Option<bool> = if !c.missing() && c.flag()? { .Some(true) } else { .None }
+            .Picture(Picture { base, range: r, layout, covers })
+        },
+        "mute" => .Mute(Mute { base, host: n.key("host").host()?, range: n.range_field()? }),
+        "opening" => {
+            let credits: Credits = if n.key("credits").one(["show", "coding"])? == "show" { .Show } else { .Coding }
+            .Opening(Opening { base, credits, title: n.key("title").title()? })
+        },
+        "closing" => .Closing(Closing { base, slot: n.key("slot").slot()? }),
+        "art" => .Art(Art { base, cover_prompt: n.key("coverPrompt").text()?,
+            thumbnail_prompt: n.key("thumbnailPrompt").text()? }),
+        _ => .Notes(Notes { base, summary: n.key("summary").text()?, chapters: n.key("chapters").chapters()?,
+            heard: n.key("heard").optional_text()? }),
+    }
+}
+
+pub fn parse_decisions(value: std.json.Value, episode: Episode) -> Vec<Decision> fails { DecisionError } {
+    let list = node(value, "decisions")
+    let count = list.count()?
+    if count > DECISIONS_MAX { fail DecisionError { message: "there are $count decisions, more than $DECISIONS_MAX" } }
+    let decisions: Vec<Decision> = []
+    for i in 0..count { decisions.push(list.item(i).decision()?) }
+    validate(episode, decisions)?
+    decisions
+}

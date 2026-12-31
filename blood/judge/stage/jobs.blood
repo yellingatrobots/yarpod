@@ -1,0 +1,36 @@
+namespace stage
+
+@derive(std.Json) struct Final {
+    op: str, decision: Option<yarpod.core.Decision> = .None, job: str = "", token: u64 = 0,
+    event: Option<editor.Job> = .None, why: str = "",
+}
+@derive(std.Json) struct Status {
+    token: Option<u64> = .None, asks: Vec<web.Ask> = [], changed: Option<str> = .None,
+}
+fn finalize(mut f: editor.Finalizer, c: Final) -> str fails { editor.Problem } {
+    let r = Status {}
+    match c.op {
+        "begin" | "view" => {
+            let .Some(d) = c.decision else { fail editor.problem("Missing recording") }
+            if c.op == "view" { return editor.quoted(f.view(d)) }
+            r.token = f.begin(d, mut r.asks, c.job)
+            if r.token.is_some() { r.changed = .Some(d.id().to_owned()) }
+        },
+        "finish" | "observe" => {
+            let .Some(j) = c.event else { fail editor.problem("Missing Finalize event") }
+            if c.op == "observe" { return std.json.encode(f.observe(j)) }
+            r.changed = f.finish(j, c.token)
+        },
+        "error" => r.changed = f.failed(c.token, c.why),
+        _ => fail editor.problem("No such Finalize operation ${c.op}"),
+    }
+    std.json.encode(r)
+}
+@derive(std.Json) struct Entry {
+    changed: bool, terminal: bool, slot: str, time: str,
+}
+fn entry(mut book: editor.Book, id: str, event: Option<editor.Job>, snapshot: bool) -> str {
+    let changed = if event is .Some(job) { book.receive(job.clone(), snapshot) } else { false }
+    let .Some(j) = book.list.find({ x => x.job == id }) else { return "null" }
+    std.json.encode(Entry { changed, terminal: j.state != "running", slot: j.slot.clone(), time: j.time.clone() })
+}

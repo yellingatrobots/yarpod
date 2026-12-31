@@ -1,0 +1,118 @@
+namespace editor
+
+// A read answers all questions asked before it started. A question while
+// it runs earns one more pass, never another simultaneous reader. A retry
+// answers those questions too; a failed list remains visible until replaced.
+const READS_MAX: u64 = 3
+const READ_AGAIN_MS: u64 = 2000
+const POLL_TICKS: u64 = 10
+@derive(std.Json) enum ReadEvent { Refresh, Tick, Retry, Received { busy: bool }, Failed { reason: str } }
+@derive(std.Json) struct ReadPlan {
+    read: bool = false, retry: u64 = 0, clock: Option<bool> = .None, changed: bool = false,
+    stale: Option<str> = .None, pending: bool = false, notice: Option<str> = .None,
+}
+struct Reading {
+    what: str, attempts: u64 = 0, again: bool = false, stale: Option<str> = .None,
+    running: bool = false, ticks: u64 = 0,
+}
+fn Reading.next(mut r: Reading, event: ReadEvent) -> ReadPlan {
+    let plan = ReadPlan {}
+    match event {
+        .Refresh => if r.attempts == 0 { plan.read = true } else { r.again = true },
+        .Tick => if r.running {
+            r.ticks = (r.ticks + 1) % POLL_TICKS
+            if r.ticks == 0 && r.stale.is_none() && r.attempts == 0 { plan.read = true }
+        },
+        .Retry => {
+            assert r.attempts > 0 && r.attempts < READS_MAX;
+            plan.read = true
+        },
+        .Received(busy) => {
+            r.stale = .None;
+            plan.changed = true
+            if busy != r.running {
+                plan.clock = .Some(busy);
+                r.running = busy;
+                r.ticks = 0
+            }
+        },
+        .Failed(reason) => if r.attempts < READS_MAX { plan.retry = READ_AGAIN_MS } else {
+            r.stale = .Some(reason.clone());
+            plan.notice = .Some("${r.what}: $reason");
+            plan.changed = true
+        },
+    }
+    if plan.changed {
+        r.attempts = 0;
+        plan.read = r.again
+    }
+    if plan.read {
+        r.attempts += 1;
+        r.again = false
+    }
+    plan.pending = r.attempts != 0;
+    plan.stale = r.stale.clone()
+    plan
+}
+fn stale_notice(what: str, stale: Option<str>) -> str {
+    let .Some(reason) = stale else { return "" }
+    "<span class=\"stale\">$what could not be read: ${esc(reason)} <button data-read=\"$what\">Read again</button></span>"
+}
+fn Reading.warning(r: Reading) -> str { stale_notice(r.what, r.stale) }
+fn elapsed(start: i64, now: i64) -> str {
+    let seconds = std.num.max(0i64, (now - start) / 1000)
+    let tail = seconds % 60
+    "${seconds/60}:${if tail<10 { "0" } else { "" }}$tail"
+}
+fn Reading.advance(mut r: Reading, event: ReadEvent, mut asks: Vec<web.Ask>) -> ReadPlan {
+    let plan = r.next(event);
+    let name = std.text.lower(r.what)
+    if plan.read { get(mut asks, name) }
+    if plan.retry != 0 { asks.push(.After { ms: plan.retry, then: "retry:$name" }) }
+    if plan.clock is .Some(on) { ask(mut asks, "interval", "{\"msg\":\"poll:$name\",\"on\":$on,\"ms\":1000}") }
+    plan
+}
+fn Reading.refresh(mut r: Reading, mut asks: Vec<web.Ask>) { let _ = r.advance(.Refresh, mut asks) }
+fn Editor.refresh_lists(mut a: Editor, mut asks: Vec<web.Ask>) {
+    a.gallery.stills.refresh(mut asks);
+    a.gallery.videos.refresh(mut asks)
+}
+fn Editor.read_list(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    let event: ReadEvent = if e.msg.starts_with("retry:") { .Retry } else if e.msg.starts_with("poll:") { .Tick }
+    else if !e.ok { .Failed(e.value.clone()) }
+    else if e.msg == "stills" {
+        let sets = decode<Vec<Set>>(e.value)?
+        for set in sets { a.gallery.stamp(mut asks, set.time) }
+        let busy = sets.any({ set => set.busy() })
+        a.gallery.sets = move sets;
+        .Received(busy)
+    } else {
+        let list = decode<VideoList>(e.value)?
+        let busy = false
+        for video in list.videos {
+            a.gallery.stamp(mut asks, video.time)
+            if video.state == "running" { busy = true }
+        }
+        for bakeoff in list.bakeoffs {
+            a.gallery.stamp(mut asks, bakeoff.time)
+            if bakeoff.state == "running" { busy = true }
+        }
+        a.slots.videos = move list;
+        .Received(busy)
+    }
+    let stills = e.msg.ends_with("stills")
+    let plan = if stills { a.gallery.stills.advance(event, mut asks) } else { a.gallery.videos.advance(event,
+            mut asks) }
+    if plan.notice is .Some(note) { a.notify(mut asks, note) }
+    if stills && plan.changed && a.place is .Some(p) && a.state is .Some(s) { a.art = art_form(p.preferences,
+            a.slots.variety, s, a.gallery) }
+}
+@derive(std.Json) struct Times { now: i64, starts: Map<str, i64> }
+fn update_times(e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    let times = decode<Times>(e.value)?
+    times.starts.for_each { iso, start =>
+        let literal = quoted(iso)
+        asks.push(.Reflect { selector: "time[data-since=$literal]", name: ".textContent", value: elapsed(start,
+                times.now) })
+    }
+}

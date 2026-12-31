@@ -1,0 +1,30 @@
+namespace yarpod.core
+
+test "range intersection is symmetric, inside both and nonempty"(seed: u64, mut t: std.Tape) {
+    let a = t.pick(1000).to_i64()
+    let b = t.pick(1000).to_i64()
+    let x = range(a, a + t.pick(1000).to_i64())
+    let y = range(b, b + t.pick(1000).to_i64())
+    assert x.intersect(y) == y.intersect(x)
+    if x.intersect(y) is .Some(r) {
+        assert !r.is_empty() && r.inside(x) && r.inside(y)
+    } else { assert !x.overlaps(y) }
+    assert seconds_to_frame(frame_to_seconds(a)) == a
+}
+
+test "shortening a cut keeps its audio inside it and in order"(seed: u64, mut t: std.Tape) {
+    let frames = t.pick(500).to_i64()
+    let stop = t.pick(1000).to_i64() - 500
+    let a = cut_audio_inside(CutAudio { stop, start: stop + t.pick(300).to_i64() }, frames)
+    assert a.stop <= frames && a.start >= -frames && a.stop <= a.start
+}
+
+test "control characters in a path are located on the UTF-16 clock" {
+    let value = std.json.Value.parse(r#"{"number":29,"dir":"/🎬\u0000"}"#)?
+    let parsed = try parse_episode(value)
+    let .Err(e) = parsed else {
+        assert false;
+        return
+    }
+    assert e.message == "not an episode: episode.dir has a control character at 3"
+}

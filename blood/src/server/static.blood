@@ -1,0 +1,52 @@
+namespace yarpod.server
+
+priv fn named(raw: str, message: str) -> str fails { Failure } {
+    let decoded = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < raw.len() {
+        if raw.byte(i) != 37 {
+            decoded.push_byte(raw.byte(i));
+            i += 1;
+            continue
+        }
+        if i + 2 >= raw.len() || !std.text.is_ascii_hexdigit(raw.byte(i + 1)) ||
+            !std.text.is_ascii_hexdigit(raw.byte(i + 2)) { fail reject(400, message) }
+        let .Ok(pair) = try std.text.from_hex(raw[i + 1..i + 3]) else { fail reject(400, message) }
+        decoded.push_byte(pair[0])
+        i += 3
+    }
+    try { decoded.to_str()? } catch {
+        std.Malformed { .. } => fail reject(400, message)
+    }
+}
+
+// There is one page. Only the six named assets below are public, even in a
+// development tree. Validate path components before reporting a missing file.
+priv fn browser_asset(o: Options, path: str) -> Answer needs { std.sys.Fs, std.sys.Process } fails { Failure,
+    std.sys.IoError } {
+    let root = std.path.normalize("${std.sys.Process.self_path()?}/../..")
+    let (parent, name, mime) = match path {
+        "/" => (o.dirs.ui.clone(), "index.html", "text/html; charset=utf-8"),
+        "/ui/watch.css" => (o.dirs.ui.clone(), "watch.css", "text/css; charset=utf-8"),
+        "/ui/tools.css" => (o.dirs.ui.clone(), "tools.css", "text/css; charset=utf-8"),
+        "/blood/page.js" => ("$root/web/js", "page.js", "text/javascript; charset=utf-8"),
+        "/blood/host.js" => ("$root/ui", "host.js", "text/javascript; charset=utf-8"),
+        "/blood/ui.wasm" => ("$root/out", "ui.wasm", "application/wasm"),
+        _ => {
+            if !path.starts_with("/ui/") && !path.starts_with("/core/") &&
+                !path.starts_with("/blood/") { fail reject(404, "no such route: $path") }
+            for raw in path.split("/") {
+                let part = named(raw, "the path is not valid percent-encoding")?
+                if part == "." || part == ".." || part.contains("/") || part.contains("\\") ||
+                    part.contains("\x00") { fail reject(403, "the path leaves the served folder") }
+            }
+            fail reject(404, "no such file")
+        },
+    }
+    let .Some(file) = real_path("$parent/$name")? else { fail reject(404, "no such file") }
+    if !inside(file, parent)? { fail reject(403, "the path leaves the served folder") }
+    if !is_file(file)? { fail reject(404, "no such file") }
+    if path.starts_with("/blood/") { return .Media { path: file, mime, render_ms: .None } }
+    .Reply(http.Response.bytes(200, std.sys.Fs.read(file)?).with_content_type(mime).with_header("Cache-Control",
+        "no-store"))
+}

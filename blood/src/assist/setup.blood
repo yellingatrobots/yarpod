@@ -1,0 +1,22 @@
+namespace yarpod.assist
+
+@derive(std.Json) priv struct Outline { topic: str, bullets: Vec<str> }
+@derive(std.Json) pub struct Setup { pub topic: str, pub bullets: Vec<str>, pub log: Log }
+pub fn setup_for(episode: yarpod.core.Episode, decisions: Vec<yarpod.core.Decision>, id: str,
+    choice: Option<str>) -> Setup
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock } fails { Failure,
+    std.sys.IoError } {
+    let runner = runner_for(.Setup, choice)?
+    let turns = segment_turns(episode, decisions, id)?
+    if turns.is_empty() { fail problem("No transcript for segment $id") }
+    let prompt = Prompt { system: SETUP, user: compact(turns) }
+    let spec = schema([("topic", string_type()), ("bullets", array_of(string_type()))])
+    let (answer, log) = ask<Outline>(.Setup, runner, prompt, spec)?
+    let topic = line(answer.topic)?
+    let bullets: Vec<str> = []
+    for bullet in answer.bullets { bullets.push(line(bullet)?) }
+    if topic.is_empty() { fail problem("Empty setup topic") }
+    if bullets.len() < 3 || bullets.len() > 5 ||
+        bullets.contains("") { fail problem("Setup needs three to five nonempty bullets") }
+    .{ topic, bullets, log }
+}

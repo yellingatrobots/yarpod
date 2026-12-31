@@ -1,0 +1,64 @@
+namespace editor
+
+@derive(Show) struct Problem { message: str }
+fn problem(s: str) -> Problem { .{ message: s.clone() } }
+fn decode<T: std.Json>(s: str) -> T fails { Problem } {
+    try { std.json.decode<T>(s)? } catch {
+        e => fail problem(e.format())
+    }
+}
+fn field(v: std.json.Value, k: str) -> std.json.Value { v.get(k) ?? .Null }
+fn string(v: std.json.Value, k: str) -> str { if v.get_view(k) is .Some(.Str(s)) { s.clone() } else { "" } }
+fn integer(v: std.json.Value, k: str) -> i64 { field(v, k).as_i64() ?? 0 }
+@derive(Copy) struct Ledger { credits_per_usd: f64, reserved: i64, ceiling: i64 }
+fn read_ledger(value: std.json.Value) -> Option<Ledger> {
+    if value.is_null() { return .None }
+    .Some(.{ credits_per_usd: field(value, "creditsPerUsd").as_f64() ?? 1.0,
+        reserved: integer(value, "reservedCredits"), ceiling: integer(value, "ceilingCredits") })
+}
+@derive(std.Json) struct LessonReplay { before: str, after: str, changes: Vec<str> }
+@derive(std.Json) struct Lesson {
+    lesson: str = "", corrections: Vec<str> = [], reasons: Vec<str> = [], diff: str = "",
+    replay: Option<LessonReplay> = .None,
+}
+@derive(std.Json) struct LessonJob { job: str, result: Lesson }
+@derive(std.Json) struct WaitingLesson { job: Option<LessonJob> = .None }
+fn quoted(s: str) -> str { std.json.encode(s) }
+fn encoded(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if std.text.is_ascii_alnum(c) || c is 33 | 39 | 40 | 41 | 42 | 45 | 46 | 95 | 126 { out.push_byte(c) }
+        else {
+            out.push_byte(37);
+            out.push_byte(std.enc.hex_digit_upper(c.to_u64() / 16));
+            out.push_byte(std.enc.hex_digit_upper(c.to_u64() % 16))
+        }
+    }
+    out.to_str() ?? {
+        assert false;
+        return ""
+    }
+}
+fn ask(mut asks: Vec<web.Ask>, name: str, body: str, then: str = "") {
+    asks.push(.Host { name: name.clone(), body: body.clone(), then: then.clone() })
+}
+@derive(std.Json) struct Request { url: str, body: str, keepalive: bool, ms: u64, method: str }
+fn deadline(url: str) -> u64 {
+    if url.ends_with("/voice-over/stop") { return yarpod.core.STOP_DEADLINE_MS.to_u64() + 15000 }
+    if url == "/api/enhance" || url.starts_with("/api/setup/") { 130000u64 } else { 90000u64 }
+}
+fn request(mut asks: Vec<web.Ask>, url: str, then: str, body: str = "", keep: bool = false, method: str = "") {
+    let ms = deadline(url)
+    ask(mut asks, "fetch", std.json.encode(Request { url: url.clone(), body: body.clone(), keepalive: keep, ms,
+        method: method.clone() }), then)
+}
+fn get(mut asks: Vec<web.Ask>, route: str) { request(mut asks, "/api/$route", route) }
+fn refresh_jobs(mut asks: Vec<web.Ask>) {
+    for route in ["ledger", "balance", "jobs"] { get(mut asks, route) }
+}
+fn initial() -> Vec<web.Ask> {
+    let asks: Vec<web.Ask> = []
+    for route in ["state", "turns", "peaks", "place"] { get(mut asks, route) }
+    asks
+}

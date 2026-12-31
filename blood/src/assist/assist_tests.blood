@@ -1,0 +1,36 @@
+namespace yarpod.assist
+
+test "compact seconds recover any frame in the recording"(seed: u64, mut t: std.Tape) {
+    let at = t.pick(24 * 60 * 60 * 24).to_i64()
+    assert yarpod.core.seconds_to_frame(seconds(at)) == at
+}
+test "a common gap wins over a nearer word boundary" {
+    let talk = Conversation { frames: 120, gaps: [yarpod.core.range(40, 120)], edges: [10, 30, 0, 40] }
+    assert snap(talk, 28) == 40
+    assert snap(talk, 27) == 30
+}
+test "snapping never moves a boundary more than half a second"(seed: u64, mut t: std.Tape) {
+    let talk = Conversation { frames: 150, gaps: [yarpod.core.range(0, 20), yarpod.core.range(70, 80)], edges: [20, 32,
+            28, 70, 80, 150] }
+    let at = t.pick(151).to_i64()
+    let to = snap(talk, at)
+    assert (to - at).abs() <= 12
+    if at <= 20 || (70 <= at && at <= 80) { assert to == at }
+}
+test "line truncation never leaves half a surrogate pair" {
+    let text = "a".repeat(510)
+    assert line("$text🤖!")? == "$text�…"
+}
+test "strip a whole terminal command while preserving paragraphs" {
+    assert plain_text("go\x1b[2K\r\nnow")? == "go\nnow"
+}
+test "cannot clean a label into a valid enum value" {
+    let s = record([("type", .Str("string")), ("enum", json<Vec<str>>(["cut"]))])
+    let bad = try {
+        check_answer(.Str("cu\x00t"), s, "$")?;
+        false
+    } catch {
+        e => e.message.contains("expected one of cut")
+    }
+    assert bad
+}

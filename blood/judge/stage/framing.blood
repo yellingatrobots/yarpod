@@ -1,0 +1,40 @@
+namespace stage
+
+@derive(std.Json) struct FrameCall {
+    op: str, state: editor.State, decision: yarpod.core.Decision, out: i64 = 0,
+    next: Option<yarpod.core.ShareView> = .None, held: bool = false, accepted: bool = false, busy: bool = false,
+}
+@derive(std.Json) struct Crop {
+    asks: Vec<web.Ask> = [], edit: Option<yarpod.core.Decision> = .None,
+    message: Option<str> = .None, pending: Option<str> = .None, lost: u64 = 0,
+}
+fn framing(mut a: editor.Editor, c: FrameCall) -> str fails { editor.Problem } {
+    let s = c.state;
+    let d = c.decision;
+    let notice = a.notice;
+    let r = Crop {}
+    if c.op == "inspector" { return editor.quoted(a.inspector(s, d, false)) }
+    if c.op == "frame" { return std.json.encode(editor.share_frame(s, d.id(), c.out)) }
+    if c.op == "rows" {
+        if d is .Picture(p) && p.layout is .Share(l) { return editor.quoted(editor.framing_rows(s, p, l)) }
+        return editor.quoted("")
+    }
+    if c.op == "saved" { a.share_saved(mut r.asks,
+            if c.busy { .Busy } else if c.accepted { .Accepted } else { .Refused }) }
+    else if c.op == "release" { a.framing.release(mut r.asks) }
+    else if c.op.starts_with("frame-save:") || c.op == "drain" {
+        if c.op == "drain" { a.framing.release(mut r.asks) }
+        if c.op == "drain" || c.op == "frame-save:${a.framing.serial}" { r.edit = a.share_edit(s, mut r.asks) }
+    } else if d is .Picture(p) && p.layout is .Share(l) {
+        if c.op == "view" { return std.json.encode(a.framing.placement(p, l)) }
+        if c.op == "share" {
+            let .Some(share) = editor.share_of(s, p, l) else { fail editor.problem("Missing share") }
+            return std.json.encode(share.to_owned())
+        }
+        if c.next is .Some(next) { let _ = a.move_share(s, p, next, c.held, mut r.asks) }
+    }
+    if notice != a.notice { r.message = .Some(a.message.clone()) }
+    if a.framing.pending is .Some(move_) { r.pending = .Some(move_.id.clone()) }
+    r.lost = a.framing.lost
+    std.json.encode(r)
+}

@@ -1,0 +1,153 @@
+namespace yarpod.core
+
+// Shape checks finish before any cross-decision check, including duplicate
+// ids. This order determines which problem the editor shows first.
+priv fn voice_problem(v: VoiceOver) -> Option<str> {
+    let r = v.recorded
+    if r.frames == 0 { return .Some("has a voice-over whose recorded has no frame") }
+    if !r.has_audio { return .Some("has a voice-over whose recorded has no sound") }
+    if v.finalized is .Some(f) {
+        if !f.has_audio { return .Some("has a voice-over whose finalized has no sound") }
+        if f.frames != r.frames { return .Some(
+                "has a voice-over whose finalized has ${f.frames} frames, not the ${r.frames} of its recorded") }
+        if f.path == r.path { return .Some("has a voice-over whose finalized is the same file as its recorded") }
+    }
+    if v.range.is_empty() { return .Some("has a voice-over whose range is empty") }
+    if v.range.end > r.frames { return .Some(
+            "has a voice-over whose range ends at frame ${v.range.end}, past the ${r.frames} frames of its recorded") }
+    .None
+}
+priv fn slot_problem(slot: Slot, episode: Episode) -> Option<str> {
+    let head = slot.music_head_frames
+    if head < MUSIC_HEAD_FRAMES_MIN { return .Some(
+            "plays $head frames of the music's head, fewer than $MUSIC_HEAD_FRAMES_MIN") }
+    let frames = episode.assets.transition_music.frames
+    if MUSIC_HEAD_START + head > frames { return .Some(
+            "plays the head to frame ${MUSIC_HEAD_START + head} of the music, which has $frames") }
+    if slot.video is .Some(video) {
+        if video.frames == 0 { return .Some("has a video without a frame") }
+        if !video.has_video { return .Some("has a video without a picture") }
+    }
+    if slot.voice_over is .Some(v) { voice_problem(v) } else { .None }
+}
+priv fn range_problem(r: Range, episode: Episode) -> Option<str> {
+    if r.is_empty() { return .Some("has an empty range") }
+    if r.end > episode.frames { return .Some("reaches past the end of the episode") }
+    .None
+}
+priv fn picture_problem(pic: Picture, episode: Episode) -> Option<str> {
+    let r = pic.range
+    if range_problem(r, episode) is .Some(p) { return .Some(p.clone()) }
+    let .Share(layout) = pic.layout else { return .None }
+    for part in episode.parts {
+        if !r.inside(part.range()) { continue }
+        for share in part.shares {
+            if share.id != layout.share { continue }
+            let end = r.end - part.offset
+            if end > share.media.frames { return .Some(
+                    "shows share \"${share.id}\" to frame $end, past its ${share.media.frames} frames") }
+            return .None
+        }
+        return .Some("shows share \"${layout.share}\", which part \"${part.id}\" does not have")
+    }
+    .Some("shows a share over more than one part")
+}
+priv fn decision_problem(d: Decision, e: Episode) -> Option<str> {
+    if d is .Art(_) {
+        if d.id() != ART_ID { return .Some("must have the id \"art\"") }
+        return .None
+    }
+    if d.id() == ART_ID { return .Some("has the id kept for the art decision") }
+    if d is .Notes(_) {
+        if d.id() != NOTES_ID { return .Some("must have the id \"notes\"") }
+        return .None
+    }
+    if d.id() == NOTES_ID { return .Some("has the id kept for the show notes") }
+    match d {
+        .Show(x) => range_problem(x.range, e),
+        .ColdOpen(x) => range_problem(x.range, e),
+        .Cut(x) => range_problem(x.range, e),
+        .Mute(x) => range_problem(x.range, e),
+        .Picture(x) => picture_problem(x, e),
+        .Segment(x) => slot_problem(x.slot, e),
+        .Closing(x) => slot_problem(x.slot, e),
+        .Opening(x) if x.credits == .Coding && e.assets.coding_opening.is_none() =>
+        .Some("asks for the coding credits, and the library has no hackers_opening_sequence.mp4"),
+        .Opening(_) | .Notes(_) | .Art(_) => .None,
+    }
+}
+priv struct NamedRange { id: str, range: Range }
+priv fn check_overlap(move ranges: Vec<NamedRange>, kind: str) fails { DecisionError } {
+    ranges.sort_by_key { r => r.range.start }
+    for i in 1..ranges.len() {
+        let a = ranges[i - 1]
+        let b = ranges[i]
+        if a.range.overlaps(b.range) { fail DecisionError { message: "$kind \"${a.id}\" and \"${b.id}\" overlap" } }
+    }
+}
+priv struct SegmentPlace { id: str, stop: i64, at: i64 }
+priv fn check_segments(show: Range, cuts: Vec<NamedRange>, segments: Vec<SegmentPlace>) fails { DecisionError } {
+    let ats = Set.new<i64>()
+    for s in segments {
+        let id = s.id
+        if !show.contains(s.at) { fail DecisionError { message: "segment \"$id\" is outside the show" } }
+        if cuts.any({ c => c.range
+                .contains(s.at) }) { fail DecisionError { message: "segment \"$id\" is inside a cut" } }
+        if !ats.insert(s.at) { fail DecisionError { message: "two segments start at frame ${s.at}" } }
+        if s.stop < show.start { fail DecisionError {
+                message: "segment \"$id\" stops at frame ${s.stop}, before the show starts" } }
+        let removed = range(s.stop, s.at)
+        for c in cuts {
+            if removed
+                .overlaps(c.range) { fail DecisionError {
+                    message: "segment \"$id\" removes frames that cut \"${c.id}\" removes" } }
+        }
+        for other in segments {
+            if other.id != id && removed.contains(other.at) {
+                fail DecisionError {
+                    message: "segment \"$id\" removes the frame that segment \"${other.id}\" starts at" }
+            }
+        }
+    }
+}
+priv fn validate(e: Episode, decisions: Vec<Decision>) fails { DecisionError } {
+    let ids = Set.new<str>()
+    let shows: Vec<Range> = []
+    let cold: Vec<Range> = []
+    let closing = 0u64
+    let opening = 0u64
+    let cuts: Vec<NamedRange> = []
+    let pictures: Vec<NamedRange> = []
+    let segments: Vec<SegmentPlace> = []
+    for d in decisions {
+        let id = d.id()
+        if id.is_empty() { fail DecisionError { message: "a ${d.kind()} decision has no id" } }
+        if !ids.insert(id.to_owned()) { fail DecisionError { message: "two decisions have the id \"$id\"" } }
+        if decision_problem(d, e) is .Some(why) { fail DecisionError { message: "${d.kind()} \"$id\" $why" } }
+        match d {
+            .Show(x) => shows.push(x.range),
+            .ColdOpen(x) => cold.push(x.range),
+            .Closing(_) => { closing += 1 },
+            .Opening(_) => { opening += 1 },
+            .Cut(x) => cuts.push(NamedRange { id: id.to_owned(), range: x.range }),
+            .Picture(x) => pictures.push(NamedRange { id: id.to_owned(), range: x.range }),
+            .Segment(x) => segments.push(SegmentPlace { id: id.to_owned(), stop: x.stop, at: x.at }),
+            .Mute(_) | .Art(_) | .Notes(_) => (),
+        }
+    }
+    if shows.is_empty() { fail DecisionError { message: "there is no show decision" } }
+    if shows.len() > 1 { fail DecisionError { message: "there is more than one show decision" } }
+    if cold.len() > 1 { fail DecisionError { message: "there is more than one cold open" } }
+    if closing > 1 { fail DecisionError { message: "there is more than one closing" } }
+    if opening > 1 { fail DecisionError { message: "there is more than one opening" } }
+    let show = shows[0]
+    if !cold.is_empty() && cold[0].overlaps(show) { fail DecisionError { message: "the cold open overlaps the show" } }
+    for c in cuts {
+        if !c.range.inside(show) && (cold.is_empty() || !c.range.inside(cold[0])) {
+            fail DecisionError { message: "cut \"${c.id}\" is not wholly inside the show or the cold open" }
+        }
+    }
+    check_overlap(cuts.clone(), "cuts")?
+    check_overlap(move pictures, "pictures")?
+    check_segments(show, cuts, segments)?
+}

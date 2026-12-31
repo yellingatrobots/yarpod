@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")/.."
+export BLOOD_WASM_LD="$PWD/ui/wasm-ld"
+mkdir -p out
+exec "${BLOOD:-$HOME/.local/share/blood/0.0.26/run}" build editor --offline --target wasm32-unknown-unknown --emit cdylib --release -o out/ui.wasm

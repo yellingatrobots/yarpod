@@ -1,0 +1,14 @@
+namespace yarpod.core
+
+test "whole dimensions round-trip even above the machine integer limit"(seed: u64, mut t: std.Tape) {
+    let n = 1.0 + t.pick(1000).to_f64()
+    let multiplier = n
+    for _ in 0..t.pick(296) { multiplier *= 10.0 }
+    let media = Media {
+        path: "/recording", frames: 48, width: Whole(multiplier), height: Whole(n),
+        has_video: true, has_audio: false,
+    }
+    let recorded = std.json.decode<Media>(std.json.encode(media))?
+    assert recorded.width == multiplier && recorded.height == n
+    assert Whole.check(-n).is_none() && Whole.check(n + 0.125).is_none()
+}

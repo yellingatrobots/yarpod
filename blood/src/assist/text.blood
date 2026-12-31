@@ -1,0 +1,138 @@
+namespace yarpod.assist
+
+@derive(Show, std.Json) pub struct Failure { pub error: str = "Error", pub message: str }
+priv fn problem(message: str) -> Failure { Failure { message: message.clone() } }
+priv fn pattern(source: str) -> regex.Matcher fails { Failure } {
+    try { regex.Matcher.compile(source, .{})? } catch {
+        e => fail problem("invalid expression $source: $e")
+    }
+}
+priv fn field(value: std.json.Value, key: str) -> std.json.Value { value.get(key) ?? .Null }
+priv fn text(value: std.json.Value, key: str) -> str { field(value, key).as_str() ?? "" }
+priv fn decode<T: std.Json>(value: std.json.Value) -> T fails { Failure } {
+    try { std.json.decode<T>(value.encode())? } catch {
+        e => fail problem(e.format())
+    }
+}
+priv fn json<T: std.Json>(value: T) -> std.json.Value {
+    try { std.json.Value.parse(yarpod.js.stringify(value))? } catch {
+        std.json.Bad { .. } => {
+            assert false;
+            .Null
+        }
+    }
+}
+priv fn space(c: u32) -> bool {
+    (9 <= c && c <= 13) || c == 32 || c == 160 || c == 0x1680 || (0x2000 <= c && c <= 0x200a) ||
+        c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+priv fn trim(s: str) -> str {
+    let i = 0u64
+    let j = s.len()
+    while i < j {
+        let d = std.text.decode_char(s, i)
+        if !space(d.c) { break }
+        i += d.len
+    }
+    while j > i {
+        let k = std.text.char_start_before(s, j)
+        if !space(std.text.decode_char(s, k).c) { break }
+        j = k
+    }
+    s[i..j].clone()
+}
+priv fn squash(s: str) -> str {
+    let out = ""
+    let gap = false
+    for c in s.chars() {
+        if space(c) {
+            gap = !out.is_empty();
+            continue
+        }
+        if gap {
+            out.push(" ");
+            gap = false
+        }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+priv fn length(s: str) -> u64 {
+    let n = 0u64
+    for c in s.chars() { n += if c > 65535 { 2 } else { 1 } }
+    n
+}
+// UTF-16 slice followed by toWellFormed(), including a cut in a pair.
+priv fn slice(s: str, start: u64, end: u64) -> str {
+    let out = ""
+    let n = 0u64
+    for c in s.chars() {
+        if n >= end { break }
+        let next = n + if c > 65535 { 2u64 } else { 1u64 }
+        if n >= start && next <= end { std.text.push_char(mut out, c) }
+        else if next > start { out.push("�") }
+        n = next
+    }
+    out
+}
+// Node 24, Unicode 17: Cc, Cf, Bidi_Control, Zl and Zp. Strip these
+// *after* stripping complete terminal commands, not just their introducer.
+priv fn hidden(c: u32) -> bool {
+    c <= 31 || (127 <= c && c <= 159) || c == 0xad || (0x600 <= c && c <= 0x605) || c == 0x61c || c == 0x6dd ||
+        c == 0x70f ||
+        c == 0x890 || c == 0x891 || c == 0x8e2 || c == 0x180e || (0x200b <= c && c <= 0x200f) || (0x2028 <= c &&
+        c <= 0x202e) ||
+        (0x2060 <= c && c <= 0x2064) || (0x2066 <= c && c <= 0x206f) || c == 0xfeff || (0xfff9 <= c && c <= 0xfffb) ||
+        c == 0x110bd || c == 0x110cd || (0x13430 <= c && c <= 0x1343f) || (0x1bca0 <= c && c <= 0x1bca3) ||
+        (0x1d173 <= c && c <= 0x1d17a) || c == 0xe0001 || (0xe0020 <= c && c <= 0xe007f)
+}
+priv fn without_terminal(s: str) -> str fails { Failure } {
+    if !s.contains("\x1b") && !s.contains("\u{9b}") { return s.clone() }
+    let re = pattern(
+        r#"(?:\x1b\][\s\S]*?(?:\x07|\x1b\\|\x{9c}))|[\x1b\x{9b}][\[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]"#)?
+    let out = ""
+    let at = 0u64
+    for m in re.captures_all(s) {
+        let .Some(span) = m.group(0) else {
+            assert false;
+            continue
+        }
+        out.push(s[at..span.0])
+        at = span.1
+    }
+    out.push(s[at..s.len()])
+    out
+}
+pub fn plain_text(s: str) -> str fails { Failure } {
+    let clean = without_terminal(s)?.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    let out = ""
+    for c in clean.chars() { if c == 10 || !hidden(c) { std.text.push_char(mut out, c) } }
+    out
+}
+pub fn line(s: str) -> str fails { Failure } {
+    let visible = squash(plain_text(s)?)
+    if length(visible) <= 512 { visible } else { "${slice(visible,0,511)}…" }
+}
+pub fn model_field(key: str, s: str) -> str fails { Failure } {
+    if key != "instructions" && key != "text" { return line(s)? }
+    let visible = plain_text(s)?
+    let limit = if key == "instructions" { 16384u64 } else { 4096u64 }
+    if length(visible) > limit { fail problem("Model $key too long (limit $limit)") }
+    visible
+}
+priv fn cleaned(key: str, value: std.json.Value) -> std.json.Value fails { Failure } {
+    match value {
+        .Str(s) => .Str(model_field(key, s)?),
+        .List(items) => {
+            let result = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { result.push(cleaned("$i", items.get(i))?) }
+            .List(result)
+        },
+        .Object { keys, values } => {
+            let result = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() { result.push(cleaned(keys.get(i), values.get(i))?) }
+            .Object { keys: keys.clone(), values: result }
+        },
+        _ => value.clone(),
+    }
+}

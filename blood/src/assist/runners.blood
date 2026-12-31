@@ -1,0 +1,282 @@
+namespace yarpod.assist
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Program { Claude, Codex, Pi }
+priv fn program_name(p: Program) -> str { match p {
+        .Claude => "claude",
+        .Codex => "codex",
+        .Pi => "pi"
+    } }
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Request {
+    pub system: str, pub prompt: str, pub schema: Option<std.json.Value> = .None,
+    pub deadline_ms: f64, pub model: Option<str> = .None, pub effort: Option<str> = .None,
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Reply {
+    pub answer: std.json.Value, pub model: str, pub raw: str, pub elapsed_ms: u64,
+}
+priv const LIMIT: u64 = 4194304
+priv fn tails(outputs: Vec<str>) -> str fails { Failure } {
+    let seen = Set.new<str>()
+    let pieces: Vec<str> = []
+    for s in outputs {
+        if !seen.insert(s.clone()) { continue }
+        let n = length(s)
+        pieces.push(plain_text(slice(s, std.num.max(n, 2000) - 2000, n))?)
+    }
+    std.text.join(pieces, "\n")
+}
+priv fn io_problem(e: std.sys.IoError, op: str) -> Failure {
+    let code = match e.kind {
+        .NotFound => "ENOENT: no such file or directory",
+        .Exists => "EEXIST: file already exists",
+        .NotDir => "ENOTDIR: not a directory",
+        .Denied | .NotPermitted => "EACCES: permission denied",
+        _ => e.kind.message()
+    }
+    problem("$code, $op '${e.path}'")
+}
+priv fn private_file(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    defer std.sys.Fs.close(move file)?
+    std.sys.Fs.write_all(file, body)?
+}
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        e => fail io_problem(e, "open")
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.starts_with("/") { return std.path.normalize(path) }
+    let cwd = std.sys.Fs.resolve(".")?
+    std.path.normalize("$cwd/$path")
+}
+priv fn temporary(root: str, name: str) -> str needs { std.sys.Random, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let id = try { std.sys.Random.bytes(12)? } catch {
+        e => fail problem(e.message())
+    }
+    let dir = std.path.join(root, "yarpod-$name-${std.enc.hex_str(id.view_of())}")
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    dir
+}
+priv fn arguments(program: Program, r: Request, dir: str, still: Option<str>) -> Vec<str>
+    needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let system = "$dir/system.md"
+    let model = r.model.clone() ?? ""
+    match program {
+        .Claude => {
+            let args: Vec<str> = ["-p", "--model", model, "--effort", r.effort.clone() ?? "", "--tools", "",
+                "--no-session-persistence", "--output-format", "json"]
+            if r.schema is .Some(s) {
+                args.push("--json-schema");
+                args.push(yarpod.js.stringify(s))
+            }
+            private_file(system, r.system)?
+            args.append_cloned(["--system-prompt-file", system])
+            args
+        },
+        .Codex => {
+            let args: Vec<str> = ["exec"]
+            if !model.is_empty() {
+                args.push("-m");
+                args.push(model)
+            }
+            args.append_cloned(["-s", "read-only", "--skip-git-repo-check", "--ephemeral"])
+            if still is .Some(path) {
+                let image = absolute(path)?
+                let file = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(image))? } catch {
+                    e => fail io_problem(e, "stat")
+                }
+                if file.kind != .File { fail problem("Not a still file: $image") }
+                args.append_cloned(["--image", image])
+            }
+            if r.schema is .Some(s) {
+                let path = "$dir/schema.json"
+                private_file(path, yarpod.js.stringify(s))?
+                args.append_cloned(["--output-schema", path])
+            }
+            args.append_cloned(["-o", "$dir/answer.json", "-"])
+            args
+        },
+        .Pi => {
+            let instructions = r.system.clone()
+            if r.schema is .Some(s) { instructions.push("\nReturn only JSON matching ${yarpod.js.stringify(s)}") }
+            private_file(system, instructions)?
+            ["--print", "--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files",
+                "--no-tools", "--model", model, "--system-prompt", system]
+        },
+    }
+}
+priv struct Capture { stdout: std.bytes.Bytes, stderr: std.bytes.Bytes, input_error: Option<str> = .None }
+priv fn read_pipe(mut child: std.sys.IoChild, stdout: bool, mut bytes: std.bytes.Bytes, wait: u64) -> bool
+    fails { std.sys.IoError } {
+    try {
+        let n = if stdout { child.read_stdout_within(mut bytes, wait)? } else { child.read_stderr_within(mut bytes,
+                wait)? }
+        n == 0
+    } catch {
+        std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => false,
+        _ => ?
+    }
+}
+// Drain both outputs while writing input. A transcript can be larger than
+// the pipe, and a program may print diagnostics and exit without reading it.
+priv fn pump(mut child: std.sys.IoChild, input: [u8], end: u64, mut c: Capture) -> bool
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let written = 0u64
+    let closed = false
+    let out_done = false
+    let err_done = false
+    while std.sys.Clock.now() < end {
+        if written < input.len && c.input_error.is_none() {
+            let n = try { child.write_some(input[written..input.len])? } catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => 0u64,
+                e => {
+                    c.input_error = .Some(if e.kind == .BrokenPipe { "write EPIPE" } else { e.kind.message() });
+                    0u64
+                },
+            }
+            written += n
+        }
+        if !closed && (written == input.len || c.input_error.is_some()) {
+            child.close_stdin();
+            closed = true
+        }
+        let wait = if closed { 1000000u64 } else { 100000u64 }
+        if !out_done { out_done = read_pipe(mut child, true, mut c.stdout, wait)? }
+        if !err_done { err_done = read_pipe(mut child, false, mut c.stderr, wait)? }
+        if c.stdout.len() > LIMIT || c.stderr.len() > LIMIT { return false }
+        if out_done && err_done && child.wait_within(1000000)?.is_some() {
+            // Exit can race the next nonblocking write. The remaining input
+            // could not reach the child, even if we did not yet observe EPIPE.
+            // As usual a nonzero exit takes precedence over this diagnostic.
+            if !closed { c.input_error = .Some("write EPIPE") }
+            return true
+        }
+    }
+    false
+}
+priv struct Output { stdout: str, stderr: str }
+priv fn execute(program: Program, dir: str, args: Vec<str>, r: Request) -> Output needs { std.sys.Process,
+    std.sys.Clock } fails { Failure } {
+    let name = program_name(program)
+    if r.deadline_ms < 1.0 || r.deadline_ms > 2147483647.0 || r.deadline_ms.floor() != r.deadline_ms {
+        fail problem("Invalid deadline: ${yarpod.js.number(r.deadline_ms)} ms")
+    }
+    let ms = r.deadline_ms.to_u64()
+    let input = if program == .Codex { "${r.system}\n\n${r.prompt}" } else { r.prompt.clone() }
+    let cmd = std.sys.command(name)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, dir)
+    std.sys.timeout(mut cmd, ms * 1000000)
+    let guard = try { std.sys.ignore_sigpipe_scoped()? } catch {
+        e => fail problem(e.message())
+    }
+    defer std.sys.SigpipeGuard.restore(move guard)
+    let end = std.sys.Clock.now() + ms * 1000000
+    let child = try { std.sys.spawn_io(cmd, .{ stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false,
+            reset_sigpipe: true })? } catch {
+        e => {
+            let code = if e.kind == .NotFound { "ENOENT" } else { e.kind.message() }
+            fail problem("$name: exit $code\n")
+        }
+    }
+    let c = Capture { stdout: std.bytes.Bytes.new(), stderr: std.bytes.Bytes.new() }
+    let finished = try { pump(mut child, input, end, mut c)? } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => false,
+        e => {
+            std.sys.IoChild.abort(move child);
+            fail problem("$name: ${e.kind.message()}")
+        },
+    }
+    let status = if finished {
+        let code = try { std.sys.IoChild.wait(move child)? } catch {
+            e => fail problem("$name: ${e.kind.message()}")
+        }
+        match code {
+            .Code(0) => "",
+            .Code(n) => "exit $n",
+            .Signal(9) => "exit SIGKILL",
+            .Signal(15) => "exit SIGTERM",
+            _ => "exit $code"
+        }
+    } else {
+        std.sys.IoChild.abort(move child)
+        if c.stdout.len() > LIMIT || c.stderr.len() > LIMIT { "exit ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }
+        else { "deadline of $ms ms exceeded" }
+    }
+    let stdout = std.text.from_utf8_lossy(c.stdout.view_range(0, std.num.min(c.stdout.len(), LIMIT)))
+    let stderr = std.text.from_utf8_lossy(c.stderr.view_range(0, std.num.min(c.stderr.len(), LIMIT)))
+    if status != "" { fail problem("$name: $status\n${tails([stdout,stderr])?}") }
+    if c.input_error is .Some(message) { fail problem(message) }
+    .{ stdout, stderr }
+}
+priv fn parse_model(raw: str) -> std.json.Value fails { Failure } {
+    try { std.json.Value.parse(raw)? } catch {
+        e => {
+            if trim(raw).is_empty() { fail Failure { error: "SyntaxError", message: "Unexpected end of JSON input" } }
+            let token = slice(trim(raw), 0, 1)
+            if !"{[\"-0123456789tfn".contains(token) {
+                let sample = if length(raw) <= 20 { "\"$raw\"" } else { "\"${slice(raw,0,10)}\"..." }
+                fail Failure { error: "SyntaxError", message: "Unexpected token '$token', $sample is not valid JSON" }
+            }
+            fail Failure { error: "SyntaxError", message: e.format() }
+        }
+    }
+}
+priv fn answer_of(program: Program, dir: str, r: Request, output: Output, mut raw: str, start: u64) -> Reply
+    needs { std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let model = r.model.clone() ?? "codex-default"
+    if program == .Codex {
+        let path = "$dir/answer.json"
+        let file = try { std.sys.Fs.lstat(path)? } catch {
+            e => fail io_problem(e, "lstat")
+        }
+        if file.kind != .File { fail problem("Expected a regular answer file") }
+        if file.len > LIMIT { fail problem("Codex answer exceeds $LIMIT bytes") }
+        raw = read_file(path)?
+        let re = pattern(r#"(?m)^model:\s*(\S+)"#)?
+        if re.captures(output.stderr) is .Some(m) && m.text(output.stderr, 1) is .Some(name) { model = name.clone() }
+    } else if program == .Claude {
+        let result = parse_model(output.stdout)?
+        let error = field(result, "is_error")
+        if !result.is_object() || (!error.is_null() && error.as_bool() != .Some(false) && error.as_str() != .Some("") &&
+            error.as_f64() != .Some(0.0)) {
+            fail problem("Claude did not return a result")
+        }
+        let names = keys_of(field(result, "modelUsage"))
+        if !names.is_empty() { model = names[0].clone() }
+        let key = if r.schema.is_some() { "structured_output" } else { "result" }
+        let .Some(value) = result.get_view(key) else { fail problem("Claude answer missing") }
+        raw = if r.schema.is_none() && value is .Str(s) { s.clone() } else { yarpod.js.stringify(value) }
+    }
+    let received = parse_model(raw)?
+    // Never repair a bad enum by cleaning it, nor invalidate a good answer.
+    if r.schema is .Some(s) { check_answer(received, s, "$$")? }
+    let answer = cleaned("", received)?
+    if r.schema is .Some(s) { check_answer(answer, s, "$$")? }
+    let saved = yarpod.js.stringify(answer)
+    .{ answer, model: line(model)?, raw: saved, elapsed_ms: (std.sys.Clock.now() - start + 500000) / 1000000 }
+}
+pub fn run(program: Program, request: Request, still: Option<str>) -> Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock } fails { Failure,
+    std.sys.IoError } {
+    run_in(std.sys.temp_dir(), program, request, still)?
+}
+priv fn run_in(root: str, program: Program, request: Request, still: Option<str>) -> Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Failure, std.sys.IoError } {
+    let name = program_name(program)
+    let dir = temporary(root, name)?
+    defer std.sys.Fs.remove_tree(dir)?
+    let args = arguments(program, request, dir, still)?
+    if request.schema is .Some(s) { check_schema(s)? }
+    let start = std.sys.Clock.now()
+    let output = execute(program, dir, args, request)?
+    let raw = output.stdout.clone()
+    try { answer_of(program, dir, request, output, mut raw, start)? } catch {
+        e => {
+            let detail = line("${e.error}: ${e.message}")?
+            let last = tails([raw, output.stdout, output.stderr])?
+            fail problem("$name: $detail\n$last")
+        }
+    }
+}

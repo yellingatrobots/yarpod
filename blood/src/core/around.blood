@@ -1,0 +1,113 @@
+namespace yarpod.core
+
+pub const SNAP_FRAMES: i64 = FRAME_RATE / 2
+pub fn out_of_cuts(ds: Vec<Decision>, at: i64) -> i64 {
+    let free = at
+    for _ in 0..ds.len() {
+        let .Some(i) = ds.find_index({ d => d is .Cut(c) && c.range.contains(free) }) else { break }
+        if ds[i] is .Cut(c) { free = c.range.end }
+    }
+    free
+}
+priv fn goes(s: Segment, cut: Range, other: Vec<Range>, before: Option<Range>) -> bool {
+    if cut.contains(s.at) { return true }
+    if s.stop != s.at || other.any({ r => r.end == s.at }) { return false }
+    (s.at - cut.start).abs() <= SNAP_FRAMES || (s.at - cut.end).abs() <= SNAP_FRAMES ||
+        (before is .Some(r) && s.at >= r.end && s.at - r.end <= SNAP_FRAMES)
+}
+priv fn free_frame(show: Range, cuts: Vec<Range>, taken: Set<i64>, begin: i64, step: i64) -> Option<i64> {
+    let at = begin
+    // Each iteration passes a cut or an occupied frame for good.
+    for _ in 0..=(cuts.len() + taken.len()) {
+        if !show.contains(at) { return .None }
+        if cuts.find({ r => r.contains(at) }) is .Some(r) { at = if step == 1 { r.end } else { r.start - 1 } }
+        else if taken.contains(at) { at += step }
+        else { return .Some(at) }
+    }
+    .None
+}
+priv struct Moving { segment: Segment, goes: bool }
+pub fn segments_around(ds: Vec<Decision>, cut: Cut, before: Option<Range>) -> Vec<Decision> {
+    let .Some(i) = ds.find_index({ d => d is .Show(_) }) else { return [] }
+    let .Show(show) = ds[i] else {
+        assert false;
+        return []
+    }
+    if !show.range.contains(cut.range.start) { return [] }
+    let other: Vec<Range> = []
+    let placed: Vec<Decision> = []
+    for d in ds {
+        if d.id() == cut.base.id || d is .Segment(_) { continue }
+        if d is .Cut(c) { other.push(c.range) }
+        placed.push(d.clone())
+    }
+    placed.push(.Cut(cut.clone()))
+    let cuts: Vec<Range> = [cut.range]
+    cuts.append_copy(other)
+    let taken = Set.new<i64>()
+    let moving: Vec<Moving> = []
+    for d in ds {
+        let .Segment(s) = d else { continue }
+        let travels = goes(s, cut.range, other, before)
+        let removed = range(s.stop, s.at)
+        if travels || removed.overlaps(cut.range) { moving.push(Moving { segment: s.clone(), goes: travels }) }
+        if !travels {
+            cuts.push(removed)
+            let _ = taken.insert(s.at)
+            placed.push(d.clone())
+        }
+    }
+    moving.sort_by_key { m => m.segment.at }
+    let changed: Vec<Decision> = []
+    for m in moving {
+        let at = if m.goes {
+            let forward = free_frame(show.range, cuts, taken, cut.range.end, 1)
+            if forward is .Some(free) { free } else {
+                let .Some(free) = free_frame(show.range, cuts, taken, cut.range.start - 1, -1) else { continue }
+                free
+            }
+        } else { m.segment.at }
+        let _ = taken.insert(at)
+        let next = segment_at(placed, m.segment, at)
+        if m.goes { placed.push(.Segment(next.clone())) }
+        if next.at != m.segment.at || next.stop != m.segment.stop { changed.push(.Segment(next)) }
+    }
+    changed
+}
+
+@derive(std.Json) pub struct JoinedCut { pub cut: Decision, pub gone: Vec<str> }
+priv fn edge_audio(first: CutAudio, last: CutAudio, frames: i64) -> CutAudio {
+    cut_audio_inside(CutAudio { stop: first.stop, start: std.num.max(first.stop, last.start) }, frames)
+}
+pub fn joined_cut(ds: Vec<Decision>, asked: Cut) -> JoinedCut {
+    let cut = asked.clone()
+    for d in ds {
+        if d is .Segment(s) && s.stop < cut.range.start && cut.range.start <= s.at {
+            cut.range.start = s.stop
+            break
+        }
+    }
+    let gone: Vec<str> = []
+    let first = cut.clone()
+    let last = cut.clone()
+    for d in ds {
+        let .Cut(c) = d else { continue }
+        if c.base.id == cut.base.id || !c.range.overlaps(cut.range) { continue }
+        gone.push(c.base.id.clone())
+        if c.range.start < first.range.start { first = c.clone() }
+        if c.range.end > last.range.end { last = c.clone() }
+    }
+    if !gone.is_empty() {
+        cut.range = range(first.range.start, last.range.end)
+        let frames = cut.range.length()
+        cut.audio = Audios {
+            josh: edge_audio(first.audio.josh, last.audio.josh, frames), ian: edge_audio(first.audio.ian,
+                last.audio.ian, frames),
+        }
+        cut.cover = if first.cover is .Some(a) && last.cover is .Some(b) {
+            .Some(Cover { before: a.before, after: b.after,
+                offset: if a.offset.is_some() { a.offset } else { b.offset } })
+        } else { .None }
+    }
+    JoinedCut { cut: .Cut(cut), gone }
+}

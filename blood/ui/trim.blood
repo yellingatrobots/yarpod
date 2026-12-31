@@ -1,0 +1,245 @@
+namespace editor
+
+@derive(Copy, Eq) enum TrimResult { Busy, Accepted, Refused }
+const TRIM_MS: u64 = 180
+const TRIM_WAITS: u64 = (100000 + TRIM_MS - 1) / TRIM_MS
+
+fn three(words: Vec<str>, first: bool) -> str {
+    let n = std.num.min(words.len(), 3u64);
+    let at = if first { 0u64 } else { words.len() - n }
+    std.text.join(words[at..at + n].to_vec(), " ")
+}
+fn Editor.edge_words(a: Editor, s: State, c: yarpod.core.Cut) -> Vec<str> {
+    let missing: Vec<str> = ["—", "—", "—", "—"]
+    let .Some(script) = a.transcript else { return missing }
+    let .Some(turns) = a.turns else { return missing }
+    if s.marker(c.base.id).is_none() { return missing }
+    let base = if s.decision(c.base.id) is .Some(d) &&
+        join_of(d) is .Some(was) { was.range.start } else { c.range.start }
+    let .Some(container) = section(s, base) else { return missing }
+    script.words_at(turns, s.decisions, c.base.id, container,
+        c.range).map { word => if word == "" { "—" } else { esc(word) } }
+}
+fn Script.words_at(script: Script, turns: [yarpod.core.Turn], decisions: [yarpod.core.Decision], id: str,
+    container: yarpod.core.Range, range: yarpod.core.Range) -> Vec<str> {
+    let others: Vec<yarpod.core.Range> = []
+    for d in decisions { if d.id() != id && join_of(d) is .Some(other) { others.push(other.range) } }
+    let before: Vec<str> = [];
+    let gone: Vec<str> = [];
+    let after: Vec<str> = []
+    for w in script.words {
+        if !container.overlaps(w.range) || others.any({ r => r.overlaps(w.range) }) { continue }
+        let word = turns[w.row].words[w.col].text
+        if w.range.end <= range.start { before.push(word.clone()) }
+        else if w.range.overlaps(range) { gone.push(word.clone()) }
+        else {
+            after.push(word.clone());
+            if after.len() == 3 { break }
+        }
+    }
+    [three(before, false), three(gone, true), three(gone, false), three(after, true)]
+}
+fn roll_controls(roll: yarpod.core.Roll) -> str {
+    let body = "<div class='roll'><small>Play around</small>"
+    for side in ["before", "after"] {
+        let value = if side == "before" { roll.before } else { roll.after }
+        body
+            .push(
+            "<label><input name='${side}Roll' type='number' min='0.25' max='30' step='0.25' required data-live-value='${num(value)}'> s $side</label>")
+    }
+    "$body</div>"
+}
+fn Editor.trim_form(a: Editor, s: State, d: yarpod.core.Decision, cut: yarpod.core.Cut) -> str {
+    let .Some(p) = a.place else {
+        assert false;
+        return ""
+    }
+    let roll = if d is .Segment(_) { p.preferences.transition_roll } else { p.preferences.cut_roll }
+    let live_decision = a.timing(d).on(d)
+    let pending = join_of(live_decision) ?? cut.clone()
+    let words = a.edge_words(s, pending)
+    let empty = if cut.range.is_empty() { "disabled title='No frames removed'" } else { "" }
+    let active = if a.waiting != "" { a.waiting.clone() } else { a.mode.clone() }
+    let body =
+        "<section class='listen'><div><button data-act='uncut' aria-pressed='${active=="uncut"}'>Uncut <kbd>U</kbd></button><button data-act='only' $empty aria-pressed='${active=="only"}'>Cut only <kbd>C</kbd></button><button data-act='around' aria-pressed='${active is "around"|"transition"}'>Around join <kbd>A</kbd></button></div>${roll_controls(roll)}</section><div class='trim-controls'>"
+    let active_edge = if a.voice.active(d) { 7u64 } else { a.edge }
+    body.push(timing("Stop", "start", cut.range.start, 1, active_edge, .Some(pending.range.start)))
+    body
+        .push(
+        "<div class='edge-words'><span data-words='before' title='Kept before'>${words[0]}</span><del data-words='first' title='First removed'>${words[1]}</del></div>")
+    body.push(timing("Start", "end", cut.range.end, 2, active_edge, .Some(pending.range.end)))
+    body
+        .push(
+        "<div class='edge-words'><del data-words='last' title='Last removed'>${words[2]}</del><span data-words='after' title='Kept after'>${words[3]}</span></div>")
+    if d is .Segment(_) { body.push(timing("Move both", "at", cut.range.end, 0, 0, .Some(pending.range.end))) }
+    body
+        .push(
+        "<div class='row audio-heading'><small>Frames from the cut</small><button data-act='reset-audio' title='Put both hosts’ audio back at the cut’s Stop and Start'>Put audio back at the cut</button></div>")
+    for h in yarpod.core.HOSTS {
+        let audio = heard_audio(s, d, cut, h);
+        let live = heard_audio(s, live_decision, pending, h);
+        let i = if h == .Josh { 3u64 } else { 5u64 }
+        body.push("<div class='audio-pair ${label(h)}'>")
+        body.push(timing("${host(h)} audio · Stop", "${label(h)}-in", audio.stop, i, active_edge, .Some(live.stop)))
+        body.push(timing("${host(h)} audio · Start", "${label(h)}-out", audio.start, i + 1, active_edge,
+            .Some(live.start)));
+        body.push("</div>")
+    }
+    "$body<small><kbd>T</kbd> Switch edge <kbd>Alt + ← →</kbd> Trim <kbd>E</kbd> Set here</small></div>"
+}
+fn cut_controls(c: yarpod.core.Cut) -> str {
+    let order = if c.cover is .Some(k) { "${host(k.before.host)} → ${host(k.after.host)}" } else { "Off" }
+    let body = choice("certainty", "Review", ["certain", "judgment"], label(c.certainty))
+    body.push(choice("cover", "Cover", ["Off", "Josh → Ian", "Ian → Josh"], order))
+    if c.cover is .Some(k) {
+        let n = k.offset ?? 0;
+        let side = if n < 0 { "before" } else { "after" };
+        let most = c.range.length()
+        body
+            .push(
+            "<div class='legs'><label>Before · frames<input type='number' name='before' value='${k.before.frames}' min='0' step='1' required></label><label>After · frames<input type='number' name='after' value='${k.after.frames}' min='0' step='1' required></label></div>")
+        body
+            .push(
+            "<label class='row' title='The picture changes this many frames after the sound of the cut. A minus changes it before.'><b>Picture change</b><span class='offset'><input type='number' name='coverOffset' value='$n' min='-$most' max='$most' step='1' required> frames $side the cut</span></label>")
+    }
+    body
+}
+fn edge_index(key: str) -> Option<u64> {
+    for i in 0..EDGES.len() { if key == EDGES[i] { return .Some(i) } }
+    .None
+}
+fn digits(text: str) -> Option<i64> {
+    if text.is_empty() { return .None }
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return .None } }
+    .Some(std.num.parse_i64(text) ?? { return .None })
+}
+fn typed(value: str, frames: bool, now: i64) -> Option<i64> {
+    let text = value.trim().replace("−", "-")
+    let sign = text.starts_with("+") || text.starts_with("-")
+    if sign || frames {
+        let at = if sign { 1u64 } else { 0u64 }
+        if text.len() > at + 7 { return .None }
+        let n = digits(text[at..text.len()])?
+        let step = if text.starts_with("-") { -n } else { n }
+        return .Some(if frames { step } else { now + step })
+    }
+    let parts = text.replace(";", ":").replace(".", ":").split(":")
+    let n = text.len()
+    if parts.len() == 1 && n >= 5 && n <= 8 && digits(text).is_some() { parts = [text[0..n - 4].clone(),
+            text[n - 4..n - 2].clone(), text[n - 2..n].clone()] }
+    if parts.len() == 2 { parts.push("0") }
+    if parts.len() != 3 || parts[1].len() > 2 || parts[2].len() > 2 { return .None }
+    let m = digits(parts[0])?;
+    let s = digits(parts[1])?;
+    let f = digits(parts[2])?
+    if m > 6254999482459 || s >= 60 || f >= 24 { return .None }
+    let total = (m * 60 + s) * 24 + f
+    if total <= 9007199254740991 { .Some(total) } else { .None }
+}
+fn trim_value(c: yarpod.core.Cut, i: u64) -> i64 {
+    if i < 2 { return if i == 0 { c.range.start } else { c.range.end } }
+    let audio = if i < 4 { c.audio.josh } else { c.audio.ian }
+    if i % 2 == 0 { audio.stop } else { audio.start }
+}
+fn pick_edge(current: u64, act: str) -> Option<u64> {
+    if act == "edge" { return .Some(if current % 2 == 0 { current + 1 } else { current - 1 }) }
+    edge_index(act)
+}
+fn Editor.holding_trim(a: Editor) -> bool { a.held.any({ step => trim_step(step.json) }) }
+fn Editor.release_trim(mut a: Editor, key: str, mut asks: Vec<web.Ask>) {
+    let down = a.holding_trim()
+    a.held.retain { x => key != "" && x.key != key && !(key == "alt" && trim_step(x.json)) }
+    if !down || a.holding_trim() { return }
+    if a.draft.is_some() { a.schedule_trim(mut asks) }
+    if a.voice.draft.is_some() { a.schedule_voice(mut asks) }
+}
+fn audio_before(s: State, d: yarpod.core.Decision, c: yarpod.core.Cut) -> str {
+    let words: Vec<str> = []
+    for h in yarpod.core.HOSTS {
+        let audio = heard_audio(s, d, c, h)
+        words.push("${host(h)} Stop ${signed(audio.stop)}, Start ${signed(audio.start)}")
+    }
+    "Before: ${std.text.join(words," · ")} frames."
+}
+@derive(Copy, Eq) enum AudioSide { Stop, Start }
+fn audio_frame(s: State, cut: yarpod.core.Cut, side: AudioSide, restored: bool) -> Option<i64> {
+    let edges = cut_edges(s, cut, restored)?
+    .Some(if side == .Stop { edges.start } else { resume(s, edges.end) })
+}
+fn Editor.move_edge(mut a: Editor, s: State, d: yarpod.core.Decision, mut asks: Vec<web.Ask>, act: str, e: web.Event) {
+    let .Some(saved) = join_of(d) else {
+        let why = if edge_index(act).is_some() ||
+            act == "reset-audio" { "Select a cut or a bumper first." } else {
+            "Select a cut, a bumper or a recorded slot first." }
+        a.notify(mut asks, why);
+        return
+    }
+    if pick_edge(a.edge, act) is .Some(i) {
+        a.edge = i;
+        return
+    }
+    if s.marker(d.id()).is_none() {
+        a.notify(mut asks, "This cut is not in the show.");
+        return
+    }
+    let field = data(e, "field")
+    if edge_index(field) is .Some(i) { a.edge = i }
+    let live = a.timing(d).on(d);
+    let .Some(c) = join_of(live) else { return }
+    let i = a.edge;
+    let at = trim_value(c, i);
+    let stop = i % 2 == 0
+    let side: AudioSide = if stop { .Stop } else { .Start }
+    let edge = if a.restored is .Some(screen) { audio_frame(screen, saved, side, true) } else { audio_frame(s, saved,
+            side, false) }
+    let .Some(join) = edge else {
+        assert false;
+        return
+    }
+    if i >= 2 {
+        let audio = heard_audio(s, live, c, if i < 4 { .Josh } else { .Ian })
+        at = if stop { audio.stop } else { audio.start }
+    }
+    if act == "jump-field" {
+        let jump = if i >= 2 { join + at } else if d is .Segment(_) && a.restored.is_none() { join } else { a.output(s,
+                at) }
+        a.seek(s, mut asks, jump);
+        return
+    }
+    let distance: Distance = if act == "reset-audio" {
+        a.notify(mut asks, audio_before(s, live, c))
+        .Reset
+    } else { a.edge_distance(s, at, join, e, act, mut asks) ?? { return } }
+    a.adjust(s, d, i, distance, mut asks)
+}
+fn Editor.edge_distance(mut editor: Editor, state: State, at: i64, join: i64, event: web.Event, action: str,
+    mut asks: Vec<web.Ask>) -> Option<Distance> {
+    let audio = editor.edge >= 2
+    match action {
+        "trim-back" => .Some(.By(-1)),
+        "trim-forward" => .Some(.By(1)),
+        "trim-back-five" => .Some(.By(-5)),
+        "trim-forward-five" => .Some(.By(5)),
+        "change" => {
+            let to = typed(event.value, audio, at)
+            if to.is_none() || (!audio && (to ?? -1) < 0) {
+                editor.notify(mut asks, "${typed_help(audio)}.")
+                let selector = "[name=time-${EDGES[editor.edge]}]"
+                asks.push(.Reflect { selector, name: ".value", value: shown_as(audio, at) })
+                return .None
+            }
+            .Some(.To(to ?? at))
+        },
+        "nudge" | "extend" => {
+            let delta = data(event, "delta")
+            if delta != "" { return .Some(.By(std.num.parse_i64(delta) ?? 0)) }
+            let out = editor.player.out
+            if audio { return .Some(.To(out - join)) }
+            let source = if editor.restored is .Some(screen) { screen.source(out) } else { state.source(out) }
+            if source is .Some(frame) { return .Some(.To(frame)) }
+            editor.notify(mut asks, "This frame is not part of the recording. Move to a host shot.")
+            .None
+        },
+        _ => .None,
+    }
+}

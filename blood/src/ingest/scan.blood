@@ -1,0 +1,286 @@
+namespace yarpod.ingest
+
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct ListedFile {
+    pub path: str, pub size: u64, @std.Json(omit_empty) pub mtime_ms: Option<f64> = .None,
+    pub digest: Option<str> = .None,
+}
+@derive(std.Json) pub struct Piece { pub key: str, pub camera: str, pub sound: Option<str> }
+@derive(std.Json) pub struct ScannedTake {
+    pub camera: Option<str>, pub sound: Option<str>, pub pieces: Vec<Piece>, pub prepped: Option<str>,
+    pub transcript: Option<str>, pub manifest: Option<str>, pub analysis: Option<str>,
+    // Absent until recording_of has checked the join record.
+    @std.Json(omit_empty) pub away: Option<Vec<yarpod.core.Range>> = .None,
+}
+@derive(std.Json) pub struct ScannedTakes { pub josh: ScannedTake, pub ian: ScannedTake }
+pub fn ScannedTakes.of(t: ScannedTakes,
+    h: yarpod.core.Host) -> view ScannedTake { if h == .Josh { t.josh } else { t.ian } }
+@derive(std.Json) pub struct ScannedShare { pub id: str, pub path: str }
+@derive(std.Json) pub struct ScannedPart { pub id: str, pub dir: str, pub takes: ScannedTakes,
+    pub shares: Vec<ScannedShare> }
+priv fn scan_error(message: str) -> Failure { Failure { error: "ScanError", message: message.clone() } }
+priv fn label(h: yarpod.core.Host) -> str { if h == .Josh { "Josh" } else { "Ian" } }
+priv fn host_of(s: str) -> Option<yarpod.core.Host> {
+    match s {
+        "josh" => .Some(.Josh),
+        "ian" | "foz" => .Some(.Ian),
+        _ => .None
+    }
+}
+@derive(Copy, Eq) priv enum Job { Camera, Sound, Prepped, Transcript, Manifest, Analysis, Share }
+priv fn Job.label(j: Job) -> str {
+    match j {
+        .Camera => "camera",
+        .Sound => "raw sound",
+        .Prepped => "prepped take",
+        .Transcript => "transcript",
+        .Manifest => "manifest",
+        .Analysis => "analysis",
+        .Share => "share"
+    }
+}
+priv struct Role { host: yarpod.core.Host, job: Job, key: str = "" }
+priv struct Names { old: regex.Matcher, riverside: regex.Matcher, outside: regex.Matcher }
+priv fn names() -> Names fails { Failure } {
+    .{
+        old: pattern(r#"^(josh|ian|foz)-([0-9a-f]{8}-[0-9a-f-]+)(?:-cfr)?(?: \(\d+\))?\.(mp4|wav)$"#)?,
+        riverside: pattern(r#"^riverside_([^_]+)_(raw-video-cfr|raw-audio)_(?:.*_)?(\d+)(?: \(\d+\))?\.(mp4|wav)$"#)?,
+        outside: pattern(r#"(?i)^\.\./(?:.*/)?prep/pt(\d+)/(.+)$"#)?,
+    }
+}
+priv fn role_of(form: Names, relative: str) -> Option<Role> fails { Failure } {
+    let name = std.text.lower(relative)
+    if name.starts_with("kept/") {
+        let fields = name.split("/")
+        if fields.len() != 3 { return .None }
+        let who = fields[1]
+        let .Some(host) = host_of(who) else { return .None }
+        let job: Job = if fields[2] == "${who}_transcript.json" { .Transcript }
+        else if fields[2] == "${who}_manifest.json" { .Manifest }
+        else if fields[2] == "audio_analysis.toml" { .Analysis } else { return .None }
+        return .Some(Role { host, job })
+    }
+    if name.contains("/") { return .None }
+    if name.starts_with("screenshare") && name.ends_with(".mp4") { return .Some(Role { host: .Josh, job: .Share }) }
+    for who in ["josh", "ian", "foz"] {
+        let .Some(host) = host_of(who) else { continue }
+        if name == "$who.mp4" { return .Some(Role { host, job: .Camera }) }
+        if name == "$who.wav" { return .Some(Role { host, job: .Sound }) }
+        if name == "${who}_prepped.mov" { return .Some(Role { host, job: .Prepped }) }
+    }
+    if !name.ends_with(".mp4") && !name.ends_with(".wav") { return .None }
+    let job: Job = if name.ends_with(".mp4") { .Camera } else { .Sound }
+    if form.old.captures(name) is .Some(m) {
+        let .Some(host) = host_of(m.text(name, 1) ?? "") else {
+            assert false;
+            return .None
+        }
+        return .Some(Role { host, job, key: m.text(name, 2) ?? "" })
+    }
+    if !name.starts_with("riverside_") { return .None }
+    if form.riverside.captures(name) is .Some(m) && (m.text(name, 2) == .Some("raw-audio")) == (job == .Sound) {
+        let who = m.text(name, 1) ?? ""
+        let .Some(host) = host_of(who) else { fail scan_error(
+                "$relative: \"$who\" is neither Josh nor Ian (ian or foz)") }
+        return .Some(Role { host, job, key: m.text(name, 3) ?? "" })
+    }
+    fail scan_error(
+        "$relative: not a Riverside download yarpod knows. It reads raw-video-cfr .mp4 and raw-audio .wav files; a screen share is to be named screenshare….mp4")
+}
+// Numeric, case-insensitive English order, with punctuation before digits.
+priv fn weight(b: u8) -> u64 {
+    let punctuation = r#" _-,;:!?.'"()[]{}@*/\&#%`^+<=>|~$"#
+    for i in 0..punctuation.len() { if punctuation.byte(i) == b { return i } }
+    std.text.ascii_lower(b).to_u64() + 64
+}
+priv fn digit_end(s: str, i: u64) -> u64 {
+    let end = i
+    while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+    end
+}
+priv fn natural(a: str, b: str) -> std.Ordering {
+    let i = 0u64
+    let j = 0u64
+    while i < a.len() && j < b.len() {
+        if std.text.is_ascii_digit(a.byte(i)) && std.text.is_ascii_digit(b.byte(j)) {
+            let stop = digit_end(a, i)
+            let end = digit_end(b, j)
+            while i < stop && a.byte(i) == 48 { i += 1 }
+            while j < end && b.byte(j) == 48 { j += 1 }
+            if stop - i != end - j { return (stop - i).cmp(end - j) }
+            let order = a[i..stop].cmp(b[j..end])
+            if order != .Equal { return order }
+            i = stop
+            j = end
+        } else {
+            let order = weight(a.byte(i)).cmp(weight(b.byte(j)))
+            if order != .Equal { return order }
+            i += 1
+            j += 1
+        }
+    }
+    (a.len() - i).cmp(b.len() - j)
+}
+priv struct Found { file: ListedFile, role: Role, prep: bool }
+// Prefer the shortest name for each duplicate. Only a non-null digest
+// proves two same-size files are copies of one recording.
+priv fn candidates(found: Vec<Found>, host: yarpod.core.Host, job: Job, prep: bool) -> Vec<Found> {
+    let matches = found.filter { f => f.role.job == job && f.role.host == host && f.prep == prep }
+    matches.sort_by { a, b =>
+        let n = utf16_len(a.file.path).cmp(utf16_len(b.file.path))
+        if n == .Equal { natural(a.file.path, b.file.path) } else { n }
+    }
+    let kept: Vec<Found> = []
+    for f in move matches {
+        if f.file.digest.is_some() && kept.any({ x => x.file.size == f.file.size &&
+                x.file.digest == f.file.digest }) { continue }
+        kept.push(f)
+    }
+    kept
+}
+priv fn paths(files: Vec<Found>) -> Vec<str> { files.map { f => f.file.path.clone() } }
+priv fn one(files: Vec<Found>, id: str) -> Option<str> fails { Failure } {
+    if files.is_empty() { return .None }
+    if files.len() > 1 {
+        let names = std.text.join(paths(files), " and ")
+        let role = files[0].role
+        fail scan_error("$id: $names are both ${label(role.host)}'s ${role.job.label()} and differ")
+    }
+    .Some(files[0].file.path.clone())
+}
+priv fn keys(files: Vec<Found>) -> u64 {
+    let seen = Set.new<str>()
+    for f in files { let _ = seen.insert(f.role.key.clone()) }
+    seen.len()
+}
+priv fn pieces_of(where: str, cameras: Vec<Found>, sounds: Vec<Found>) -> Vec<Piece> fails { Failure } {
+    if cameras.len() == 1 && sounds.len() == 1 {
+        let a = cameras[0]
+        let b = sounds[0]
+        if a.role.key != "" && b.role.key != "" && a.role.key != b.role.key {
+            fail scan_error(
+                "$where: ${a.file.path} and ${b.file.path} carry different numbers, so the sound is of another recording")
+        }
+    }
+    if cameras.len() < 2 || keys(cameras) != cameras.len() { return [] }
+    if cameras.len() > 2 {
+        let names = std.text.join(paths(cameras), ", ")
+        fail scan_error(
+            "$where is in ${cameras.len()} files ($names): yarpod can place the first and the last, not one in the middle")
+    }
+    let pieces: Vec<Piece> = []
+    let paired = 0u64
+    for c in cameras {
+        let own = sounds.filter { s => s.role.key == c.role.key }
+        let sound: Option<str> = if own.len() == 1 {
+            paired += 1;
+            .Some(own[0].file.path.clone())
+        } else { .None }
+        pieces.push(Piece { key: c.role.key.clone(), camera: c.file.path.clone(), sound })
+    }
+    if paired != sounds.len() || (paired != 0 && paired != pieces.len()) {
+        let files = paths(cameras)
+        files.append_cloned(paths(sounds))
+        let names = std.text.join(files, ", ")
+        fail scan_error("$where is in two files, and their sounds do not pair with them by number: $names")
+    }
+    pieces
+}
+priv fn scanned_take(id: str, found: Vec<Found>, host: yarpod.core.Host) -> ScannedTake fails { Failure } {
+    // Never mix podio's kept files from different runs. An owner's own
+    // prepped take is whole even if the raw recording came in pieces.
+    let prep = one(candidates(found, host, .Prepped, false), id)?.is_none()
+    let cameras = candidates(found, host, .Camera, false)
+    let sounds = candidates(found, host, .Sound, false)
+    let pieces = if prep { pieces_of("$id: ${label(host)}'s recording", cameras, sounds)? } else { [] }
+    let camera: Option<str> = if !pieces.is_empty() || (!prep && keys(cameras) > 1) { .None } else { one(cameras, id)? }
+    let sound: Option<str> = if !pieces.is_empty() || (!prep && keys(sounds) > 1) { .None } else { one(sounds, id)? }
+    .{ camera, sound, pieces, prepped: one(candidates(found, host, .Prepped, prep), id)?,
+        transcript: one(candidates(found, host, .Transcript, prep), id)?, manifest: one(candidates(found, host,
+            .Manifest, prep), id)?,
+        analysis: one(candidates(found, host, .Analysis, prep), id)? }
+}
+priv fn scan_part(form: Names, id: str, dir: str, files: Vec<ListedFile>) -> ScannedPart fails { Failure } {
+    let prefix = if dir == "" { "" } else { "$dir/" }
+    let prep_prefix = "${prefix}yarpod/prep/"
+    let found: Vec<Found> = []
+    for outside in [false, true] {
+        for f in files {
+            let p = f.path
+            let prep = outside || p.starts_with(prep_prefix)
+            let relative = if form.outside.captures(p) is .Some(m) {
+                if !outside { continue }
+                let part = std.num.parse_u64(m.text(p, 1) ?? "") ?? continue
+                if "pt$part" != id { continue }
+                m.text(p, 2) ?? ""
+            } else {
+                if outside || !p.starts_with(prefix) { continue }
+                let at = if prep { prep_prefix.len() } else { prefix.len() }
+                p[at..p.len()].clone()
+            }
+            let .Some(role) = role_of(form, relative)? else { continue }
+            found.push(Found { file: f.clone(), role, prep })
+        }
+    }
+    let takes = ScannedTakes { josh: scanned_take(id, found, .Josh)?, ian: scanned_take(id, found, .Ian)? }
+    for host in yarpod.core.HOSTS {
+        let t = takes.of(host)
+        if t.camera.is_none() && t.prepped.is_none() && t.pieces.is_empty() {
+            let names = if host == .Ian { "ian.mp4 or foz.mp4" } else { "josh.mp4" }
+            let place = if dir == "" { "the folder" } else { dir.clone() }
+            fail scan_error("$id is missing ${label(host)}: no camera file ($names) in $place")
+        }
+    }
+    let screens = candidates(found, .Josh, .Share, false)
+    screens.sort_by { a, b => natural(a.file.path, b.file.path) }
+    let shares = screens.map { s =>
+        let p = s.file.path
+        ScannedShare { id: p[prefix.len()..p.len() - 4].clone(), path: p.clone() }
+    }
+    .{ id: id.clone(), dir: dir.clone(), takes, shares }
+}
+priv fn part_number(dir: str) -> Option<u64> {
+    if !std.text.ascii_lower_str(dir).starts_with("pt") || !digits(dir[2..dir.len()]) { return .None }
+    .Some(std.num.parse_u64(dir[2..dir.len()]) ?? return .None)
+}
+pub fn scan(files: Vec<ListedFile>) -> Vec<ScannedPart> fails { Failure } {
+    let form = names()?
+    let dirs = Map.new<u64, str>()
+    let flat: Option<str> = .None
+    for f in files {
+        if form.outside.captures(f.path).is_some() { continue }
+        if (try f.path.find("/")) is .Ok(at) && part_number(f.path[0..at]) is .Some(n) {
+            let dir = f.path[0..at]
+            if dirs.get_view(n) is .Some(other) && other != dir { fail scan_error("$other and $dir are both part $n") }
+            dirs.insert(n, dir.clone())
+        } else if role_of(form, f.path)?.is_some() && flat.is_none() { flat = .Some(f.path.clone()) }
+    }
+    if flat is .Some(file) {
+        if dirs.len() > 0 {
+            let places = std.text.join(dirs.values_view().to_vec(), ", ")
+            fail scan_error(
+                "recording files both in the folder itself ($file) and in $places: an episode is flat or in parts, not both")
+        }
+        return [scan_part(form, "pt1", "", files)?]
+    }
+    if dirs.len() == 0 { fail scan_error("no recording found: no josh.mp4, and no pt1, pt2, ... folders") }
+    let numbers = dirs.keys_view().to_vec()
+    numbers.sort()
+    let parts: Vec<ScannedPart> = []
+    for n in numbers { parts.push(scan_part(form, "pt$n", dirs.get(n) ?? "", files)?) }
+    parts
+}
+pub fn files_of(part: ScannedPart) -> Vec<str> {
+    let files = part.shares.map { s => s.path.clone() }
+    for host in yarpod.core.HOSTS {
+        let t = part.takes.of(host)
+        for p in [t.camera.clone(), t.sound.clone(), t.prepped.clone(), t.transcript.clone(), t.manifest.clone(),
+            t.analysis.clone()] {
+            if p is .Some(path) { files.push(path.clone()) }
+        }
+        for piece in t.pieces {
+            files.push(piece.camera.clone())
+            if piece.sound is .Some(p) { files.push(p.clone()) }
+        }
+    }
+    files
+}

@@ -1,0 +1,109 @@
+namespace yarpod.assist
+
+pub const SCORE_TOLERANCE_FRAMES: i64 = 48
+// The only decision fields that matter when comparing edits. A segment is
+// represented by its mark twice, not by the gap that its video fills.
+priv struct Entry {
+    base: yarpod.core.Base, range: yarpod.core.Range, title: str = "", certainty: str = "",
+}
+priv struct Edit {
+    show: Option<Entry> = .None, cold: Option<Entry> = .None, cuts: Vec<Entry> = [], segments: Vec<Entry> = [],
+}
+priv fn edit_of(decisions: Vec<yarpod.core.Decision>) -> Edit {
+    let edit = Edit {}
+    for d in decisions {
+        match d {
+            .Show(x) if edit.show.is_none() => edit.show = .Some(Entry { base: x.base.clone(), range: x.range }),
+            .ColdOpen(x) if edit.cold.is_none() => edit.cold = .Some(Entry { base: x.base.clone(), range: x.range }),
+            .Segment(s) => edit.segments.push(Entry { base: s.base.clone(), range: yarpod.core.range(s.at, s.at),
+                title: s.title.clone() }),
+            .Cut(c) => edit.cuts.push(Entry { base: c.base.clone(), range: c.range,
+                certainty: if c.certainty == .Certain { "certain" } else { "judgment" } }),
+            _ => (),
+        }
+    }
+    edit
+}
+@derive(Copy, Eq) priv enum Pairing { Segments, Cuts, Score }
+priv fn distance(a: Entry, b: Entry, mode: Pairing) -> Option<i64> {
+    let start = (a.range.start - b.range.start).abs()
+    let end = (a.range.end - b.range.end).abs()
+    if mode == .Segments && start <= 60 * 24 { return .Some(start) }
+    if mode == .Cuts && a.range.overlaps(b.range) { return .Some(start + end) }
+    let farthest = std.num.max(start, end)
+    if mode == .Score && farthest <= SCORE_TOLERANCE_FRAMES { return .Some(farthest) }
+    .None
+}
+@derive(Copy) priv struct Candidate { i: u64, j: u64, d: i64 }
+priv struct Pairs { both: Vec<(u64, u64)> = [], removed: Vec<u64> = [], added: Vec<u64> = [] }
+priv fn pair(a: Vec<Entry>, b: Vec<Entry>, mode: Pairing) -> Pairs {
+    let result = Pairs {}
+    let left = Vec.filled<bool>(a.len(), true)
+    let right = Vec.filled<bool>(b.len(), true)
+    if mode != .Score {
+        for i in 0..a.len() {
+            for j in 0..b.len() {
+                if right[j] && a[i].base.id == b[j].base.id {
+                    result.both.push((i, j))
+                    left[i] = false
+                    right[j] = false
+                    break
+                }
+            }
+        }
+    }
+    let candidates: Vec<Candidate> = []
+    for i in 0..a.len() {
+        if !left[i] { continue }
+        for j in 0..b.len() {
+            if right[j] && distance(a[i], b[j], mode) is .Some(d) { candidates.push(Candidate { i, j, d }) }
+        }
+    }
+    // Stable sort keeps ties in source order. Each match consumes both ends.
+    candidates.sort_by_key { c => c.d }
+    for c in candidates {
+        if !left[c.i] || !right[c.j] { continue }
+        result.both.push((c.i, c.j))
+        left[c.i] = false
+        right[c.j] = false
+    }
+    for i in 0..a.len() { if left[i] { result.removed.push(i) } }
+    for j in 0..b.len() { if right[j] { result.added.push(j) } }
+    result
+}
+@derive(Copy, std.Json) pub struct Tally { pub matched: u64, pub missing: u64, pub extra: u64 }
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Score {
+    pub cuts: Tally, pub segments: Tally, pub show_start_frames: i64, pub show_end_frames: i64,
+    pub cold_open: std.json.Value,
+}
+priv fn tally(a: Vec<Entry>, b: Vec<Entry>) -> Tally {
+    let pairs = pair(a, b, .Score)
+    .{ matched: pairs.both.len(), missing: pairs.added.len(), extra: pairs.removed.len() }
+}
+pub fn score_of(proposed: Vec<yarpod.core.Decision>, accepted: Vec<yarpod.core.Decision>) -> Score fails { Failure } {
+    let a = edit_of(proposed)
+    let b = edit_of(accepted)
+    let .Some(first) = a.show else { fail problem("Cannot score decisions without a show") }
+    let .Some(last) = b.show else { fail problem("Cannot score decisions without a show") }
+    let cold_open = if a.cold is .Some(x) && b.cold is .Some(y) {
+        record([("startFrames", json(x.range.start - y.range.start)), ("endFrames", json(x.range.end - y.range.end))])
+    } else if b.cold.is_some() { std.json.Value.Str("missing") } else if a.cold
+        .is_some() { std.json.Value.Str("extra") } else { std.json.Value.Str("none") }
+    .{ cuts: tally(a.cuts, b.cuts), segments: tally(a.segments, b.segments),
+        show_start_frames: first.range.start - last.range.start,
+        show_end_frames: first.range.end - last.range.end, cold_open }
+}
+priv fn tally_line(name: str, t: Tally) -> str { "$name: ${t.matched} matched, ${t.missing} missing, ${t.extra} extra" }
+priv fn delta(frames: i64) -> str {
+    let prefix = if frames >= 0 { "+" } else { "" }
+    "$prefix${fixed(yarpod.core.frame_to_seconds(frames),2)} s"
+}
+pub fn score_lines(score: Score) -> Vec<str> fails { Failure } {
+    let cold = if score.cold_open is .Str(name) { name.clone() } else {
+        let start = decode<i64>(field(score.cold_open, "startFrames"))?
+        let end = decode<i64>(field(score.cold_open, "endFrames"))?
+        "start ${delta(start)}, end ${delta(end)}"
+    }
+    [tally_line("cuts", score.cuts), tally_line("segments", score.segments),
+        "show: start ${delta(score.show_start_frames)}, end ${delta(score.show_end_frames)}", "cold open: $cold"]
+}

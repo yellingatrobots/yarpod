@@ -1,0 +1,100 @@
+namespace yarpod.server
+
+priv struct Trimmed {
+    decisions: Vec<std.json.Value> = [], trims: Vec<std.json.Value> = [], messages: Vec<str> = [],
+}
+priv fn trim_to_episode(saved: Vec<std.json.Value>, frames: i64) -> Trimmed {
+    let result = Trimmed {}
+    for item in saved {
+        let r = field(item, "range")
+        if !field(item, "id").is_str() || field(r, "start").as_i64().is_none() || field(r, "end").as_i64().is_none() ||
+            number(r, "end") <= frames {
+            result.decisions.push(item.clone());
+            continue
+        }
+        let start = number(r, "start")
+        let end = number(r, "end")
+        let kind = if field(item, "kind").is_str() { text(item, "kind") } else { "decision" }
+        let what = "yarpod: $kind \"${text(item,"id")}\" (frames $start..$end)"
+        let trim = obj([("id", field(item, "id")), ("kind", .Str(kind.clone())), ("from",
+                json(yarpod.core.Range { start, end }))])
+        if start >= frames {
+            result.trims.push(trim)
+            result.messages.push("$what lay past the end of the episode at $frames: dropped")
+            continue
+        }
+        let to = json(yarpod.core.Range { start, end: frames })
+        let next = patch(item, obj([("range", to.clone())]))
+        let pulls: Vec<std.json.Value> = []
+        let messages: Vec<str> = []
+        if kind == "cut" && has(item, "audio") {
+            let audio = field(item, "audio")
+            for host in ["josh", "ian"] {
+                let was = field(audio, host)
+                let .Some(stop) = field(was, "in").as_i64() else { continue }
+                let .Some(begin) = field(was, "out").as_i64() else { continue }
+                let c = yarpod.core.CutAudio { stop, start: begin }
+                if stop > begin || yarpod.core.cut_audio_inside(c, end - start) != c { continue }
+                let cut = yarpod.core.cut_audio_inside(c, frames - start)
+                if c == cut { continue }
+                for edge in ["in", "out"] {
+                    let before = number(was, edge)
+                    let after = number(json(cut), edge)
+                    if before == after { continue }
+                    messages.push("$host $edge $before to $after")
+                    pulls.push(obj([("host", .Str(host.clone())), ("edge", .Str(edge.clone())), ("from", json(before)),
+                        ("to", json(after))]))
+                }
+                audio = patch(audio, obj([(host.clone(), patch(was, json(cut)))]))
+            }
+            next = patch(next, obj([("audio", audio)]))
+        }
+        let suffix = if messages
+            .is_empty() { "" } else { ", its audio pulled inside it: ${std.text.join(messages,", ")}" }
+        result.messages
+            .push(
+            "$what reached ${end-frames} frame(s) past the end of the episode at $frames: trimmed to $start..$frames$suffix")
+        result.trims.push(patch(trim, obj([("to", to), ("audio", json(pulls))])))
+        result.decisions.push(next)
+    }
+    result
+}
+priv fn fit_saved(o: Options, mut store: Store, saved: Vec<std.json.Value>) -> Decisions needs { http.Client,
+    std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let error = try {
+        let ds = parse(o, saved)?
+        store.adopt(ds.wire)?
+        return ds
+    } catch {
+        Failure { status: 422, message,
+            .. } => problem("the decisions saved in ${store.dir} do not fit the episode: $message"),
+        _ => ?
+    }
+    let fit = trim_to_episode(saved, o.episode.frames)
+    if fit.trims.is_empty() { fail error }
+    let decisions = try { parse(o, fit.decisions)? } catch {
+        Failure { status: 422, .. } => fail error,
+        _ => ?
+    }
+    let ops: Vec<yarpod.core.DecisionOp> = []
+    let trimmed: Vec<std.json.Value> = []
+    let dropped: Vec<std.json.Value> = []
+    for t in fit.trims {
+        let id = text(t, "id")
+        if has(t, "to") {
+            let .Some(d) = find(decisions.wire, id) else { fail problem("the trimmed decision $id is gone") }
+            ops.push(.Put(d));
+            trimmed.push(t.clone())
+        } else {
+            ops.push(.Remove(id));
+            dropped.push(t.clone())
+        }
+    }
+    store.commit(decisions.wire, ops, .Null)?
+    let event = obj([("type", .Str("decisions-trimmed")), ("revision", json(store.revision)), ("frames",
+            json(o.episode.frames)), ("trimmed", json(trimmed)), ("dropped", json(dropped))])
+    store.record([event])?
+    for message in fit.messages { std.sys.Stdio.eprintln(message) }
+    store.saved = .Some(decisions.wire.clone())
+    decisions
+}

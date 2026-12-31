@@ -1,0 +1,104 @@
+namespace yarpod.assist
+
+// Keep declaration order in both properties and required: the actual
+// schema text is handed to all three programs, and is part of the trace.
+priv fn record(fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    for item in fields {
+        keys.push(item.0.clone());
+        values.push(item.1.clone())
+    }
+    .Object { keys, values }
+}
+priv fn keys_of(v: std.json.Value) -> Vec<str> {
+    if v is .Object { keys, .. } { keys.view_of().to_vec() } else { [] }
+}
+pub fn object(properties: std.json.Value) -> std.json.Value {
+    record([("type", .Str("object")), ("properties", properties.clone()), ("required", json(keys_of(properties))),
+        ("additionalProperties", .Bool(false))])
+}
+priv fn schema(fields: Vec<(str, std.json.Value)>) -> std.json.Value { object(record(fields)) }
+priv fn array_of(item: std.json.Value) -> std.json.Value { record([("type", .Str("array")), ("items", item.clone())]) }
+priv fn string_type() -> std.json.Value { record([("type", .Str("string"))]) }
+priv fn integer_type() -> std.json.Value { record([("type", .Str("integer"))]) }
+priv fn number_type() -> std.json.Value { record([("type", .Str("number"))]) }
+@derive(Copy, Eq) priv enum Kind { Object, Array, String, Number, Integer, Boolean, Null, Unknown }
+priv fn kind(s: std.json.Value) -> Kind {
+    match text(s, "type") {
+        "object" => .Object,
+        "array" => .Array,
+        "string" => .String,
+        "number" => .Number,
+        "integer" => .Integer,
+        "boolean" => .Boolean,
+        "null" => .Null,
+        _ => .Unknown,
+    }
+}
+pub fn check_schema(s: std.json.Value) fails { Failure } {
+    let allowed: Vec<str> = ["type"]
+    match kind(s) {
+        .Object => {
+            allowed.append_cloned(["properties", "required", "additionalProperties"])
+            let properties = field(s, "properties")
+            let fields = keys_of(properties)
+            let required = decode<Vec<str>>(field(s, "required"))?
+            if fields.any({ k => !required.contains(k) }) || required.any({ k => !fields.contains(k) }) {
+                fail problem("Schema must require all and only its declared properties")
+            }
+            for k in fields { check_schema(field(properties, k))? }
+        },
+        .Array => {
+            allowed.push("items");
+            check_schema(field(s, "items"))?
+        },
+        .String => allowed.push("enum"),
+        _ => (),
+    }
+    for key in keys_of(s) { if !allowed.contains(key) { fail problem("Unsupported schema keyword: $key") } }
+}
+pub fn check_answer(value: std.json.Value, s: std.json.Value, path: str) fails { Failure } {
+    if s.is_null() { return }
+    match kind(s) {
+        .Object if value.is_object() => {
+            let properties = field(s, "properties")
+            for key in keys_of(properties) {
+                let .Some(child) = value.get_view(key) else { fail problem("Answer fails schema: missing $path.$key") }
+                check_answer(child, field(properties, key), "$path.$key")?
+            }
+            if s.get_view("additionalProperties") is .Some(.Bool(false)) {
+                for key in keys_of(value) {
+                    if properties.get_view(key).is_none() { fail problem("Answer fails schema: unexpected $path.$key") }
+                }
+            }
+            return
+        },
+        .Array => {
+            if value is .List(items) {
+                let item = field(s, "items")
+                for i in 0..items.len() { check_answer(items.get(i), item, "$path[$i]")? }
+                return
+            }
+        },
+        .String => {
+            if value is .Str(v) {
+                if s.get_view("enum") is .Some(choices) {
+                    let names = decode<Vec<str>>(choices)?
+                    if !names.contains(v) {
+                        let expected = std.text.join(names, ", ")
+                        fail problem("Answer fails schema at $path: expected one of $expected")
+                    }
+                }
+                return
+            }
+        },
+        .Integer => { if value.as_f64() is .Some(n) && n.is_finite() && n.floor() == n { return } },
+        .Number => { if value.as_f64() is .Some(n) && n.is_finite() { return } },
+        .Boolean if value.is_bool() => return,
+        .Null if value.is_null() => return,
+        _ => (),
+    }
+    let expected = text(s, "type")
+    fail problem("Answer fails schema at $path: expected $expected")
+}

@@ -1,0 +1,175 @@
+namespace editor
+
+// Keep the job and model with each playable take, not its changing tile
+// number. A comparison belongs to the slot that opened it.
+struct Film { job: str, model: str, path: str, poster: str, caption: str, number: u64, index: u64, selected: bool }
+struct Cinema {
+    films: Vec<Film> = [], index: u64 = 0, owner: str = "", open: bool = false, count: i64 = 0,
+    results: Vec<VideoResult> = [], columns: str = "", saving: Option<u64> = .None, serial: u64 = 0,
+    film_id: u64 = 0,
+    waiting: Vec<u64> = [], playable: Vec<u64> = [], disabled: bool = false,
+}
+fn Cinema.draw(c: Cinema, origin: str, mut nodes: Vec<web.Node>) {
+    nodes.push(prop("#results", "hidden", "${c.columns==""}"));
+    nodes.push(html("#comparisons", c.columns))
+    nodes.push(prop("#replay", "disabled", "${c.disabled}"))
+    if c.films.is_empty() { return }
+    let film = c.films[c.index]
+    let video = bind("#large video").prop("hidden", "false").with("poster", "$origin${file_url(film.poster)}")
+    if c.open { video = video.with("src", "$origin${file_url(film.path)}") }
+    nodes.push(.El(move video));
+    nodes.push(prop("#large img", "hidden", "true"))
+    nodes.push(text("#large small", "${c.index+1} / ${c.films.len()}"));
+    nodes.push(text("#large .style", film.caption))
+    nodes.push(.El(bind("#large .use").prop("textContent",
+        if film.selected { "In the show" } else { "Pick ${film.number}" }).prop("disabled", "${film.selected}")))
+    nodes.push(prop("#large .like", "hidden", "true"));
+    nodes.push(prop("#large form input", "value", "${c.count}"))
+    nodes.push(.El(bind("#large .alter").with("aria-expanded", "false").prop("hidden", "true")))
+    nodes.push(prop("#large form", "hidden", "true"))
+}
+fn Cinema.stop(mut c: Cinema) {
+    c.serial += 1;
+    c.results = [];
+    c.columns = "";
+    c.saving = .None;
+    c.waiting = [];
+    c.playable = []
+}
+fn hover(e: web.Event, mut asks: Vec<web.Ask>) {
+    if e.path.is_empty() || e.path[0].tag != "video" || !inside(e, "videos") { return }
+    let .Some(tile) = e.path.find({ t => t.css == "still" }) else { return }
+    let selector = quoted("#videos .still:nth-child(${tile.index+1}) video")
+    if e.msg == "mouseover" { ask(mut asks, "playMedia", "{\"selector\":$selector,\"muted\":true,\"rewind\":false}",
+            "hovered") }
+    else { ask(mut asks, "pauseMedia", selector) }
+}
+fn column(i: u64) -> str { "#comparisons > div:nth-child(${i+1})" }
+fn enable_take(mut asks: Vec<web.Ask>, i: u64, on: bool) {
+    asks.push(.Reflect { selector: "${column(i)} button", name: ".disabled", value: "${!on}" })
+}
+// Change just this column. Rebuilding the group here would reload every
+// video, including those that are ready and already playing.
+fn Editor.can_play(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) {
+    let parts = e.msg.split(":")
+    if parts.len() != 3 || parts[1] != "${a.cinema.serial}" { return }
+    let i = std.num.parse_u64(parts[2]) ?? { return }
+    if !a.cinema.waiting.contains(i) { return }
+    a.cinema.waiting.retain { x => x != i }
+    if e.ok {
+        a.cinema.playable.push(i);
+        enable_take(mut asks, i, true)
+    }
+    else {
+        asks.push(.Reflect { selector: "${column(i)} video", name: ".outerHTML", value: "Cannot play this result" })
+        a.notify(mut asks, "Cannot play a bake-off result")
+    }
+    if a.cinema.waiting.is_empty() && !a.cinema.playable.is_empty() {
+        a.cinema.disabled = false;
+        a.cinema.replay(mut asks)
+    }
+}
+fn Cinema.replay(c: Cinema, mut asks: Vec<web.Ask>) {
+    if c.disabled || c.columns == "" { return }
+    ask(mut asks, "playMedia", "{\"selector\":\"#comparisons video\",\"muted\":true,\"rewind\":true}",
+        "together:${c.serial}")
+}
+fn Editor.compare_movies(mut a: Editor, mut p: yarpod.core.Place, job: str, mut asks: Vec<web.Ask>) {
+    let .Some(bake) = a.slots.videos.bakeoffs.find({ run => run.job == job && (run.slot ?? "") == a.current }) else {
+        a.notify(mut asks, "That bake-off is no longer there.");
+        return
+    }
+    let columns = "";
+    let results = bake.results.clone()
+    a.cinema.stop();
+    a.cinema.disabled = true
+    for i in 0..results.len() {
+        let entry = results[i];
+        let id = entry.model
+        let model = if a.slots.models
+            .find({ m => m.id == id }) is .Some(m) { "<b>${esc(m.name)}</b>${m.chip()}" } else { esc(id) }
+        columns.push("<div>$model")
+        if entry.media is .Some(media) {
+            let file = file_url(media.path)
+            columns
+                .push(
+                "<video playsinline loop src=\"$file\"></video><button class='primary' disabled>Use this video</button>")
+            a.cinema.waiting.push(i)
+            ask(mut asks, "mediaReady", "{\"selector\":\"${column(i)} video\",\"muted\":true}",
+                "canplay:${a.cinema.serial}:$i")
+        } else { columns.push("<p>${entry.failure()}</p>") }
+        columns.push("</div>")
+    }
+    a.cinema.owner = a.current.clone();
+    a.cinema.results = move results;
+    a.cinema.columns = move columns
+    a.slots.picker = false;
+    p.open.panel = .None
+}
+fn Editor.use_take(mut editor: Editor, state: State, index: u64, mut asks: Vec<web.Ask>) {
+    if !editor.cinema.playable.contains(index) { return }
+    let .Some(decision) = state.decision(editor.cinema.owner) else {
+        editor.notify(mut asks, "That slot is no longer there.")
+        return
+    }
+    let .Some(old) = decision.slot() else { return }
+    let slot = old.to_owned()
+    let .Some(file) = editor.cinema.results[index].media.clone() else {
+        editor.notify(mut asks, "Cannot play a bake-off result")
+        return
+    }
+    slot.video = .Some(move file)
+    editor.cinema.saving = .Some(index)
+    enable_take(mut asks, index, false)
+    editor.commit(state, mut asks, [.Put(decision.with_slot(move slot))])
+}
+fn Editor.cinema_action(mut a: Editor, s: State, mut p: yarpod.core.Place, e: web.Event, act: str,
+    mut asks: Vec<web.Ask>) {
+    if act == "compare" {
+        a.compare_movies(mut p, data(e, "job"), mut asks)
+        return
+    }
+    if act == "replay" {
+        a.cinema.replay(mut asks);
+        return
+    }
+    if act == "use-video" {
+        if !a.saving && e.path.len() >= 2 { a.use_take(s, e.path[1].index, mut asks) }
+        return
+    }
+    if act == "large" {
+        let .Some(d) = s.decision(a.current) else { return };
+        let .Some(slot) = slotted(d) else { return }
+        let .Some(tile) = e.path.find({ t => t.css == "still" }) else { return }
+        let films = a.movies(d, slot).films
+        let .Some(i) = films.find_index({ f => f.index == tile.index }) else { return }
+        a.gallery.large = [];
+        a.cinema.films = move films;
+        a.cinema.index = i;
+        a.cinema.count = p.preferences.stills_count
+        a.cinema.owner = a.current.clone();
+        a.cinema.open = true;
+        a.dialog = "large"
+        asks.push(.Call { id: "large", method: "showModal" })
+    } else if photo_index(act, a.cinema.index, a.cinema.films.len()) is .Some(index) {
+        a.cinema.index = index
+    } else {
+        if !(act is "use" | "close" | "escape") { return }
+        a.dialog = "";
+        a.cinema.open = false;
+        a.cinema.film_id += 1
+        ask(mut asks, "pauseMedia", quoted("#large video"));
+        asks.push(.Call { id: "large", method: "close" })
+        if act == "use" {
+            let film = a.cinema.films[a.cinema.index]
+            let model = if film.model == "" { "" } else { ",\"model\":${quoted(film.model)}" }
+            request(mut asks, "/api/slots/${encoded(a.cinema.owner)}/pick", "picked-movie",
+                "{\"job\":${quoted(film.job)}$model}")
+        }
+        return
+    }
+    a.player.pause(mut asks);
+    a.cinema.film_id += 1
+    ask(mut asks, "playMedia", "{\"selector\":\"#large video\",\"muted\":false,\"rewind\":false}",
+        "film:${a.cinema.film_id}")
+}

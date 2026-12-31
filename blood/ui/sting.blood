@@ -1,0 +1,192 @@
+namespace editor
+
+// H chooses by the picture on the preview clock first. A selected bumper
+// can still be heard under the following conversation. The row, unlike H,
+// never edits a different bumper.
+@derive(Copy) struct FirstPart { start: i64, most: i64 }
+fn first_part(s: State, id: str) -> Option<FirstPart> {
+    for sound in s.timeline.sounds {
+        if sound.role != .Music || sound.decision != .Some(id.clone()) { continue }
+        let .File { media, start } = sound.source else {
+            assert false;
+            return .None
+        }
+        return .Some(.{ start: sound.out.start, most: media.frames - start })
+    }
+    .None
+}
+fn plays_at(s: State, id: str, frame: i64) -> bool {
+    s.timeline.sounds.any({ x => x.decision == .Some(id.clone()) && x.role is .Music | .Sting &&
+            x.out.contains(frame) })
+}
+fn bumper_at(s: State, selection: str, frame: i64) -> Option<yarpod.core.Segment> {
+    if s.shot(frame) is .Some(shot) && shot.decision is .Some(id) &&
+        s.decision(id) is .Some(.Segment(x)) { return .Some(x.clone()) }
+    if s.decision(selection) is .Some(.Segment(x)) && plays_at(s, selection, frame) { return .Some(x.clone()) }
+    .None
+}
+fn sting_refusal(frames: i64, part: Option<FirstPart>) -> Option<str> {
+    if frames < yarpod.core.MUSIC_HEAD_FRAMES_MIN { return .Some(
+            "The sting must land at least ${tc(yarpod.core.MUSIC_HEAD_FRAMES_MIN)} into the bumper.") }
+    if part is .Some(p) &&
+        frames > p.most { return .Some("The first part can play for only ${tc(p.most)}. Move the sting earlier.") }
+    .None
+}
+fn with_sting(x: yarpod.core.Segment, frames: i64) -> yarpod.core.Decision {
+    let next = x.clone();
+    next.slot.music_head_frames = frames;
+    .Segment(next)
+}
+const ALREADY_STING: str = "The sting is already at the playhead."
+const RECORDING_STING: str = "Finish the recording before moving the sting."
+struct StingDraft { id: str, base: i64, frames: i64 }
+struct StingNotice { selected: str, id: str, frames: i64 }
+struct Sting {
+    draft: Option<StingDraft> = .None, sent: Option<i64> = .None, serial: u64 = 0, waits: u64 = 0,
+    notice: Option<StingNotice> = .None, key: bool = false,
+}
+fn Editor.sting_at(mut a: Editor, s: State, mut asks: Vec<web.Ask>) -> Option<yarpod.core.Decision> {
+    let at = a.player.out
+    let .Some(x) = bumper_at(s, a.current, at) else {
+        a.notify(mut asks, "Move the playhead into the bumper.");
+        return .None
+    }
+    let .Some(part) = first_part(s, x.base.id) else {
+        assert false;
+        return .None
+    }
+    let frames = at - part.start
+    if sting_refusal(frames, .Some(part)) is .Some(why) {
+        a.notify(mut asks, why);
+        return .None
+    }
+    if frames == x.slot.music_head_frames {
+        a.notify(mut asks, ALREADY_STING);
+        return .None
+    }
+    a.sting.notice = .Some(.{ selected: a.current.clone(), id: x.base.id.clone(), frames })
+    .Some(with_sting(x, frames))
+}
+fn Editor.sting_accepted(mut a: Editor, mut asks: Vec<web.Ask>, accepted: bool) {
+    let .Some(note) = a.sting.notice.take() else { return }
+    if accepted && a.voice.phase == "" && a.current == note.selected && a.state is .Some(s) &&
+        s.decision(note.id) is .Some(.Segment(x)) && x.slot.music_head_frames == note.frames {
+        a.notify(mut asks, "Sting at ${tc(note.frames)} into the bumper.")
+    }
+}
+fn Sting.frames(st: Sting, x: yarpod.core.Segment) -> i64 {
+    if st.draft is .Some(d) && d.id == x.base.id { d.frames } else { x.slot.music_head_frames }
+}
+fn Sting.schedule(mut st: Sting, mut asks: Vec<web.Ask>) {
+    st.serial += 1
+    if st.sent.is_none() && st.draft.is_some() { asks.push(.After { ms: TRIM_MS, then: "sting:${st.serial}" }) }
+}
+fn Editor.sting_to(mut a: Editor, s: State, x: yarpod.core.Segment, frames: i64, mut asks: Vec<web.Ask>) {
+    if a.voice.phase != "" {
+        a.notify(mut asks, RECORDING_STING);
+        return
+    }
+    if a.sting.draft is .Some(d) && d.id != x.base.id {
+        a.notify(mut asks, "Still saving the previous sting.");
+        return
+    }
+    if sting_refusal(frames, first_part(s, x.base.id)) is .Some(why) {
+        a.notify(mut asks, why);
+        return
+    }
+    if frames == a.sting.frames(x) { return }
+    let base = if a.sting.draft is .Some(d) { d.base } else { x.slot.music_head_frames }
+    a.sting.draft = .Some(.{ id: x.base.id.clone(), base, frames });
+    a.sting.schedule(mut asks)
+}
+fn Editor.place_sting(mut a: Editor, s: State, x: yarpod.core.Segment, mut asks: Vec<web.Ask>) {
+    let preview = if a.restored is .Some(viewing) { viewing } else { s }
+    let at = a.player.out;
+    let id = x.base.id
+    let .Some(part) = first_part(preview, id) else {
+        a.notify(mut asks, "This segment has no bumper in the show yet.");
+        return
+    }
+    let picture = preview.shot(at) is .Some(shot) && shot.decision == .Some(id.clone())
+    if !picture && !plays_at(preview, id, at) {
+        a.notify(mut asks, "Move the playhead into this bumper.");
+        return
+    }
+    if at - part.start == a.sting.frames(x) {
+        a.notify(mut asks, ALREADY_STING);
+        return
+    }
+    a.sting_to(s, x, at - part.start, mut asks)
+}
+fn Editor.sting_control(mut a: Editor, s: State, x: yarpod.core.Segment, e: web.Event, act: str,
+    mut asks: Vec<web.Ask>) {
+    let at = a.sting.frames(x)
+    if act == "jump-field" {
+        if first_part(s, x.base.id) is .Some(part) {
+            a.leave(s, mut asks);
+            a.seek(s, mut asks, part.start + at)
+        }
+    } else if act == "change" {
+        let n = typed(e.value, false, at) ?? -1
+        if n < 0 { a.notify(mut asks, "${typed_help(false)}.") } else { a.sting_to(s, x, n, mut asks) }
+        asks.push(.Reflect { selector: "[name=time-sting]", name: ".value", value: tc(a.sting.frames(x)) })
+    } else if data(e, "delta") != "" { a.sting_to(s, x, at + (std.num.parse_i64(data(e, "delta")) ?? 0), mut asks) }
+    else { a.place_sting(s, x, mut asks) }
+}
+fn Editor.sting_edit(mut a: Editor, s: State, mut asks: Vec<web.Ask>) -> Option<yarpod.core.Decision> {
+    if a.saving || a.sting.sent.is_some() { return .None }
+    let d = a.sting.draft.take()?
+    let .Some(.Segment(x)) = s.decision(d.id) else {
+        a.notify(mut asks, "The segment was removed. The sting's move was given up.");
+        return .None
+    }
+    if x.slot.music_head_frames != d.base {
+        a.notify(mut asks, "The sting was moved meanwhile. This move was given up.");
+        return .None
+    }
+    if d.frames == d.base { return .None }
+    let next = with_sting(x, d.frames)
+    a.sting.sent = .Some(d.frames);
+    a.sting.draft = .Some(move d);
+    .Some(move next)
+}
+fn Editor.sting_saved(mut a: Editor, mut asks: Vec<web.Ask>, result: TrimResult) {
+    let .Some(sent) = a.sting.sent.take() else { return }
+    if result == .Busy {
+        a.sting.waits += 1
+        if a.sting.waits <= TRIM_WAITS {
+            a.sting.schedule(mut asks);
+            return
+        }
+        a.notify(mut asks, "Another change is still saving. The move was given up.")
+    }
+    a.sting.waits = 0
+    if a.sting.draft.take() is .Some(draft) && result == .Accepted && sent != draft.frames {
+        draft.base = sent;
+        a.sting.draft = .Some(move draft);
+        a.sting.schedule(mut asks)
+    }
+}
+fn Editor.send_sting(mut a: Editor, s: State, mut asks: Vec<web.Ask>) {
+    if a.saving { return }
+    if a.sting_edit(s, mut asks) is .Some(edit) {
+        a.commit(s, mut asks, [.Put(edit)]);
+        return
+    }
+    if !a.sting.key { return };
+    a.sting.key = false
+    if a.voice.phase != "" {
+        a.notify(mut asks, RECORDING_STING);
+        return
+    }
+    let restored = a.restored.take()
+    let next = if restored is .Some(preview) { a.sting_at(preview, mut asks) } else { a.sting_at(s, mut asks) }
+    a.restored = move restored
+    if next is .Some(d) { a.commit(s, mut asks, [.Put(d)]) }
+}
+fn Editor.drain_sting(mut a: Editor, mut asks: Vec<web.Ask>) {
+    if a.saving || (a.sting.draft.is_none() && !a.sting.key) { return }
+    let .Some(s) = a.state.take() else { return }
+    a.send_sting(s, mut asks);
+    a.state = .Some(move s)
+}

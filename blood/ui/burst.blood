@@ -1,0 +1,244 @@
+namespace editor
+
+// Keep the requested offsets, not just the portion that can currently be
+// heard. A picture edge can move in and back out before this burst is saved.
+@derive(Copy, std.Json) struct Timing { range: yarpod.core.Range, audio: yarpod.core.Audios }
+struct Draft { base: yarpod.core.Decision, timing: Timing, placed_stop: bool = false, placed_start: bool = false }
+struct Burst { sent: Option<yarpod.core.Decision> = .None, serial: u64 = 0, waits: u64 = 0 }
+@derive(Copy) enum Distance { By(i64), To(i64), Reset }
+fn Distance.target(m: Distance, at: i64) -> i64 { match m {
+        .By(n) => at + n,
+        .To(n) => n,
+        .Reset => at
+    } }
+fn timing_of(d: yarpod.core.Decision) -> Timing {
+    match d {
+        .Cut(c) => .{ range: c.range, audio: c.audio },
+        .Segment(x) => .{ range: .{ start: x.stop, end: x.at }, audio: x.audio },
+        _ => {
+            assert false;
+            return .{ range: .{ start: 0, end: 0 }, audio: yarpod.core.default_cut_audio() }
+        },
+    }
+}
+fn Timing.fitted(t: Timing, segment: bool) -> Timing {
+    let n = t.range.length()
+    if n <= 0 && !segment { return t }
+    .{ range: t.range, audio: .{ josh: yarpod.core.cut_audio_inside(t.audio.josh, n),
+            ian: yarpod.core.cut_audio_inside(t.audio.ian, n) } }
+}
+fn Timing.on(t: Timing, d: yarpod.core.Decision) -> yarpod.core.Decision {
+    match d {
+        .Cut(c) => .Cut(.{ range: t.range, audio: t.audio, ..c.clone() }),
+        .Segment(x) => .Segment(.{ stop: t.range.start, at: t.range.end, audio: t.audio, ..x.clone() }),
+        _ => {
+            assert false;
+            return d.clone()
+        },
+    }
+}
+fn Editor.timing(a: Editor, d: yarpod.core.Decision) -> Timing {
+    if a.draft is .Some(draft) && draft.base.id() == d.id() { return draft.timing.fitted(d is .Segment(_)) }
+    timing_of(d)
+}
+fn Editor.schedule_trim(mut a: Editor, mut asks: Vec<web.Ask>) {
+    a.burst.serial += 1
+    if a.draft.is_some() && a.burst.sent.is_none() && !a.holding_trim() { asks.push(.After { ms: TRIM_MS,
+            then: "trim:${a.burst.serial}" }) }
+}
+fn picture_target(s: State, d: yarpod.core.Decision, t: Timing, stop: bool, to: i64, mut a: Editor,
+    mut asks: Vec<web.Ask>) -> i64 {
+    if !(d is .Segment(_)) { return to }
+    let .Segment(slot) = t.fitted(true).on(d) else {
+        assert false;
+        return to
+    }
+    let limits = segment_limits(s, slot);
+    let l = if stop { limits.stop } else { limits.at }
+    let next = std.num.clamp(to, l.min, l.max)
+    if next != to {
+        let reason = if stop && to > t.range.end { "Stop cannot be after Start." } else if !stop &&
+            to < t.range.start { "Start cannot be before Stop." } else {
+            "At the edge of the show, a cut or another segment." }
+        let side = if stop { "Stop" } else { "Start" }
+        a.notify(mut asks, "$side held at ${tc(next)}. $reason")
+    }
+    next
+}
+fn in_room(segment: bool, b: yarpod.core.AudioLimits, a: yarpod.core.CutAudio,
+    unused: yarpod.core.CutAudio) -> yarpod.core.CutAudio {
+    let stop = if b.stop is .Some(l) { std.num.clamp(a.stop, l.min, l.max) } else { unused.stop }
+    let start = if b.start is .Some(l) { std.num.clamp(a.start, l.min, l.max) } else { unused.start }
+    if segment { return .{ stop, start } }
+    if b.stop.is_some() && b.start.is_some() {
+        if stop > start { if stop > 0 { start = stop } else { stop = start } }
+        return .{ stop, start }
+    }
+    .{ stop: if b.stop.is_some() { stop } else { std.num.min(start, stop) },
+        start: if b.start.is_some() { start } else { std.num.max(start, stop) } }
+}
+fn Editor.adjust_host(mut a: Editor, s: State, d: yarpod.core.Decision, t: Timing, i: u64, m: Distance,
+    mut asks: Vec<web.Ask>) -> Option<yarpod.core.CutAudio> {
+    let h: yarpod.core.Host = if i < 4 { .Josh } else { .Ian }
+    let stop = i % 2 == 0;
+    let side = if stop { "Stop" } else { "Start" };
+    let name = "${host(h)} audio · $side"
+    let segment = d is .Segment(_);
+    let live = t.fitted(segment).on(d)
+    let c = join_of(live)?;
+    let b = bounds(s, live, c, h);
+    let limit = if stop { b.stop } else { b.start }
+    let .Some(l) = limit else {
+        let hint = if segment { " Adjust the preceding cut." } else { "" }
+        a.notify(mut asks, "$name is not heard where cuts touch.$hint");
+        return .None
+    }
+    let frames = std.num.max(0, t.range.length());
+    let original = t.audio.of(h)
+    let room = in_room(segment, b, original, .{ stop: -frames, start: frames })
+    let current = yarpod.core.cut_audio_inside(room, frames)
+    let at = if stop { current.stop } else { current.start };
+    let target = m.target(at)
+    let bounded = if segment { target } else if stop { std.num.min(target, std.num.min(frames,
+            current.start)) } else { std.num.max(target, std.num.max(-frames, current.stop)) }
+    let next = std.num.clamp(bounded, l.min, l.max)
+    if next != target {
+        let why = if segment &&
+            (if stop { next == frames } else { next == -frames }) { "The segment removes $frames frames." }
+        else if next != bounded { "No more would be heard here." }
+        else if (if stop { current.start >= frames } else { current.stop <= -frames }) {
+            "At the cut’s length ($frames frames)." }
+        else if stop { "Move Start later first." } else { "Move Stop earlier first." }
+        a.notify(mut asks, "$name held at ${signed(next)}. $why")
+    }
+    if next == at { return .None }
+    if stop {
+        original.stop = next;
+        if !segment { original.start = std.num.max(next, original.start) }
+    }
+    else {
+        original.start = next;
+        if !segment { original.stop = std.num.min(next, original.stop) }
+    }
+    .Some(original)
+}
+fn Editor.adjust(mut a: Editor, s: State, d: yarpod.core.Decision, i: u64, m: Distance, mut asks: Vec<web.Ask>) {
+    if a.draft is .Some(previous) && previous.base.id() != d.id() {
+        a.notify(mut asks, "Still saving the previous cut.");
+        return
+    }
+    let t = if a.draft is .Some(old) { old.timing } else { timing_of(d) }
+    let before = t
+    if m is .Reset { t.audio = yarpod.core.default_cut_audio() }
+    else if i < 2 {
+        let at = if i == 0 { t.range.start } else { t.range.end }
+        let next = picture_target(s, d, t, i == 0, m.target(at), mut a, mut asks)
+        if next < 0 {
+            a.notify(mut asks, "Outside the recording");
+            return
+        }
+        if i == 0 { t.range.start = next } else { t.range.end = next }
+    } else {
+        let .Some(audio) = a.adjust_host(s, d, t, i, m, mut asks) else { return }
+        if i < 4 { t.audio.josh = audio } else { t.audio.ian = audio }
+    }
+    if t.range == before.range && t.audio == before.audio { return }
+    let draft = a.draft.take() ?? Draft { base: d.clone(), timing: t }
+    draft.timing = t
+    if m is .To(_) {
+        if i == 0 { draft.placed_stop = true };
+        if i == 1 { draft.placed_start = true }
+    }
+    a.draft = .Some(move draft);
+    a.schedule_trim(mut asks)
+}
+// Absolute placements stay put. Relative moves follow the latest cut; an
+// intervening edit to the same host's sound must not be overwritten.
+fn Editor.rebased(mut a: Editor, draft: Draft, now: yarpod.core.Decision, mut asks: Vec<web.Ask>) -> Option<Timing> {
+    let base = timing_of(draft.base);
+    let current = timing_of(now);
+    let t = draft.timing
+    if !draft.placed_stop { t.range.start += current.range.start - base.range.start }
+    if !draft.placed_start { t.range.end += current.range.end - base.range.end }
+    for h in yarpod.core.HOSTS {
+        if t.audio.of(h) == base.audio.of(h) {
+            if h == .Josh { t.audio.josh = current.audio.josh } else { t.audio.ian = current.audio.ian }
+        } else if current.audio.of(h) != base.audio.of(h) {
+            a.notify(mut asks, "${host(h)} audio changed while trimming. The move was given up.");
+            return .None
+        }
+    }
+    .Some(t)
+}
+fn Editor.final_timing(mut a: Editor, s: State, d: yarpod.core.Decision, t: Timing, mut asks: Vec<web.Ask>) -> Timing {
+    let segment = d is .Segment(_);
+    let before = timing_of(d);
+    let fitted = t.fitted(segment)
+    if t.audio == yarpod.core.default_cut_audio() { return fitted }
+    let prior = Timing { range: t.range, audio: before.audio }.fitted(segment)
+    let live = fitted.on(d);
+    let .Some(c) = join_of(live) else { return fitted }
+    let result = fitted
+    for h in yarpod.core.HOSTS {
+        if t.range == before.range && fitted.audio.of(h) == before.audio.of(h) { continue }
+        let heard = in_room(segment, bounds(s, live, c, h), fitted.audio.of(h), prior.audio.of(h))
+        if h == .Josh { result.audio.josh = heard } else { result.audio.ian = heard }
+    }
+    if fitted.audio != t.audio { a.notify(mut asks,
+            "Audio pulled in to fit the shorter cut (${t.range.length()} frames).") }
+    else if result.audio != fitted.audio { a.notify(mut asks, "Audio held to where it can be heard.") }
+    result
+}
+fn Editor.take_trim(mut a: Editor, s: State, mut asks: Vec<web.Ask>) -> Option<yarpod.core.Decision> {
+    if a.saving || a.burst.sent.is_some() || a.holding_trim() { return .None }
+    let draft = a.draft.take()?;
+    let kind = draft.base.kind()
+    let now = s.decision(draft.base.id())
+    if now.is_none() || (now is .Some(d) && d.kind() != kind) {
+        a.notify(mut asks, "The $kind was removed while trimming. The move was given up.");
+        return .None
+    }
+    let d = now?;
+    let t = a.rebased(draft, d, mut asks)?
+    let fitted = a.final_timing(s, d, t, mut asks);
+    let before = timing_of(d)
+    if before.range == fitted.range && before.audio == fitted.audio { return .None }
+    let edit = fitted.on(d)
+    draft.base = d.to_owned();
+    draft.timing = fitted
+    a.draft = .Some(move draft);
+    a.burst.sent = .Some(edit.clone());
+    .Some(move edit)
+}
+fn Editor.trim_saved(mut a: Editor, mut asks: Vec<web.Ask>, result: TrimResult) {
+    let .Some(sent) = a.burst.sent.take() else { return }
+    if result == .Busy {
+        a.burst.waits += 1
+        if a.burst.waits <= TRIM_WAITS {
+            a.schedule_trim(mut asks);
+            return
+        }
+        a.notify(mut asks, "Another change is still saving. The move was given up.")
+    }
+    a.burst.waits = 0
+    let .Some(draft) = a.draft.take() else { return }
+    let t = timing_of(sent)
+    if result != .Accepted || (draft.timing.range == t.range && draft.timing.audio == t.audio) { return }
+    if a.state is .Some(s) && s.decision(sent.id()) is .Some(now) && now.kind() == sent.kind() {
+        draft.base = if now is .Cut(c) && c.range != t.range { sent.clone() } else { now.to_owned() }
+        a.draft = .Some(move draft);
+        a.schedule_trim(mut asks)
+    }
+}
+fn Editor.send_trim(mut a: Editor, s: State, mut asks: Vec<web.Ask>) {
+    let .Some(d) = a.take_trim(s, mut asks) else { return }
+    let ops: Vec<Op> = if d is .Cut(c) { cut_ops(s, c) } else { [.Put(d)] }
+    if ops.any({ op => op is .Remove(_) }) { a.notify(mut asks, "Overlapping cuts were combined into one.") }
+    a.commit(s, mut asks, ops)
+}
+fn Editor.drain(mut a: Editor, mut asks: Vec<web.Ask>) {
+    if a.draft.is_none() { return }
+    let .Some(s) = a.state.take() else { return }
+    a.send_trim(s, mut asks);
+    a.state = .Some(move s)
+}

@@ -1,0 +1,85 @@
+namespace yarpod.assist
+
+priv struct Options {
+    positionals: Vec<str> = [], runner: Option<str> = .None, note: Option<str> = .None,
+    accept: Option<str> = .None, replays: Vec<str> = [],
+}
+priv fn argument_error(message: str) -> Failure { Failure { error: "TypeError", message: message.clone() } }
+priv fn parse_args(args: Vec<str>) -> Options fails { Failure } {
+    let options = Options {}
+    let positional = false
+    let i = 0u64
+    while i < args.len() {
+        let token = args[i]
+        i += 1
+        if positional || token == "-" || !token.starts_with("-") {
+            options.positionals.push(token.clone());
+            continue
+        }
+        if token == "--" {
+            positional = true;
+            continue
+        }
+        let split = token.find("=") ?? token.len()
+        let flag = if token.starts_with("--") { token[0..split].clone() } else { slice(token, 0, 2) }
+        if flag != "--runner" && flag != "--note" && flag != "--accept" && flag != "--replay" {
+            fail argument_error(
+                "Unknown option '$flag'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"$flag\"")
+        }
+        let value = if split < token.len() { token[split + 1..token.len()].clone() } else {
+            if i >= args.len() { fail argument_error("Option '$flag <value>' argument missing") }
+            let next = args[i]
+            if next.len() > 1 && next.starts_with("-") {
+                fail argument_error(
+                    "Option '$flag' argument is ambiguous.\nDid you forget to specify the option argument for '$flag'?\nTo specify an option argument starting with a dash use '$flag=-XYZ'.")
+            }
+            i += 1
+            next.clone()
+        }
+        match flag {
+            "--runner" => options.runner = .Some(value),
+            "--note" => options.note = .Some(value),
+            "--accept" => options.accept = .Some(value),
+            _ => options.replays.push(value),
+        }
+    }
+    options
+}
+priv fn validated(args: Vec<str>) -> Options fails { Failure } {
+    let opts = parse_args(args)?
+    let n = opts.positionals.len()
+    let command = if n > 0 { opts.positionals[0].clone() } else { "" }
+    let folder = if n > 1 { opts.positionals[1].clone() } else { "" }
+    let invalid = opts.runner is .Some(name) && !is_runner_choice(name)
+    if command == "learn" {
+        if opts.accept is .Some(path) {
+            if path.is_empty() || n != 1 || opts.note.is_some() || opts.runner.is_some() || !opts.replays.is_empty() {
+                fail problem("Usage: learn --accept <draft file>")
+            }
+        } else if folder.is_empty() || n != 2 || opts.note.is_some() || invalid {
+            fail problem(
+                "Usage: learn <episode folder> [--replay <earlier episode folder>]... [--runner claude|codex] or learn --accept <draft file>")
+        }
+    } else if opts.accept.is_some() ||
+        !opts.replays.is_empty() { fail problem("--accept and --replay belong to learn") }
+    else if command == "setup" || command == "enhance" {
+        if folder.is_empty() || n != 3 || opts.positionals[2].is_empty() || opts.note.is_some() || invalid {
+            fail problem(
+                "Usage: setup <episode folder> <segment id> or enhance still|video <text> [--runner claude|codex]")
+        }
+        if command == "enhance" && folder != "still" &&
+            folder != "video" { fail problem("Usage: enhance still|video <text>") }
+    } else if command != "propose" || folder.is_empty() || n != 2 || invalid {
+        fail problem("Usage: node src/assist/main.ts propose <episode folder> [--note TEXT] [--runner claude|codex]")
+    }
+    opts
+}
+// The JSON adapter can supply the same episode loader stand-ins as the
+// original tests, without reimplementing option parsing or CLI validation.
+priv fn folders(args: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let opts = validated(args)?
+    if opts.accept.is_some() || opts.positionals[0] == "enhance" { return [] }
+    let paths: Vec<str> = [absolute(opts.positionals[1])?]
+    for folder in opts.replays { paths.push(absolute(folder)?) }
+    paths
+}

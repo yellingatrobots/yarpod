@@ -1,0 +1,105 @@
+namespace yarpod.ingest
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum MediaRole { Take, Share, Asset }
+priv fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+priv fn shown(v: std.json.Value, key: str) -> str {
+    let .Some(value) = v.get_view(key) else { return "undefined" }
+    if value is .Str(s) { return s.clone() }
+    if value.is_object() { return "[object Object]" }
+    value.encode()
+}
+priv fn numeric(s: str) -> Option<f64> {
+    let n = std.num.parse_f64(s.trim()) ?? return .None
+    if n.is_finite() { .Some(n) } else { .None }
+}
+priv fn number(v: std.json.Value, key: str) -> Option<f64> {
+    let x = v.get_view(key)?
+    if x is .Str(s) { numeric(s) } else { x.as_f64() }
+}
+priv fn digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+// Do not round ffprobe's microseconds a second time. Divide only after
+// multiplying the integer ticks by both the time base and the frame rate.
+priv fn sound_frames(audio: std.json.Value) -> Option<i64> {
+    let ticks = audio.get_view("duration_ts")?.as_u64()?
+    if ticks > 9007199254740991 { return .None }
+    let base = audio.get_view("time_base")?.as_str()?.split("/")
+    if base.len() != 2 || !digits(base[0]) || !digits(base[1]) { return .None }
+    let num = std.num.parse_u64(base[0]) ?? 0
+    let den = std.num.parse_u64(base[1]) ?? 0
+    if num == 0 || den == 0 { return .None }
+    let product = std.u64.mul_wide(ticks * 24, num)
+    let quotient = std.u64.div_rem_wide(product, den) ?? return .None
+    if quotient.0 > 9007199254740991 { .None } else { .Some(quotient.0.to_i64()) }
+}
+pub fn media_of_probe(path: str, data: std.json.Value, role: MediaRole) -> yarpod.core.Media fails { Failure } {
+    let .Some(.List(streams)) = data.get_view("streams") else { fail problem("$path: ffprobe reported no streams") }
+    let video = std.json.Value.Null
+    let audio = std.json.Value.Null
+    for stream in streams.view_of() {
+        if stream.get_view("codec_type") is .Some(.Str("audio")) && audio.is_null() { audio = stream.clone() }
+        if stream.get_view("codec_type") is .Some(.Str("video")) && video.is_null() {
+            if field(field(stream, "disposition"), "attached_pic").as_i64() != .Some(1) { video = stream.clone() }
+        }
+    }
+    if video.is_null() {
+        if audio.is_null() { fail problem("$path: neither picture nor sound") }
+        let frames = if sound_frames(audio) is .Some(n) { n } else {
+            let seconds = number(audio, "duration") ?? number(field(data, "format"), "duration") ?? -1.0
+            if seconds < 0.0 { fail problem("$path: its sound has no length") }
+            (seconds * 24.0 + 1e-9).floor().to_i64()
+        }
+        return .{ path: path.clone(), frames, width: yarpod.core.Whole(0.0), height: yarpod.core.Whole(0.0),
+            has_video: false, has_audio: true }
+    }
+    let rate = shown(video, "r_frame_rate")
+    let average = shown(video, "avg_frame_rate")
+    if role != .Asset && (rate != "24/1" || average != "24/1") {
+        fail problem("$path: its picture is not 24 fps constant (frame rate $rate, average $average)")
+    }
+    let count = number(video, "nb_frames") ?? -1.0
+    if count < 0.0 || count.floor() != count { fail problem("$path: its picture has no frame count") }
+    let frames = count.to_i64()
+    if role == .Take && !audio.is_null() {
+        let .Some(sound) = sound_frames(audio) else {
+            let duration = shown(audio, "duration_ts")
+            let base = shown(audio, "time_base")
+            fail problem("$path: its sound has no exact length (duration_ts $duration, time_base $base)")
+        }
+        frames = std.num.min(frames, sound)
+    }
+    let width = number(video, "width") ?? 0.0
+    let height = number(video, "height") ?? 0.0
+    if width <= 0.0 || height <= 0.0 || width.floor() != width ||
+        height.floor() != height { fail problem("$path: its picture has no size") }
+    .{ path: path.clone(), frames, width: yarpod.core.Whole(width), height: yarpod.core.Whole(height), has_video: true,
+        has_audio: !audio.is_null() }
+}
+priv fn probe_json(path: str, args: Vec<str>, stop: Option<Stop>) -> std.json.Value needs { std.sys.Process,
+    std.sys.Clock } fails { Failure } {
+    let out = run("ffprobe", args, deadline_ms: 30000, stop: stop)?
+    try { std.json.Value.parse(out.stdout)? } catch {
+        std.json.Bad { .. } => fail problem("$path: ffprobe did not answer in JSON")
+    }
+}
+pub fn probe(path: str, role: MediaRole, steady: bool = false, stop: Option<Stop> = .None) -> yarpod.core.Media
+    needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let data = probe_json(path, ["-v", "error", "-show_streams", "-show_format", "-of", "json", path.clone()], stop)?
+    let media = media_of_probe(path, data, role)?
+    // -show_streams already gives the codec. For files with auxiliary
+    // pictures let ffprobe itself select V:0, as in the standalone scan.
+    if steady && media.has_video && data.get_view("streams") is .Some(.List(streams)) {
+        for stream in streams.view_of() {
+            if stream.get_view("codec_type") != .Some(.Str("video")) { continue }
+            let flags = field(stream, "disposition")
+            if ["attached_pic", "timed_thumbnails", "still_image"].any({ k => field(flags, k).as_i64() == .Some(1) }) {
+                require_steady_picture(path, stop)?
+            } else { check_codec(path, field(stream, "codec_name").as_str() ?? "", stop)? }
+            break
+        }
+    }
+    media
+}

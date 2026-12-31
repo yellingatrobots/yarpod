@@ -1,0 +1,249 @@
+namespace editor
+
+const TRACK_NAMES: [str; 8] = ["Josh", "Ian", "Screen share", "Credits &amp; bumpers", "Josh", "Ian", "Music",
+    "Voice-over"]
+struct Block { out: yarpod.core.Range, id: Option<str>, title: str, row: u64 = 0, sound: Option<u64> = .None }
+@derive(Copy) struct Visible { left: f64, span: f64 }
+fn Viewport.visible(v: Viewport, r: yarpod.core.Range) -> Option<Visible> {
+    let left = std.num.max(r.start.to_f64(), v.left)
+    let span = std.num.min(r.end.to_f64(), v.left + v.span) - left
+    if span <= 0.0 { .None } else { .Some(.{ left, span }) }
+}
+fn Viewport.css(v: Viewport,
+    b: Visible) -> str { "left:${num(100.0*v.position(b.left))}%;width:${num(100.0*b.span/v.span)}%" }
+fn clip_name(s: State, shot: yarpod.core.Shot, first: bool) -> str {
+    if shot.decision is .Some(id) && s.decision(id) is .Some(d) { return name_of(d) }
+    if first { "Opening" } else { "Closing" }
+}
+fn file_title(s: State, sound: yarpod.core.Sound) -> str {
+    match sound.role {
+        .Opening => "Opening",
+        .Closing => "Closing",
+        .Music => "First part",
+        .Sting => "Sting",
+        .VoiceOver => {
+            let .Some(d) = s.decision(sound.decision.clone() ?? "") else {
+                assert false;
+                return ""
+            }
+            let voice = match d {
+                .Segment(x) => x.slot.voice_over.clone(),
+                .Closing(x) => x.slot.voice_over.clone(),
+                _ => Option<yarpod.core.VoiceOver>.None
+            }
+            let .Some(vo) = voice else {
+                assert false;
+                return ""
+            }
+            let done = if vo.finalized.is_some() { "Finalized" } else { "Not finalized" }
+            "In ${tc(vo.range.start)} · Out ${tc(vo.range.end)} · $done"
+        },
+        .Host => {
+            assert false;
+            return ""
+        },
+    }
+}
+fn blocks(s: State, key: yarpod.core.Track) -> Vec<Block> {
+    let list: Vec<Block> = []
+    if key is .Voice | .Music {
+        for i in 0..s.timeline.sounds.len() {
+            let sound = s.timeline.sounds[i]
+            if !(sound.source is .File { .. }) || (key == .Voice) != (sound.role == .VoiceOver) { continue }
+            list.push(.{ out: sound.out, id: sound.decision.clone(), title: file_title(s, sound), sound: .Some(i) })
+        }
+        let sorted: Vec<u64> = [i for i in 0..list.len()]
+        sorted.sort_by { a, b => list[a].out.start.cmp(list[b].out.start) }
+        let ends: Vec<i64> = []
+        for i in sorted {
+            let row = ends.find_index({ n => n <= list[i].out.start }) ?? ends.len()
+            if row == ends.len() { ends.push(0) }
+            ends[row] = list[i].out.end;
+            list[i].row = row
+        }
+        return list
+    }
+    for shot in s.timeline.shots {
+        let name = match shot.source {
+            .Black => continue,
+            .Clip { .. } => if key == .Video { clip_name(s, shot, list.is_empty()) } else { continue },
+            .Hosts { layout, .. } => {
+                if key == .Video { continue }
+                if layout is .Single(h) {
+                    if (h == .Ian && key != .IanCamera) || (h == .Josh && key != .JoshCamera) { continue }
+                    "Single"
+                } else if key == .Share && !(layout is .Share(_)) { continue } else { layout_name(layout) }
+            },
+        }
+        list.push(.{ out: shot.out, id: shot.decision.clone(), title: name })
+    }
+    list
+}
+@derive(Copy, std.Json) struct Heard { out: yarpod.core.Range, start: i64 }
+fn host_sounds(s: State, h: yarpod.core.Host) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..s.timeline.sounds.len() {
+        if s.timeline.sounds[i].source is .Host { host, .. } && host == h { ids.push(i) }
+    }
+    ids
+}
+fn heard(s: State, h: yarpod.core.Host) -> Vec<Heard> {
+    let list: Vec<Heard> = []
+    for i in host_sounds(s, h) {
+        let sound = s.timeline.sounds[i]
+        if sound.source is .Host { part, start, .. } {
+            let .Some(offset) = s.offset(part) else {
+                assert false;
+                continue
+            }
+            list.push(.{ out: sound.out, start: offset + start })
+        }
+    }
+    list
+}
+// A drag on the output clock can reach several disjoint source ranges.
+// A single saved mute can likewise appear more than once in the show.
+fn heard_in(s: State, h: yarpod.core.Host, range: yarpod.core.Range) -> Vec<yarpod.core.Range> {
+    let ranges: Vec<yarpod.core.Range> = []
+    for block in heard(s, h) { if range.intersect(block.out) is .Some(part) {
+            let start = block.start + part.start - block.out.start
+            ranges.push(yarpod.core.range(start, start + part.length()))
+        } }
+    ranges
+}
+@derive(std.Json) struct Band { id: str, out: yarpod.core.Range }
+fn muted_bands(s: State, h: yarpod.core.Host, spans: [Heard]) -> Vec<Band> {
+    let bands: Vec<Band> = []
+    for d in s.decisions {
+        let .Mute(m) = d else { continue }
+        if m.host != h { continue }
+        for span in spans {
+            let .Some(r) = m.range.intersect(yarpod.core.range(span.start,
+                span.start + span.out.length())) else { continue }
+            let at = span.out.start - span.start
+            bands.push(.{ id: m.base.id.clone(), out: yarpod.core.range(at + r.start, at + r.end) })
+        }
+    }
+    bands
+}
+fn mic_track(s: State, v: Viewport, h: yarpod.core.Host, bleeps: [Tone]) -> str {
+    let html = "<canvas width='1800' height='60'></canvas>"
+    let spans = heard(s, h)
+    for band in muted_bands(s, h, spans) {
+        let .Some(seen) = v.visible(band.out) else { continue }
+        let title = "${host(h)} muted · ${seconds(band.out.length(),2)}s · Shift+click to unmute"
+        html
+            .push(
+            "<button class='muted' data-id=\"${esc(band.id)}\" data-css='${v.css(seen)}' title='$title' aria-label='$title'></button>")
+    }
+    for mark in audio_marks(s, h, spans) { html.push(audio_edge(v, h, mark.edge, mark.at)) }
+    for i in 0..bleeps.len() { if bleeps[i].bleep.host == h { html.push(bleep_button(bleeps[i], i, .Some(v))) } }
+    html
+}
+struct FileWave { selector: str, path: str, from: f64, span: f64, width: u64 = 0 }
+struct Tracks {
+    labels: str = "", body: str = "", waves: Vec<FileWave> = [], files: Files = Files {},
+    tiles: Vec<yarpod.ingest.FinePeaks> = [], queue: Vec<i64> = [], reading: Option<u64> = .None,
+    generation: u64 = 0,
+}
+fn Tracks.render(mut t: Tracks, s: State, v: Viewport, p: yarpod.core.Preferences, bleeps: [Tone],
+    mut asks: Vec<web.Ask>) {
+    t.labels = "";
+    t.body = "";
+    t.waves = [];
+    t.generation += 1
+    let paths: Vec<str> = []
+    for sound in s.timeline.sounds { if sound.source is .File { media, .. } { paths.push(media.path.clone()) } }
+    t.files.retain(paths)
+    for i in 0..yarpod.core.TRACKS.len() {
+        let key = yarpod.core.TRACKS[i]
+        if p.hidden_tracks.contains(key) { continue }
+        let kind = if i < 4 { "picture" } else { "audio" }
+        let name = label(key)
+        let css = "track track-$kind track-$name"
+        t.labels.push("<span class='$css'>${icon(kind)}${TRACK_NAMES[i]}</span>")
+        if key is .Josh | .Ian {
+            let h: yarpod.core.Host = if key == .Josh { .Josh } else { .Ian }
+            t.body.push("<div class='$css'>${mic_track(s,v,h,bleeps)}</div>")
+            continue
+        }
+        let body = "";
+        let rows = 1u64;
+        let index = 0u64
+        for b in blocks(s, key) {
+            let .Some(seen) = v.visible(b.out) else { continue }
+            index += 1
+            let tag = if b.id.is_some() { "button" } else { "div" }
+            let data = if b.id is .Some(id) { "data-id=\"${esc(id)}\"" } else { "" }
+            let title = esc(b.title)
+            body
+                .push(
+                "<$tag $data class='block' data-css='${v.css(seen)};--row:${b.row}' title=\"$title\"><span>$title</span>")
+            if b.sound is .Some(j) && s.timeline.sounds[j].source is .File { media, start } {
+                rows = std.num.max(rows, b.row + 1)
+                let selector = "#tracks .track-$name .block:nth-child($index)"
+                if t.files.begin(media.path) is .Some(ticket) {
+                    request(mut asks, "/api/peaks/file?path=${encoded(media.path)}", "file:$ticket")
+                }
+                asks.push(.Measure { selector: selector.clone(), then: "wave:${t.generation}:${t.waves.len()}" })
+                t.waves.push(.{ selector, path: media.path.clone(),
+                    from: start.to_f64() + (seen.left - b.out.start.to_f64()), span: seen.span })
+            }
+            body.push("</$tag>")
+        }
+        t.body.push("<div class='$css' data-css='--rows:$rows'>$body</div>")
+    }
+}
+fn Tracks.draw(t: Tracks, p: yarpod.core.Preferences, mut nodes: Vec<web.Node>) {
+    let picture = "<legend>Picture</legend>";
+    let sound = "<legend>Sound</legend>"
+    for i in 0..yarpod.core.TRACKS.len() {
+        let name = label(yarpod.core.TRACKS[i]);
+        let field = "<label><input type='checkbox' name='track-$name'>${TRACK_NAMES[i]}</label>"
+        if i < 4 { picture.push(field) } else { sound.push(field) }
+    }
+    nodes.push(html("#picture-tracks", picture));
+    nodes.push(html("#sound-tracks", sound))
+    for key in yarpod.core.TRACKS { nodes.push(prop("[name=track-${label(key)}]", "checked",
+            "${!p.hidden_tracks.contains(key)}")) }
+    nodes.push(html("#track-labels", t.labels));
+    nodes.push(prop("#tracks", "styledHTML", t.body))
+}
+@derive(std.Json) struct Paint { selector: str, color: str, bars: Vec<i64> }
+fn Tracks.file_bars(t: Tracks, i: u64, mut asks: Vec<web.Ask>) {
+    let w = t.waves[i]
+    let .Some(file) = t.files.ready.get_view(w.path) else { return }
+    if w.width == 0 { return }
+    let bars = levels(file, w.from, w.span, w.width).map { level => std.num.max(1, (level * 20.0).round().to_i64()) }
+    ask(mut asks, "canvas", std.json.encode(Paint { selector: w.selector.clone(), color: "", bars }))
+}
+// A new viewport replaces the queue, not its one in-flight request. Do
+// not refill on repaint: distant cuts can expose more tiles than we keep.
+fn Tracks.read_next(mut t: Tracks, mut asks: Vec<web.Ask>) {
+    if t.reading.is_some() { return }
+    while t.queue.try_remove(0) is .Some(tile) {
+        if t.tiles.any({ x => x.range.start == tile }) { continue }
+        t.reading = .Some(t.generation)
+        request(mut asks, "/api/peaks/fine?start=$tile&end=${tile+TILE}", "fine");
+        return
+    }
+}
+fn Tracks.mic_bars(mut t: Tracks, s: State, v: Viewport, p: yarpod.core.Preferences, peaks: yarpod.core.Peaks,
+    mut asks: Vec<web.Ask>, repaint: bool = false) {
+    if !repaint { t.queue = [] }
+    for h in yarpod.core.HOSTS {
+        if p.hidden_tracks.contains(if h == .Josh { .Josh } else { .Ian }) { continue }
+        let parts = visible_sound(heard(s, h), v)
+        if !repaint && v.span <= (TILE * 4).to_f64() { for part in parts {
+                let tile = part.start - part.start % TILE
+                while tile < part.start + part.out.length() {
+                    if !t.queue.contains(tile) { t.queue.push(tile) };
+                    tile += TILE
+                }
+            } }
+        let bars = wave_heights(parts, v, 1800, 60, h, peaks, t.tiles)
+        ask(mut asks, "canvas", std.json.encode(Paint { selector: "#tracks .track-${label(h)} canvas",
+            color: "--${label(h)}", bars }))
+    }
+    t.read_next(mut asks)
+}

@@ -1,0 +1,148 @@
+namespace yarpod.server
+
+// Node trims stderr, then keeps its last 2000 UTF-16 code units. A cut
+// through an astral character leaves just a low surrogate. Blood strings
+// hold Unicode scalars, so keep the original JSON spelling beside the
+// display text in that one case, including on replay of an old event log.
+priv struct Diagnostic { display: str, quoted: str }
+priv fn js_space(c: std.text.Char) -> bool { c == 0xfeff || (c != 0x85 && std.text.is_whitespace(c)) }
+priv fn js_trim(s: str) -> str {
+    let start = 0u64;
+    let end = s.len()
+    while start < end {
+        let d = std.text.decode_char(s, start)
+        if !js_space(d.c) { break }
+        start += d.len
+    }
+    while end > start {
+        let i = std.text.char_start_before(s, end)
+        if !js_space(std.text.decode_char(s, i).c) { break }
+        end = i
+    }
+    s[start..end].clone()
+}
+priv fn diagnostic(prefix: str, stderr: str, recording: bool = false) -> Failure {
+    // The recorder keeps a rolling tail, then trims it when the pipe closes.
+    let s = if recording { stderr.clone() } else { js_trim(stderr) }
+    if s == "" { return problem(prefix) }
+    let i = s.len()
+    let left = 2000u64
+    while i > 0 && left > 0 {
+        let j = std.text.char_start_before(s, i)
+        let n = if i - j == 4 { 2u64 } else { 1u64 }
+        if n > left {
+            let unit = 0xdc00u64 + (std.text.decode_char(s, j).c.to_u64() & 1023)
+            let before = std.json.encode("$prefix: ")
+            let tail = if recording { js_trim("�${s[i..s.len()]}") } else { "�${s[i..s.len()]}" }
+            let rest = std.json.encode(tail["�".len()..tail.len()])
+            let quoted = "${before[0..before.len()-1]}\\u${std.text.fmt_hex_u64(unit,4)}${rest[1..rest.len()]}"
+            return .{ status: 500, message: "$prefix: $tail", quoted: .Some(quoted) }
+        }
+        left -= n
+        i = j
+    }
+    let tail = if recording { js_trim(s[i..s.len()]) } else { s[i..s.len()].clone() }
+    if tail == "" { problem(prefix) } else { problem("$prefix: $tail") }
+}
+priv fn contextual(prefix: str, e: Failure, suffix: str = "") -> Failure {
+    let out = reject(e.status, "$prefix${e.message}$suffix")
+    if e.quoted is .Some(q) {
+        let head = std.json.encode(prefix);
+        let tail = std.json.encode(suffix)
+        out.quoted = .Some("${head[0..head.len()-1]}${q[1..q.len()-1]}${tail[1..tail.len()]}")
+    }
+    out
+}
+priv fn exit_code(status: std.sys.Exit) -> str {
+    match status {
+        .Code(n) => "$n",
+        .Signal(1) => "SIGHUP",
+        .Signal(2) => "SIGINT",
+        .Signal(3) => "SIGQUIT",
+        .Signal(6) => "SIGABRT",
+        .Signal(9) => "SIGKILL",
+        .Signal(11) => "SIGSEGV",
+        .Signal(13) => "SIGPIPE",
+        .Signal(15) => "SIGTERM",
+        .Signal(n) => "signal $n",
+        .Unknown => "unknown",
+    }
+}
+priv fn run_audio(what: str, program: str, move args: Vec<str>, seconds: u64) -> str needs { std.sys.Process }
+    fails { Failure, std.sys.IoError } {
+    run_audio_ms(what, program, move args, seconds * 1000)?
+}
+priv fn run_audio_ms(what: str, program: str, move args: Vec<str>, ms: u64) -> str needs { std.sys.Process }
+    fails { Failure, std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args;
+    cmd.timeout_ns = ms * 1000000
+    let answer = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind: .TimedOut,
+            .. } => fail problem("$what passed its deadline of ${yarpod.js.number(ms.to_f64()/1000.0)} s"),
+        std.sys.IoError { kind: .NotFound, .. } => fail problem("$what failed (ENOENT)"),
+        std.sys.IoError { kind: .Denied, .. } => fail problem("$what failed (EACCES)"),
+        _ => ?,
+    }
+    if answer.status == .Code(0) { return answer.stdout }
+    if what == "podio speech" && answer.status == .Code(2) && answer.stderr.contains("invalid choice: 'speech'") {
+        fail problem(
+            "this podio cannot find speech, because it has no `speech` command. Update podio (in ~/etc: `nix flake update podio`, then rebuild), then press Trim to speech")
+    }
+    fail diagnostic("$what failed (${exit_code(answer.status)})", answer.stderr)
+}
+priv fn podio(move args: Vec<str>, seconds: u64) -> str needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let what = "podio ${args[0]}"
+    run_audio(what, "podio", move args, seconds)?
+}
+// An empty or non-JSON tool result is more common than a grammar error
+// inside one. Keep the short input in the former diagnostic, as V8 does.
+priv fn json_diagnostic(s: str, e: std.json.Bad) -> str {
+    if e.found == .End { return "Unexpected end of JSON input" }
+    if e.at < s.len() && s.is_char_boundary(e.at) && s.len() <= 20 {
+        let at = e.at
+        for word in ["null", "false", "true"] {
+            if s.byte(at) != word.byte(0) { continue }
+            let i = 0u64
+            while i < word.len() && at < s.len() && s.byte(at) == word.byte(i) {
+                at += 1;
+                i += 1
+            }
+            break
+        }
+        if at == s.len() { return "Unexpected end of JSON input" }
+        let token = std.text.from_scalar(std.text.decode_char(s, at).c)
+        return "Unexpected token '$token', \"$s\" is not valid JSON"
+    }
+    e.format()
+}
+priv fn recover_diagnostics(mut saved: Map<str, Diagnostic>, source: str, events: Vec<yarpod.core.StoredEvent>) {
+    if !source.contains("\\u") { return }
+    let lines = std.text.split_views(source, "\n")
+    for e in events {
+        if e.fields.get_view("error") is .Some(.Str(message)) && message.contains("�") && has(e.fields, "job") {
+            let cursor = std.json.Cursor.new(lines[e.line - 1])
+            // The complete event, including this field, has already parsed.
+            let raw = cursor.field("error") ?? {
+                assert false;
+                return
+            }
+            let bytes = raw.raw() ?? {
+                assert false;
+                return
+            }
+            if std.json.scan_string_span(bytes, 0, .Reject).is_none() {
+                saved.insert(text(e.fields, "job"), .{ display: message.clone(),
+                    quoted: std.text.from_utf8_lossy(bytes) })
+            }
+        }
+    }
+}
+priv fn job_json(s: Store, v: std.json.Value, key: str) -> str {
+    let wire = yarpod.js.stringify(v)
+    if s.diagnostics.is_empty() { return wire }
+    let .Some(d) = s.diagnostics.get_view(text(v, "job")) else { return wire }
+    // Never put an unredacted spelling back into a redacted log line.
+    if text(v, key) != d.display { return wire }
+    wire.replace("\"$key\":${std.json.encode(d.display)}", "\"$key\":${d.quoted}")
+}

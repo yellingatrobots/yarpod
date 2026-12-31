@@ -1,0 +1,59 @@
+namespace yarpod.server
+
+priv struct Callback { job: str, event: str, args: Vec<std.json.Value>, ack: Option<str> = .None }
+priv fn callback(mut a: App, job: str, event: str, args: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let .Some(now) = live(a, job) else { return }
+    if now.state != .Running { return }
+    if event == "release" && args.len() == 1 && text(args[0], "op") == "release" {
+        release_credit(mut a, text(args[0], "id"), text(args[0], "reason"))?;
+        return
+    }
+    if event == "recordingEnded" && !args.is_empty() {
+        unexpected_stop(mut a, job, args[0]);
+        return
+    }
+    if event == "handed" {
+        if a.waiting.find_index({ c => c.key == "job/$job" }) is .Some(i) { a.waiting[i].handed = true }
+        return
+    }
+    if event == "progress" && !args.is_empty() {
+        progress(mut a, job, args[0].as_f64() ?? 0.0, .None);
+        return
+    }
+    if now.kind is .Video | .Bakeoff {
+        video_callback(mut a, now.kind.name(), job, event, args)?
+        return
+    }
+    if now.kind == .Stills {
+        let why = try {
+            still_callback(mut a, job, event, args)?;
+            return
+        } catch {
+            Failure { message, .. } => message,
+            std.sys.IoError { kind, path } => io_message(.{ kind, path }),
+        }
+        if a.unwritten.get_view(job).is_none() { a.unwritten.insert(job.clone(), why) }
+        return
+    }
+    fail problem("unexpected callback: $event")
+}
+priv fn drain_notices(mut a: App, notices: std.sync.Channel<Callback>, acks: std.sync.Mutex<Map<str, str>>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    while true {
+        let .Ok(msg) = notices.try_recv() else { break }
+        let why = try {
+            if msg.ack.is_some() {
+                let .Some(work) = live(a, msg.job) else { fail problem("${msg.job} is not in the live queue") }
+                if work.state != .Running { fail problem("${msg.job} has ended") }
+            }
+            callback(mut a, msg.job, msg.event, msg.args)?;
+            ""
+        } catch {
+            Failure { message, .. } => message,
+            std.sys.IoError { kind, path } => io_message(.{ kind, path }),
+        }
+        if msg.ack is .Some(key) { acks.with { mut m => m.insert(key.clone(), why.clone()) } }
+        if why != "" { std.sys.Stdio.eprintln(why) }
+    }
+}

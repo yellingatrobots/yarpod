@@ -1,0 +1,61 @@
+namespace yarpod.assist
+
+@derive(Copy, Eq) priv enum Task { Setup, Enhance, Proposer, Edges, Notes, Learn }
+pub fn is_runner_choice(name: str) -> bool { name == "claude" || name == "codex" }
+priv fn runner_for(task: Task, supplied: Option<str>) -> Program fails { Failure } {
+    let .Some(name) = supplied else { return if task == .Enhance { .Codex } else { .Claude } }
+    if name == "codex" { return .Codex }
+    if name == "claude" { return .Claude }
+    let who = match task {
+        .Setup => "setup",
+        .Enhance => "Enhance",
+        .Notes => "notes",
+        .Learn => "Learn",
+        _ => "proposer"
+    }
+    fail problem("Unknown $who runner")
+}
+priv fn instructions(name: str) -> str fails { Failure } {
+    match name {
+        "edges.md" => EDGES,
+        "enhance-still.md" => ENHANCE_STILL,
+        "enhance-video.md" => ENHANCE_VIDEO,
+        "learn.md" => LEARN,
+        "notes.md" => NOTES,
+        "proposer.md" => PROPOSER,
+        "setup.md" => SETUP,
+        _ => fail problem("Unknown instructions: $name"),
+    }
+}
+@derive(std.Json) pub struct Prompt {
+    pub system: str, pub user: str, @std.Json(omit_empty) pub still: Option<str> = .None,
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct Log {
+    pub prompt: Prompt, @std.Json(omit_empty) pub runner: Option<Program>, pub model: str, pub raw: str,
+    pub elapsed_ms: u64,
+}
+priv fn ask<T: std.Json>(task: Task, runner: Program, prompt: Prompt, spec: std.json.Value) -> (T, Log)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock } fails { Failure,
+    std.sys.IoError } {
+    ask_in<T>(std.sys.temp_dir(), task, runner, prompt, spec)?
+}
+priv fn ask_in<T: std.Json>(root: str, task: Task, runner: Program, prompt: Prompt, spec: std.json.Value) -> (T, Log)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Failure, std.sys.IoError } {
+    assert runner != .Pi
+    let minutes = match task {
+        .Setup | .Enhance => 2.0,
+        .Proposer => 10.0,
+        _ => 5.0
+    }
+    let effort = match task {
+        .Setup | .Enhance | .Notes => "medium",
+        _ => "high"
+    }
+    let request = Request { system: prompt.system.clone(), prompt: prompt.user.clone(), schema: .Some(spec.clone()),
+        deadline_ms: minutes * 60000.0,
+        model: if runner == .Claude { .Some("fable") } else { .None }, effort: .Some(effort) }
+    let reply = run_in(root, runner, request, prompt.still)?
+    let log = Log { prompt: prompt.clone(), runner: if task == .Edges { .None } else { .Some(runner) },
+        model: reply.model.clone(), raw: reply.raw.clone(), elapsed_ms: reply.elapsed_ms }
+    (decode<T>(reply.answer)?, log)
+}

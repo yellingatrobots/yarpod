@@ -1,0 +1,199 @@
+namespace yarpod.server
+
+pub struct Size { pub events: u64, pub bytes: u64, pub types: Vec<(str, u64)> }
+pub struct Store {
+    pub dir: str, pub size: Size, pub events: Vec<yarpod.core.StoredEvent>, pub revision: i64,
+    pub saved: Option<Vec<std.json.Value>>, priv source: str, priv started: bool, priv keep: Option<u64> = .None,
+    priv first: Vec<std.json.Value>, priv clock: Option<i64>, priv secret: yarpod.generate.KeySource,
+    priv closed: bool = false,
+    priv diagnostics: Map<str, Diagnostic>,
+}
+priv fn durable(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, content)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+priv fn truncate(path: str, length: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.truncate(fd, length)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len } catch {
+        std.sys.IoError { kind: .NotFound, .. } => 0,
+        _ => ?
+    }
+}
+priv fn log_at(path: str, mut diagnostics: Map<str, Diagnostic>) -> (Vec<yarpod.core.StoredEvent>, u64)
+    needs { std.sys.Fs, std.sys.Stdio } fails { yarpod.core.EventError, std.sys.IoError } {
+    let .Some(raw) = read_if_present(path)? else { return ([], 0) }
+    let decoded = yarpod.core.decode_log(raw)?
+    if decoded.rest_is_event {
+        durable(path, "\n")?
+        std.sys.Stdio.eprintln("yarpod: $path: the last event lacked its line end, which was added")
+        let complete = "${decoded.text}${decoded.rest}\n"
+        let events = yarpod.core.read_events(complete)?.events
+        recover_diagnostics(mut diagnostics, complete, events)
+        return (events, raw.len() + 1)
+    }
+    // Verify every complete line before shortening a torn write.
+    let events = yarpod.core.read_events(decoded.text)?.events
+    recover_diagnostics(mut diagnostics, decoded.text, events)
+    if decoded.rest != "" {
+        truncate(path, decoded.whole)?
+        let prefix = ""
+        let length = 0u64
+        for c in decoded.rest.chars() {
+            length += if c > 65535 { 2u64 } else { 1u64 }
+            if length > 80 { break }
+            std.text.push_char(mut prefix, c)
+        }
+        std.sys.Stdio
+            .eprintln("yarpod: $path: the last event was not written whole and was cut off: ${std.json.encode(prefix)}")
+    }
+    (events, decoded.whole)
+}
+priv fn safe(secret: yarpod.generate.KeySource, v: std.json.Value) -> std.json.Value needs { std.sys.Fs }
+    fails { Failure } {
+    let .Ok(key) = try secret.read() else { return v.clone() }
+    let r = try { yarpod.generate.redactor_of(key)? } catch {
+        e => fail problem(e.message)
+    }
+    r.value(v)
+}
+priv fn legacy(path: str, secret: yarpod.generate.KeySource) -> Option<yarpod.core.DecisionsProjection>
+    needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let .Some(bytes) = read_if_present(path)? else { return .None }
+    let v = try { std.json.Value.parse_bytes(bytes)? } catch {
+        e => fail problem("$path is not JSON: ${e.format()}")
+    }
+    if !v.is_object() && !v.is_array() { fail problem("$path is not an object") }
+    if !has(v, "revision") || !has(v, "decisions") { fail problem("$path lacks revision or decisions") }
+    let revision = field(v, "revision").as_i64() ?? -1
+    if revision < 0 { fail problem("$path: revision is not a whole number") }
+    .Some(.{ revision, decisions: decode(safe(secret, field(v, "decisions"))?)? })
+}
+pub fn open_store(options: Options) -> Store needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Failure,
+    std.sys.IoError } {
+    let secret = if options.rpc.is_some() || options.test_provider.is_some() {
+        yarpod.generate.KeySource.fixed(options.secret)
+    } else { yarpod.generate.KeySource.environment() }
+    let dir = options.dir.clone()
+    let path = "$dir/events.jsonl"
+    let diagnostics = Map.new<str, Diagnostic>()
+    let opened = try { log_at(path, mut diagnostics)? } catch {
+        yarpod.core.EventError { message } => fail problem("$path: $message"),
+        _ => ?
+    }
+    let events = opened.0
+    let started = yarpod.core.has_start(events)
+    let saved: Option<yarpod.core.DecisionsProjection> = if started { .None } else { legacy("$dir/decisions.json",
+            secret)? }
+    let source = "decisions.json"
+    if saved.is_none() {
+        saved = try { yarpod.core.project_decisions(events, options.defaults)? } catch {
+            e => fail problem("$path: ${e.message}")
+        }
+        source = if saved.is_none() { "defaults" } else { "older-events" }
+        if !started && saved is .Some(s) {
+            std.sys.Stdio
+                .eprintln(
+                "yarpod: $path is from an older yarpod and there is no decisions.json beside it: revision ${s.revision} was replayed from its changes")
+        }
+    }
+    let first = if saved is .Some(s) { s.decisions.clone() } else { options.defaults.clone() }
+    let revision = if saved is .Some(s) { s.revision } else { 0i64 }
+    let size = Size { events: events.len(), bytes: opened.1, types: yarpod.core.count_events(events) }
+    .{ dir, size, events, revision, first, started, source, diagnostics, clock: options.clock, secret,
+        saved: saved.map { move s => s.decisions } }
+}
+priv fn cut_back(mut s: Store, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(keep) = s.keep else { return }
+    if size_of(path)? > keep { truncate(path, keep)? }
+    s.keep = .None
+}
+// All commands enter through the one owner of Store. No state projection
+// advances until the complete batch has been written and synced.
+pub fn Store.record(mut s: Store, added: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    if s.closed { fail problem("the server has closed: nothing more is written") }
+    let path = "${s.dir}/events.jsonl"
+    cut_back(mut s, path)?
+    let ms = if s.clock is .Some(t) {
+        s.clock = .Some(t + 1000);
+        t + 1000
+    } else { std.sys.Clock.wall().ns / 1000000 }
+    let time = obj([("time", .Str(iso(ms)))])
+    let lines = ""
+    for event in added {
+        let line = safe(s.secret, patch(time, event))?
+        lines.push(if has(line, "error") { job_json(s, line, "error") } else { line.encode() })
+        lines.push("\n")
+    }
+    let before = size_of(path)?
+    try { durable(path, lines)? } catch {
+        err => {
+            s.keep = .Some(before)
+            try { cut_back(mut s, path)? } catch {
+                left => std.sys.Stdio
+                    .eprintln("yarpod: $path: a failed write is still in it, until the next one: ${io_message(left)}")
+            }
+            fail err
+        }
+    }
+    let read = try { yarpod.core.read_events(lines)? } catch {
+        err => fail problem(err.message)
+    }
+    let line = if s.events.is_empty() { 0u64 } else { s.events[s.events.len() - 1].line }
+    for e in move read.events {
+        line += 1;
+        e.line = line;
+        s.events.push(e)
+    }
+}
+priv fn start_event(s: Store, decisions: Vec<std.json.Value>) -> std.json.Value {
+    obj([("type", .Str("episode-started")), ("from", .Str(s.source.clone())), ("revision", json(s.revision)),
+        ("decisions", json(decisions))])
+}
+priv fn projection(s: Store, decisions: Vec<std.json.Value>, path: str) needs { std.sys.Fs } fails { Failure,
+    std.sys.IoError } {
+    let v = obj([("revision", json(s.revision)), ("decisions", json(decisions))])
+    let body = pretty(safe(s.secret, v)?)
+    if read_if_present(path)? is .Some(bytes) && std.text.from_utf8_lossy(bytes) == body { return }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(body))?
+}
+priv fn project_after(s: Store, decisions: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Stdio } {
+    let path = "${s.dir}/decisions.json"
+    let why = try {
+        projection(s, decisions, path)?;
+        return
+    } catch {
+        Failure { message, .. } => message,
+        std.sys.IoError { kind, path: at } => io_message(.{ kind, path: at }),
+    }
+    std.sys.Stdio.eprintln("yarpod: revision ${s.revision} is in the log, but $path was not written: $why")
+}
+pub fn Store.adopt(mut s: Store, decisions: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { Failure, std.sys.IoError } {
+    if !s.started {
+        let start = start_event(s, decisions)
+        s.record([start])?
+        s.started = true
+    }
+    project_after(s, decisions)
+}
+pub fn Store.commit(mut s: Store, decisions: Vec<std.json.Value>, ops: Vec<yarpod.core.DecisionOp>, by: std.json.Value)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failure, std.sys.IoError } {
+    assert !ops.is_empty()
+    let added: Vec<std.json.Value> = []
+    if !s.started { added.push(start_event(s, s.first)) }
+    let change = patch(obj([("type", .Str("change")), ("revision", json(s.revision + 1))]), by)
+    added.push(patch(change, obj([("ops", json(ops))])))
+    s.record(added)?
+    s.started = true
+    s.revision += 1
+    project_after(s, decisions)
+}
+pub fn Store.close(mut s: Store) { s.closed = true }

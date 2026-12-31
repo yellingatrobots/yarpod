@@ -1,0 +1,9 @@
+Package {
+    name: "yarpod"
+    entry: "yarpod.main"
+    deps: [
+        Dep { name: "regex", source: .Blood, caps: [] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    ffi: Ffi { symbols: ["yarpod_core"] }
+}

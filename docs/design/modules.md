@@ -1,131 +1,116 @@
 # What each module offers the others
 
-The types are in `src/core/types.ts`, the rules in `src/core/rules.ts`, the
-HTTP interface in `docs/design/api.md`. Those three files and
-`src/core/time.ts` are frozen while modules are built in parallel: a worker
-who needs one changed says so in the report and does not edit it.
+The installed editor has two entry points in the [Blood workspace](../../blood/workspace.blood):
+`yarpod.main` in `blood/src/main.blood` runs the local server and `editor`
+in `blood/ui/` runs in the browser. Both use `yarpod.core`. The HTTP
+contract is in [api.md](api.md); the terms are in the [glossary](../../GLOSSARY.md).
 
-A module imports another only through the file named here.
+An edit makes a round trip. The page sends a command with the revision it
+saw. The server checks it against the episode aggregate and appends events
+to `yarpod/events.jsonl`, or refuses it. The reply contains the new
+projection. A server-sent event tells other tabs to read it. On reopen the
+server replays the log, not the last page or the last `decisions.json`
+([ADR 0006](../adr/0006-the-event-log-is-the-episode.md)).
 
-## core: `src/core/index.ts`
+## `yarpod.core` — `blood/src/core/`
 
-Pure. Runs in Node and in the browser.
+Pure, with no files, processes, clock or browser handles. `types.blood`,
+`time.blood` and `rules.blood` define the shared contract. Ranges are
+half-open and positions are whole frames at 24 per second. The source
+clock measures the recording; the output clock measures the edited show.
 
-```ts
-/** The timeline of an episode as decided. Asserts what parseDecisions guarantees. */
-export function derive(episode: Episode, decisions: readonly Decision[]): Timeline;
+- `parse_episode` and `parse_decisions` validate incoming JSON. A new
+  episode starts with `default_decisions` and an empty slot has `empty_slot`.
+- `read_events`, `replay_events` and the `project_*` functions recover the
+  decisions, history, editor place, work, media and credits. Old event
+  shapes are read without rewriting the log.
+- `derive(episode, decisions)` produces the `Timeline`: pictures, sounds
+  and markers on the output clock. `clock.blood` maps between clocks.
+  The editor and renderer consume this result; neither invents an edit.
 
-/** Untrusted JSON to decisions valid for this episode, or a DecisionError naming what is wrong. */
-export function parseDecisions(value: unknown, episode: Episode): Decision[];
-export class DecisionError extends Error {}
+## `yarpod.ingest` — `blood/src/ingest/`
 
-/** Untrusted JSON to an Episode, or an Error naming what is wrong. */
-export function parseEpisode(value: unknown): Episode;
+`load_episode` scans the [episode folder](../../README.md#an-episode-folder),
+probes the takes, measures claps and screen-share activity, and reads
+podio's transcripts and analysis. `run_podio_prep` prepares missing takes;
+`--no-prep` allows raw takes without words. `join.blood` aligns a host's
+split recording against the other host and records the absence in
+`Take.away`. `episode.json` caches measurements, not editorial decisions.
+`turns_of`, `peaks_of`, `fine_peaks_of` and `file_peaks_of` supply the
+script and waveforms.
 
-/** The least a new episode needs: the show is the whole recording, nothing cut. */
-export function defaultDecisions(episode: Episode): Decision[];
+`YELLING_AT_ROBOTS_LIBRARY` supplies `opening_sequence.mp4`,
+`closing_credits.mp4`, the optional `hackers_opening_sequence.mp4` and
+`MX/31 70S COP SHOW/POOR BUT HONEST s.AIF`. Ingest measures these too.
 
-/** A slot with nothing chosen. */
-export function emptySlot(): Slot;
-```
+## `yarpod.render` — `blood/src/render/`
 
-## ingest: `src/ingest/index.ts`
+`plan.blood`, `layout.blood` and `graph.blood` turn the same timeline into
+ffmpeg arguments for preview and final output. `render_chunk` caches a
+stretch of one stream. `render_still` gives a JPEG at an output frame;
+`render_share` gives an uncropped frame of a share. `render_final` reports
+progress as it assembles batches into an H.264 movie with 24-bit PCM for
+`podio master`. The title font and its licence live in `blood/assets/fonts/`.
+See [ADR 0002](../adr/0002-the-preview-is-the-render.md).
 
-```ts
-/**
- * Read an episode folder: find the parts and files, measure them, read podio's
- * outputs onto the part clock, find claps and screen-share activity. The
- * result is cached in `<dir>/yarpod/episode.json` and reused while the files
- * it was made from are unchanged.
- */
-export function loadEpisode(dir: string, options?: { library?: string }): Promise<Episode>;
+## `yarpod.assist` — `blood/src/assist/`
 
-/** The two transcripts as speaker turns on the source clock. */
-export function turnsOf(episode: Episode): Turn[];
+`propose` turns the conversation into proposed decisions, their reasons
+and a log. The module also refines edges, drafts notes and setups, enhances
+prompts and compares proposals with the accepted edit for Learn. Runner
+adapters own the subprocess arguments, deadlines and reply validation.
+The server decides which results to accept. The instruction sources live
+in `blood/assets/instructions/`; `blood/judge/run instructions` checks their embedded
+copies. Learn's Accept needs a writable checkout.
 
-export function peaksOf(episode: Episode, framesPerPeak: number): Promise<Peaks>;
-```
+## `yarpod.generate` — `blood/src/generate/`
 
-An episode folder holds, flat or in one subfolder per part (`pt1`, `pt2`):
-`josh.mp4`, `josh.wav`, `ian.mp4`, `ian.wav` (the second host's files may be
-named `foz`), or the same under the names Riverside gives them
-(`riverside_josh_raw-video-cfr_…_2561.mp4` and `…raw-audio_…_2561.wav`), any
-`screenshare*.mp4`, and after `podio prep --keep-temp kept`:
-`<host>_prepped.mov` and `kept/<host>/<host>_transcript.json`,
-`<host>_manifest.json`, `audio_analysis.toml`. A take uses the prepped `.mov`
-when it exists and the raw `.mp4` otherwise, in which case it has no words.
+`catalogue.blood` reads the model data in `blood/assets/catalogue.json`.
+Stills, video and bake-off workers report progress, files, refusals and
+failures. The provider interface separates the Comfy client from the
+stand-ins used in tests. Reservation and submission are distinct steps:
+the owner records them so a restart need not guess whether to submit a
+paid request again. Generation does not edit the timeline.
 
-A host can have two recordings in one part: Riverside starts a new file when he
-comes back or his microphone changes. `join.ts` makes one take of them in
-`<part>/yarpod/prep/joined/`, as long as the other host's: the first from the
-start, the second to the end. `Take.away` says when he was not recorded.
+## `yarpod.server` — `blood/src/server/`
 
-The library (`$YELLING_AT_ROBOTS_LIBRARY`) supplies the show's assets:
-`opening_sequence.mp4`, `closing_credits.mp4`,
-`hackers_opening_sequence.mp4` (the one it can be without),
-`MX/31 70S COP SHOW/POOR BUT HONEST s.AIF`.
+`cli.blood` resolves the recording, library and state directories.
+`lock.blood` excludes a second writer. `store.blood` opens and appends the
+log, importing legacy decisions only when needed. `app.blood` and
+`routes.blood` handle commands and queries. The loop in `main.blood` owns
+the aggregate, serves HTTP on loopback and sends revision and job events.
+Workers run long jobs; the owner records their results. `resume.blood`
+handles interrupted work. `master.blood` coordinates rendering and
+mastering; `save.blood` checks the current master and files the selected
+assets in the library. Save is not how an edit becomes durable.
 
-## render: `src/render/index.ts`
+## `editor` and `web` — `blood/ui/` and `blood/web/`
 
-```ts
-/** Render one stretch of the timeline, or return the cached file that already shows it. */
-export function renderChunk(
-  episode: Episode,
-  timeline: Timeline,
-  request: ChunkRequest,
-  cacheDir: string,
-): Promise<{ path: string; renderMs: number }>;
+`ui/app.blood` receives events and draws the page from projections.
+`commands.blood` sends edits; `place.blood` persists selection, view and
+preferences. The player, listening passes, tracks, inspector, galleries,
+notes and recording controls live here, not in the host. `web/src/`
+compares successive page descriptions and describes what to change.
+`web/js/page.js` applies those changes and delivers browser events;
+`ui/host.js` holds browser resources such as MediaSource, Web Audio,
+EventSource and the clipboard. The HTML and styles live beside `host.js`
+in `blood/ui/`. `static.blood` serves the document at `/`, its two styles,
+the two host modules and `ui.wasm` only. It never serves source folders.
 
-/** A JPEG of one output frame. */
-export function renderStill(
-  episode: Episode,
-  timeline: Timeline,
-  out: Frame,
-  width: number,
-  cacheDir: string,
-): Promise<{ path: string }>;
+## Builds and comparisons
 
-/** A JPEG of one frame of a screen share, uncropped and without the hosts. */
-export function renderShare(
-  share: Media,
-  frame: Frame,
-  cacheDir: string,
-): Promise<{ path: string }>;
+[ADR 0007](../adr/0007-blood-native-and-wasm.md) explains the two targets.
+`nix flake check` builds the native command and Wasm page and checks the
+Blood workspace. The installed page at `/` loads `/blood/host.js` and
+`/blood/ui.wasm`. The local and installed layouts match. The server streams
+movie byte ranges; this is the only intended difference in behaviour.
 
-/** The whole show as H.264 with 24-bit PCM in a `.mov`, the input `podio master` expects. */
-export function renderFinal(
-  episode: Episode,
-  timeline: Timeline,
-  outPath: string,
-  onProgress: (fraction: number) => void,
-): Promise<void>;
-```
-
-## assist: `src/assist/index.ts`
-
-```ts
-/** A starting point for the episode: decisions, each with its reason. */
-export function propose(
-  episode: Episode,
-  options: { note?: string; runner?: RunnerChoice },
-): Promise<{ decisions: Decision[]; log: ProposalLog }>;
-```
-
-## Material to develop against
-
-- Episode 29, prepared: `~/.cache/yarpod/research/ep29-prep/`. It is an
-  episode folder as described above (raw files, `josh_prepped.mov`,
-  `ian_prepped.mov`, `kept/`). Read-only.
-- Episode 30 part 1, raw, with screen shares:
-  `/home/jshlyd/sbox/yellingatrobots/ep30/pt1/`. Read-only.
-- The library: `/home/jshlyd/sbox/yellingatrobots/`. Read-only.
-- Measured facts to test against: `docs/research/13-show-anatomy.md` (claps
-  in ep29 at 14.660, 543.634, 2173.576 and 3561.025 s; in ep30/pt1 at
-  58.839 s), `05` (file inventory; `pt1/screenshare2.mp4` shows something
-  from 728.000 s, `screenshare1.mp4` from 883.125 s), `09` (share layouts and
-  their filter graphs in `docs/design/screen-share-layouts/filters.md` on the
-  branch `prototypes`).
-- Working references, throwaway, on the branch `prototypes`:
-  `prototypes/chunked-preview/` (chunk rendering and the Media Source player,
-  measured gap-free) and `prototypes/watchdown/` (the interface the owner
-  chose: variants A and C, with B's script pane).
+`blood/judge/run` caches a Git archive of `22b8daa`, extracts a fresh
+reference tree per invocation and runs the comparisons beside it. Neither
+building nor running the editor needs that history. The adapters exercise
+native Blood and Wasm with the original tests. `blood/judge/stage/` is a
+test-only Wasm entry point for the browser stand-ins. The server and
+generation fixtures are separate executables, not production routes. See
+[How it is judged](../../README.md#how-it-is-judged) for commands, what each
+check covers, differences and the episode 29 comparison. Run editors only
+on disposable copies when testing real recordings.

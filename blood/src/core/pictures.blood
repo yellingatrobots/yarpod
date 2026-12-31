@@ -1,0 +1,24 @@
+namespace yarpod.core
+
+@derive(std.Json) pub struct PictureChanges { pub changed: Vec<Decision> = [], pub gone: Vec<str> = [] }
+
+// The first surviving piece keeps its id, even when it is on the right.
+pub fn picture_makes_way(ds: Vec<Decision>, placed: Picture, new_id: () -> str) -> PictureChanges {
+    let result = PictureChanges {}
+    for d in ds {
+        let .Picture(p) = d else { continue }
+        if p.base.id == placed.base.id || !p.range.overlaps(placed.range) { continue }
+        let left = p.range.start < placed.range.start
+        let right = placed.range.end < p.range.end
+        if !left && !right { result.gone.push(p.base.id.clone()) }
+        if left { result.changed.push(.Picture(Picture { range: range(p.range.start, placed.range.start),
+                ..p.clone() })) }
+        if right {
+            let piece = p.clone()
+            piece.range.start = placed.range.end
+            if left { piece.base.id = new_id() }
+            result.changed.push(.Picture(piece))
+        }
+    }
+    result
+}

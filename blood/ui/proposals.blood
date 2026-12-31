@@ -1,0 +1,170 @@
+namespace editor
+
+@derive(std.Json) struct Proposal { n: i64, decisions: Vec<yarpod.core.Decision>, timeline: yarpod.core.Timeline }
+@derive(std.Json) @std.Json(rename_all: "camelCase") struct ProposalSummary {
+    n: i64, runner: str, note: str, created_at: str, frames: i64, cuts: i64, segments: i64,
+}
+struct Runs {
+    list: Option<Vec<ProposalSummary>> = .None, n: i64 = 0, selected: Option<Proposal> = .None,
+    error: str = "", applying: i64 = 0, dates: Map<str, str> = Map.new<str, str>(),
+    query: u64 = 0, list_error: str = "",
+}
+fn Runs.refresh(mut r: Runs, mut asks: Vec<web.Ask>) {
+    r.query += 1
+    request(mut asks, "/api/proposals", "proposal:list:${r.query}")
+}
+fn position(d: yarpod.core.Decision) -> str {
+    if d is .Segment(slot) { return tc(slot.at) }
+    if source_range(d) is .Some(r) { return "${tc(r.start)}–${tc(r.end)}" }
+    ""
+}
+fn filled(d: yarpod.core.Decision) -> bool { slotted(d) is .Some(slot) && (slot.video.is_some() ||
+        slot.voice_over.is_some()) }
+fn comparable(a: yarpod.core.Decision, b: yarpod.core.Decision) -> bool {
+    if a.kind() != b.kind() { return false }
+    if a is .Segment(x) && b is .Segment(y) { return x.at == y.at || x.title == y.title }
+    if a is .Cut(_) | .Picture(_) { return source_range(a) is .Some(x) && source_range(b) is .Some(y) && x.overlaps(y) }
+    true
+}
+fn contents(d: yarpod.core.Decision, carry: bool) -> str {
+    match d {
+        .Cut(c) => "${label(c.certainty)}:${std.json.encode(c.cover)}",
+        .Picture(p) => std.json.encode(p.layout),
+        .Closing(c) => if carry { "" } else { std.json.encode(c.slot) },
+        .Segment(x) => if carry { x.title.clone() } else { "${quoted(x.title)}:${std.json.encode(x.slot)}" },
+        _ => "",
+    }
+}
+fn proposal_item(d: yarpod.core.Decision, stamp: str) -> str {
+    "<li title=\"${esc(d.base().reason)}\">${esc(name_of(d))}<small>$stamp</small></li>"
+}
+fn group(title: str, rows: Vec<str>) -> str {
+    if rows.is_empty() { return "" }
+    "<b>$title · ${rows.len()}</b><ul>${std.text.join(rows,"")}</ul>"
+}
+fn listed(ds: [yarpod.core.Decision]) -> Vec<u64> {
+    let indexes: Vec<u64> = []
+    for i in 0..ds.len() { if !(ds[i] is .Notes(_) | .Art(_) | .Mute(_)) { indexes.push(i) } }
+    indexes
+}
+@derive(Copy, std.Json) struct Shifted { before: u64, after: u64 }
+@derive(std.Json) struct Changes { added: Vec<u64>, removed: Vec<u64>, moved: Vec<Shifted>, updated: Vec<u64> }
+// Prefer identifiers. For cuts and segments named after their old start,
+// an overlap or title only counts if it pairs uniquely in both directions.
+fn changes(before: [yarpod.core.Decision], after: [yarpod.core.Decision]) -> Changes {
+    let old = listed(before);
+    old.retain { i => !(before[i] is .Opening(_)) }
+    let next = listed(after);
+    let updated: Vec<u64> = [];
+    let moved: Vec<Shifted> = []
+    for exact in [true, false] { for i in old.clone() {
+            let d = before[i]
+            let matches = next.filter { j => if exact { d.id() == after[j].id() &&
+                        d.kind() == after[j].kind() } else { comparable(d, after[j]) } }
+            if matches.len() != 1 { continue }
+            let j = matches[0];
+            let paired = after[j]
+            if !exact && old.filter({ k => comparable(before[k], paired) }).len() != 1 { continue }
+            old.retain { k => k != i };
+            next.retain { k => k != j }
+            if position(d) != position(paired) { moved.push(.{ before: i, after: j }) }
+            else if contents(d, filled(d)) != contents(paired, filled(d)) { updated.push(j) }
+        } }
+    old.retain { i => !filled(before[i]) || after.any({ x => x.kind() == before[i].kind() }) }
+    Changes { added: next, removed: old, moved, updated }
+}
+fn comparison_rows(before: [yarpod.core.Decision], after: [yarpod.core.Decision]) -> str {
+    let c = changes(before, after)
+    let added = c.added.map { i => proposal_item(after[i], position(after[i])) }
+    let removed = c.removed.map { i => proposal_item(before[i], position(before[i])) }
+    let moved = c.moved.map { m => proposal_item(after[m.after],
+            "${position(before[m.before])} → ${position(after[m.after])}") }
+    let updated = c.updated.map { i => proposal_item(after[i], position(after[i])) }
+    "${group("Added",added)}${group("Removed",removed)}${group("Moved",moved)}${group("Updated",updated)}"
+}
+@derive(std.Json) struct RunningTime { frames: i64, note: str }
+fn Proposal.running_time(run: Proposal, current: [yarpod.core.Decision]) -> RunningTime {
+    let frames = run.timeline.frames;
+    let note = ""
+    if current.any({ d => d is .Opening(o) &&
+            o.credits == .Coding }) { frames += yarpod.core.CODING_OPENING_PICTURE_FRAMES -
+            yarpod.core.OPENING_PICTURE_FRAMES }
+    if run.decisions.any({ d => d is .Segment(slot) &&
+            slot.slot.video.is_some() }) { note = " · before slot carry-over" }
+    else { for d in current { if d is .Segment(slot) && slot.slot.video is .Some(file) {
+                frames += file.frames;
+                note = " · includes retained bumpers"
+            } } }
+    RunningTime { frames, note }
+}
+fn Proposal.compare(run: Proposal, s: State, busy: bool) -> str {
+    let length = run.running_time(s.decisions);
+    let frames = length.frames;
+    let note = length.note
+    let delta = frames - s.timeline.frames;
+    let sign = if delta < 0 { "−" } else if delta > 0 { "+" } else { "" }
+    let body =
+        "<div class='row'><b>Proposal ${run.n} vs revision ${s.revision}</b><strong>$sign${tc(delta.abs())}</strong></div><small>Running time ${tc(s.timeline.frames)} → ${tc(frames)}$note</small>"
+    let rows = comparison_rows(s.decisions, run.decisions)
+    body.push(if rows == "" { "<p>No edit changes.</p>" } else { "<p>Decision times in source · mm:ss:ff</p>$rows" })
+    let disabled = if busy { "disabled" } else { "" }
+    "$body<small>Replaces current decisions. What is in a slot carries over: its prompts, stills, videos and voice-over.</small><button class='primary' id='apply' $disabled>Apply proposal ${run.n}</button>"
+}
+fn Runs.draw(r: Runs, s: State, mut nodes: Vec<web.Node>) {
+    if r.list_error != "" { nodes.push(html("#runs", esc(r.list_error))) }
+    else if r.list is .Some(proposals) {
+        let body = ""
+        for index in 0..proposals.len() {
+            let proposal = proposals[proposals.len() - index - 1]
+            let n = proposal.n
+            let runner = esc(proposal.runner)
+            let more = if proposal.note != "" { " · ${esc(proposal.note)}" } else { "" }
+            let date = r.dates.get(proposal.created_at) ?? "…"
+            body.push("<button data-n='$n' aria-pressed='${n==r.n}'><b>#$n · $runner</b> ${clock(proposal.frames)}")
+            body
+                .push(
+                " · ${proposal.cuts} cuts · ${proposal.segments} segments<small>${esc(date)}$more</small></button>")
+        }
+        nodes.push(html("#runs", if body == "" { "No proposals yet." } else { body }))
+    }
+    if r.selected is .Some(run) { nodes.push(html("#comparison", run.compare(s, r.applying != 0))) }
+    else if r.n != 0 { nodes.push(html("#comparison", if r.error != "" { esc(r.error) } else { "Comparing…" })) }
+}
+fn Editor.proposal_reply(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    if e.msg == "proposal:list:${a.proposals.query}" {
+        if !e.ok {
+            a.proposals.list_error = e.value.clone();
+            return
+        }
+        a.proposals.list_error = ""
+        let proposals = decode<Vec<ProposalSummary>>(e.value)?
+        for proposal in proposals {
+            let time = proposal.created_at
+            if !a.proposals.dates.contains(time) { ask(mut asks, "calendar",
+                    "{\"time\":${quoted(time)},\"options\":{}}", "proposal:date:$time") }
+        }
+        a.proposals.list = .Some(move proposals)
+    } else if e.msg.starts_with("proposal:date:") {
+        if !e.ok { fail problem(e.value) }
+        a.proposals.dates.insert(e.msg[14..e.msg.len()].clone(), decode<str>(e.value)?)
+    } else if e.msg == "proposal:${a.proposals.n}" {
+        if e.ok { a.proposals.selected = .Some(decode<Proposal>(e.value)?) } else { a.proposals.error = e.value
+                .clone() }
+    } else if e.msg == "proposal:applied" {
+        let n = a.proposals.applying;
+        a.proposals.applying = 0
+        if !e.ok {
+            a.notify(mut asks, e.value);
+            return
+        }
+        let next = decode<State>(e.value)?;
+        let revision = next.revision
+        a.apply(move next, mut asks, "", false)
+        if a.place.take() is .Some(p) {
+            p.open.panel = .None;
+            a.at.step(mut asks, "view", std.json.encode(p.open));
+            a.place = .Some(move p)
+        }
+        a.notify(mut asks, "Applied proposal $n · revision $revision")
+    }
+}

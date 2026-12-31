@@ -1,0 +1,122 @@
+namespace editor
+
+// /api/state has the source clocks and screen geometry, not the takes.
+@derive(std.Json) struct Bleep { host: yarpod.core.Host, range: yarpod.core.Range, term: str }
+@derive(std.Json) struct Share { id: str, active: Vec<yarpod.core.Range>, width: f64, height: f64 }
+@derive(std.Json) struct Part { id: str, offset: i64, frames: i64, shares: Vec<Share>, claps: Vec<i64>,
+    bleeps: Vec<Bleep> }
+@derive(std.Json) struct Episode { number: f64, frames: i64, parts: Vec<Part> }
+@derive(std.Json) struct History { undo: Option<str> = .None, redo: Option<str> = .None }
+@derive(std.Json) struct State {
+    revision: i64, episode: Episode, decisions: Vec<yarpod.core.Decision>, timeline: yarpod.core.Timeline,
+    undo: Map<str, Map<str, str>>, history: History = History {},
+}
+fn State.offset(s: State, name: str) -> Option<i64> {
+    for p in s.episode.parts { if name == p.id { return .Some(p.offset) } }
+    .None
+}
+fn State.shot(s: State, out: i64) -> Option<view yarpod.core.Shot> {
+    for shot in s.timeline.shots { if shot.out.contains(out) { return .Some(shot) } }
+    .None
+}
+fn State.source(s: State, out: i64) -> Option<i64> {
+    let shot = s.shot(out)?
+    let start = yarpod.core.start_with(shot, { id => s.offset(id) }) ?? {
+        assert false;
+        return .None
+    }
+    .Some(start? + out - shot.out.start)
+}
+fn State.output(s: State, source: i64) -> i64 {
+    yarpod.core.out_with(s.timeline, source, { id => s.offset(id) }) ?? {
+        assert false;
+        return 0
+    }
+}
+fn State.opening(s: State) -> Option<view yarpod.core.Shot> {
+    for sound in s.timeline.sounds { if sound.role == .Opening { return s.shot(sound.out.start) } }
+    .None
+}
+fn State.marker(s: State, id: str) -> Option<i64> {
+    for m in s.timeline.markers { if m.decision == id { return .Some(m.out) } }
+    .None
+}
+fn State.decision(s: State, id: str) -> Option<view yarpod.core.Decision> {
+    for d in s.decisions { if d.id() == id { return .Some(d) } }
+    .None
+}
+// Keep the same source frame, or the same place in an insert as its marker moves.
+fn reposition(before: State, after: State, out: i64) -> i64 {
+    if before.source(out) is .Some(source) { return after.output(source) }
+    let .Some(old) = before.shot(out) else {
+        assert false;
+        return 0
+    }
+    let delta = out - old.out.start
+    if before.opening() is .Some(was) && was.out == old.out && after.opening() is .Some(now) {
+        return std.num.min(now.out.end - 1, now.out.start + delta)
+    }
+    for shot in after.timeline.shots {
+        if shot.decision != old.decision { continue }
+        if (shot.source is .Black && old.source is .Black) ||
+            (shot.source is .Clip { media: a, .. } && old.source is .Clip { media: b, .. } && a.path == b.path) {
+            return std.num.min(shot.out.end - 1, shot.out.start + delta)
+        }
+    }
+    for shot in before.timeline.shots {
+        if shot.out.start >= old.out.end && before.source(shot.out.start) is .Some(at) { return after.output(at) }
+    }
+    after.marker(old.decision.clone() ?? "") ?? after.timeline.frames - 1
+}
+fn cover_for(turns: [yarpod.core.Turn], start: i64) -> yarpod.core.Cover {
+    let frames = yarpod.core.COVER_LEG_FRAMES_DEFAULT
+    let balance = 0i64
+    for turn in turns {
+        if turn.range.start >= start || turn.range.end <= start - frames { continue }
+        for w in turn.words {
+            if w.range.start >= start - frames &&
+                w.range.start < start { balance += if turn.host == .Ian { 1 } else { -1 } }
+        }
+    }
+    let host: yarpod.core.Host = if balance > 0 { .Ian } else { .Josh }
+    .{ before: .{ host, frames }, after: .{ host: host.other(), frames } }
+}
+// Compare only the rendered spans: a change elsewhere, even to a shot
+// that straddles the boundary, must not invalidate a loaded chunk.
+fn chunk_key(t: yarpod.core.Timeline, track: yarpod.core.Stream, n: i64) -> str {
+    let size = yarpod.core.CHUNK_FRAMES
+    let window = yarpod.core.range(n * size, std.num.min(n * size + size, t.frames))
+    let key = std.json.encode(window)
+    if track == .Video {
+        for shot in t.shots {
+            let .Some(span) = shot.out.intersect(window) else { continue }
+            let delta = span.start - shot.out.start
+            let source: yarpod.core.ShotSource = match shot.source {
+                .Black => .Black,
+                .Hosts { part, start, layout, plays } => .Hosts { part: part.clone(), start: start + delta,
+                    layout: layout.clone(), plays },
+                .Clip { media, start, sign } => {
+                    let at = start + delta
+                    let visible = if sign is .Some(text) && text.range.overlaps(yarpod.core.range(at,
+                        at + span.length())) { sign.clone() } else { Option<yarpod.core.SignText>.None }
+                    .Clip { media: media.clone(), start: at, sign: visible }
+                },
+            }
+            key.push("[${std.json.encode(span)},${std.json.encode(source)},null]")
+        }
+    } else {
+        for sound in t.sounds {
+            let .Some(span) = sound.out.intersect(window) else { continue }
+            let delta = span.start - sound.out.start
+            let source: yarpod.core.SoundSource = match sound.source {
+                .Host { part, host, start } => .Host { part: part.clone(), host, start: start + delta },
+                .File { media, start } => .File { media: media.clone(), start: start + delta },
+            }
+            let heard = yarpod.core.audible_ranges(sound, window)
+            key
+                .push(
+                "[${std.json.encode(span)},${std.json.encode(source)},[${sound.gain_db},${std.json.encode(heard)}]]")
+        }
+    }
+    key
+}

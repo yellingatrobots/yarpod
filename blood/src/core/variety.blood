@@ -1,0 +1,91 @@
+namespace yarpod.core
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase")
+pub enum VarietyPart { Film, Moment, Camera, Colours, People, Robots }
+pub const VARIETY_PARTS: [VarietyPart; 6] = [.Film, .Moment, .Camera, .Colours, .People, .Robots]
+pub const OFF: str = "off"
+pub const RANDOM: str = "random"
+@derive(std.Json) @std.Json(transparent) pub struct Variety { pub choices: Map<str, str> }
+priv fn VarietyPart.key(p: VarietyPart) -> str {
+    match p {
+        .Film => "film",
+        .Moment => "moment",
+        .Camera => "camera",
+        .Colours => "colours",
+        .People => "people",
+        .Robots => "robots"
+    }
+}
+priv fn capitalized(s: str) -> str from {} {
+    if s.is_empty() { return "" }
+    let d = std.text.decode_char(s, 0)
+    // charAt(0) uppercases one UTF-16 code unit. Supplementary characters
+    // therefore stay as they are even when the scalar has an uppercase form.
+    if d.c > 65535 || !cased(d.c) { return s.clone() }
+    let first = full_upper(d.c)
+    first.push(s[d.len..s.len()])
+    first
+}
+pub fn drawn_from(part: VarietyPart, cover: bool) -> Vec<str> { catalogue(part, cover) }
+priv fn entries_of(part: VarietyPart) -> Vec<str> {
+    let entries = drawn_from(part, false)
+    if part == .Camera { entries.append_move(drawn_from(part, true)) }
+    entries
+}
+pub fn entry_name(entry: str) -> str {
+    let end = std.text.find_byte_from(entry, 0, { b => b == 58 || b == 44 }) ?? entry.len()
+    let first = entry[0..end].clone()
+    for article in ["a ", "an ", "the "] {
+        if first.starts_with(article) { return capitalized(first[article.len()..first.len()].clone()) }
+    }
+    capitalized(first)
+}
+pub fn entry_of(part: VarietyPart, name: str) -> Option<str> {
+    let entries = entries_of(part)
+    for s in move entries { if entry_name(s) == name { return .Some(move s) } }
+    .None
+}
+pub fn all_variety(value: str) -> Variety {
+    let choices = Map.new<str, str>()
+    for p in VARIETY_PARTS { choices.insert(p.key(), value.clone()) }
+    Variety { choices }
+}
+pub fn variety_of(v: std.json.Value) -> Option<Variety> {
+    if v is .Str(level) {
+        if level == "high" { return .Some(all_variety(RANDOM)) }
+        if level == "low" { return .Some(all_variety(OFF)) }
+        if level == "medium" {
+            let variety = all_variety(OFF)
+            variety.choices.insert("camera", RANDOM.clone())
+            return .Some(variety)
+        }
+        return .None
+    }
+    let choices = Map.new<str, str>()
+    for p in VARIETY_PARTS {
+        let chosen = string_field(v, p.key())?
+        if chosen != OFF && chosen != RANDOM && entry_of(p, chosen).is_none() { return .None }
+        choices.insert(p.key(), move chosen)
+    }
+    .Some(Variety { choices })
+}
+pub fn variety_in(direction: str) -> Map<str, str> {
+    let found = Map.new<str, str>()
+    for p in VARIETY_PARTS {
+        for entry in entries_of(p) {
+            if direction.contains(entry) {
+                found.insert(p.key(), entry_name(entry));
+                break
+            }
+        }
+    }
+    found
+}
+@derive(std.Json) priv struct PartChoices { part: VarietyPart, name: str, entries: Vec<str>, cover: Vec<str>,
+    other: Vec<str> }
+priv fn picker() -> Vec<PartChoices> {
+    [PartChoices {
+            part, name: capitalized(part.key()), entries: entries_of(part).map { e => entry_name(e) },
+            cover: drawn_from(part, true), other: drawn_from(part, false),
+        } for part in VARIETY_PARTS]
+}

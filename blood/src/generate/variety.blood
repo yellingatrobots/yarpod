@@ -1,0 +1,69 @@
+namespace yarpod.generate
+
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct VarietyRequest {
+    pub kind: StillKind, pub count: u64, pub variety: yarpod.core.Variety, pub earlier: Vec<str>,
+    pub first_as_written: bool = false,
+}
+priv struct Draw { entry: str, uses: u64, chance: f64, position: u64 }
+priv fn draw(entries: Vec<str>, count: u64, earlier: Vec<str>, random: () -> f64) -> Vec<str> {
+    assert !entries.is_empty()
+    let out: Vec<str> = []
+    while out.len() < count {
+        let pool: Vec<Draw> = []
+        for entry in entries {
+            let uses = 0u64
+            for prior in earlier { if prior.contains(entry) { uses += 1 } }
+            pool.push(.{ entry: entry.clone(), uses, chance: random(), position: pool.len() })
+        }
+        pool.sort_by { a, b =>
+            if a.uses != b.uses { a.uses.cmp(b.uses) }
+            else if a.chance != b.chance { a.chance.cmp(b.chance) }
+            else { a.position.cmp(b.position) }
+        }
+        for item in move pool {
+            if out.len() == count { break }
+            out.push(item.entry)
+        }
+    }
+    out
+}
+priv fn said(part: yarpod.core.VarietyPart, entry: str) -> str {
+    match part {
+        .Film => "Make it a frame from $entry. Its surroundings, extras, clothing, props and light are of that film.",
+        .Moment => "Show it $entry.",
+        .Camera => "Camera: $entry.",
+        .Colours => "Colours of the whole picture: $entry.",
+        .People => "Where the primary request has a person without a name or a description, cast $entry.",
+        .Robots => "Where it has a robot or a machine without one, make it $entry.",
+    }
+}
+pub fn still_directions(r: VarietyRequest, random: () -> f64) -> Vec<str> {
+    let skip = if r.first_as_written && r.count > 0 { 1u64 } else { 0u64 }
+    let n = r.count - skip
+    let out = Vec.filled<str>(r.count, "")
+    let opening = if (r.variety.choices.get("film") ?? "off") == "off" {
+        "Keep the primary request as it is, but for what follows: that replaces whatever it says of the same."
+    } else {
+        "Reinvent the scene. Keep only who is in it, what they do to each other, and the joke of the primary request, with any place, text or thing it names. Everything else in it is one possible version, and not this one: invent the rest again."
+    }
+    for part in yarpod.core.VARIETY_PARTS {
+        let name = match part {
+            .Film => "film",
+            .Moment => "moment",
+            .Camera => "camera",
+            .Colours => "colours",
+            .People => "people",
+            .Robots => "robots"
+        }
+        let chosen = r.variety.choices.get(name) ?? "off"
+        if chosen == "off" { continue }
+        let entries = if yarpod.core.entry_of(part, chosen) is .Some(entry) { Vec.filled<str>(n, entry) }
+        else { draw(yarpod.core.drawn_from(part, r.kind is .Cover), n, r.earlier, random) }
+        for i in 0..n {
+            if out[i + skip] == "" { out[i + skip] = opening.clone() }
+            out[i + skip].push(" ${said(part,entries[i])}")
+        }
+    }
+    for s in mut out { if s != "" { s.push(" Named characters keep their own faces, bodies and materials.") } }
+    out
+}

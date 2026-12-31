@@ -1,0 +1,73 @@
+namespace yarpod.server
+
+priv fn streams(path: str) -> Vec<std.json.Value> needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let cmd = std.sys.command("ffprobe")
+    cmd.args = ["-v", "error", "-show_streams", "-of", "json", path.clone()]
+    cmd.timeout_ns = 30000000000
+    let reply = std.sys.Process.run_status(cmd)?
+    if reply.status != .Code(0) { fail problem("ffprobe $path: ${reply.stderr.trim()}") }
+    stream_list(path, reply.stdout)?
+}
+priv fn stream_list(path: str, stdout: str) -> Vec<std.json.Value> fails { Failure } {
+    let data = try { std.json.Value.parse(stdout)? } catch {
+        e => fail problem(json_diagnostic(stdout, e))
+    }
+    let list = field(data, "streams")
+    if !(list is .List(_)) { fail problem("$path: ffprobe reported no streams") }
+    decode(list)?
+}
+// ffprobe can put a number in quotes. The reference accepts any positive
+// whole Number here, but requires decimal digits on each side of a time base.
+priv fn positive(v: std.json.Value, key: str) -> f64 {
+    let x = field(v, key)
+    let n = if x is .Str(raw) {
+        let s = js_trim(raw)
+        if s.len() > 2 && s.starts_with("0") {
+            let radix = match s.byte(1) {
+                120 | 88 => 16u8,
+                111 | 79 => 8u8,
+                98 | 66 => 2u8,
+                _ => 0u8
+            }
+            if radix != 0 { return (std.num.parse_u64_radix(s[2..s.len()], radix) ?? 0).to_f64() }
+        }
+        std.num.parse_f64(s) ?? 0.0
+    } else { x.as_f64() ?? 0.0 }
+    if n.is_finite() && n.floor() == n { n } else { 0.0 }
+}
+priv fn stream_frames(v: std.json.Value, message: str) -> f64 fails { Failure } {
+    let base = text(v, "time_base").split("/")
+    let length = problem(message)
+    let .Some(ticks) = field(v, "duration_ts").as_u64() else { fail length }
+    if base.len() != 2 { fail length }
+    for side in base {
+        if side.is_empty() { fail length }
+        for i in 0..side.len() { if !std.text.is_ascii_digit(side.byte(i)) { fail length } }
+    }
+    let n = try { std.text.parse_u64(base[0])? } catch {
+        _ => fail length
+    }
+    let d = std.text.parse_u64(base[1]) ?? 0
+    if d == 0 { fail length }
+    (ticks.to_f64() * n.to_f64() * 24.0 / d.to_f64()).floor()
+}
+priv fn probe(path: str) -> std.json.Value needs { std.sys.Process, std.sys.Clock } fails { Failure, std.sys.IoError } {
+    let measured = video_of(path, streams(path)?)?
+    try { yarpod.ingest.require_steady_picture(path)? } catch {
+        e => fail problem(e.message)
+    }
+    measured
+}
+priv fn video_of(path: str, list: Vec<std.json.Value>) -> std.json.Value fails { Failure } {
+    let .Some(i) = list.find_index({ s => text(s,
+            "codec_type") == "video" }) else { fail problem("$path: it has no picture") }
+    let v = list[i]
+    let frames = stream_frames(v, "$path: its picture has no length")?
+    if frames < 1.0 { fail problem("$path: its picture is shorter than one frame") }
+    let width = positive(v, "width");
+    let height = positive(v, "height")
+    if width <= 0.0 || height <= 0.0 { fail problem("$path: its picture has no size") }
+    let audio = list.any { s => text(s, "codec_type") == "audio" }
+    obj([("path", json(path)), ("frames", json(frames)), ("width", json(width)), ("height", json(height)), ("hasVideo",
+            .Bool(true)), ("hasAudio", json(audio))])
+}

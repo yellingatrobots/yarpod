@@ -1,0 +1,8 @@
+Package {
+    name: "editor"
+    deps: [
+        Dep { name: "yarpod", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "web", allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["page_start", "page_event"] }
+}

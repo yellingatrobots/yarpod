@@ -1,0 +1,41 @@
+namespace yarpod.server
+
+priv fn fields(v: std.json.Value) fails { Failure } {
+    if !v.is_object() { fail reject(400, "the body is not an object") }
+}
+priv fn revision_of(v: std.json.Value) -> i64 fails { Failure } {
+    fields(v)?
+    let rev = field(v, "revision").as_i64() ?? -1
+    if rev < 0 { fail reject(400, "revision is not a whole number") }
+    rev
+}
+priv fn require_revision(a: App, revision: i64) fails { Failure } {
+    if revision != a.store.revision { fail reject(409,
+            "revision $revision is not the current one, ${a.store.revision}") }
+}
+priv fn parse_ops(v: std.json.Value) -> Vec<yarpod.core.DecisionOp> fails { Failure } {
+    let .Some(.List(items)) = v.get_view("ops") else { fail reject(400, "ops is not a list") }
+    if items.len() == 0 { fail reject(400, "ops is empty: nothing to change") }
+    if items.len() > 10000 { fail reject(400, "more than 10000 ops in one request") }
+    let ops: Vec<yarpod.core.DecisionOp> = []
+    for i in 0..items.len() {
+        let op = try { yarpod.core.parse_op(items.get(i), "ops[$i]")? } catch {
+            e => fail reject(400, e.message)
+        }
+        ops.push(op)
+    }
+    ops
+}
+priv fn apply(ds: Vec<std.json.Value>, ops: Vec<yarpod.core.DecisionOp>) -> Vec<std.json.Value> fails { Failure } {
+    try { yarpod.core.apply_ops(ds, ops)? } catch {
+        e => fail reject(422, e.message)
+    }
+}
+priv fn change(mut a: App, body: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let v = safe(a.store.secret, body)?
+    let rev = revision_of(v)?
+    let ops = parse_ops(v)?
+    require_revision(a, rev)?
+    mutate(mut a, ops, .Null, true)?
+}

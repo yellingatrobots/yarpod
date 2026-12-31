@@ -1,0 +1,73 @@
+namespace stage
+
+@derive(std.Json) enum Waves {
+    Tracks(editor.State)
+    Shot { state: editor.State, shot: yarpod.core.Shot }
+    Visible { parts: Vec<editor.Heard>, view: editor.Viewport }
+    Marks { state: editor.State, host: yarpod.core.Host, parts: Vec<editor.Heard> }
+    Bars { parts: Vec<editor.Heard>, view: editor.Viewport, width: u64, height: u64, host: yarpod.core.Host,
+        peaks: yarpod.core.Peaks, tiles: Vec<yarpod.ingest.FinePeaks> }
+    Levels { file: yarpod.ingest.FilePeaks, from: f64, span: f64, width: u64 }
+    Read(str)
+    Retain(Vec<str>)
+    Finish(web.Event)
+}
+@derive(std.Json) struct TrackRow {
+    out: yarpod.core.Range, decision: Option<str>, source: Option<yarpod.core.SoundSource> = .None,
+    label: str = "", row: u64 = 0, start: i64 = 0,
+}
+fn track_rows(s: editor.State) -> str {
+    let tracks = Map.new<str, Vec<TrackRow>>()
+    for key in yarpod.core.TRACKS {
+        let rows: Vec<TrackRow> = []
+        if key is .Josh | .Ian {
+            let h: yarpod.core.Host = if key == .Josh { .Josh } else { .Ian }
+            let sounds = editor.host_sounds(s, h);
+            let spans = editor.heard(s, h)
+            for i in 0..sounds.len() {
+                let sound = s.timeline.sounds[sounds[i]]
+                rows.push(.{ out: spans[i].out, decision: sound.decision.clone(), source: .Some(sound.source.clone()),
+                    start: spans[i].start })
+            }
+        } else {
+            for b in editor.blocks(s, key) {
+                let source: Option<yarpod.core.SoundSource> = if b.sound is .Some(i) { .Some(s.timeline.sounds[i].source
+                        .clone()) } else { .None }
+                rows.push(.{ out: b.out, decision: b.id.clone(), source, label: b.title.clone(), row: b.row })
+            }
+        }
+        tracks.insert(editor.label(key), move rows)
+    }
+    std.json.encode(tracks)
+}
+fn waves(mut a: editor.Editor, cmd: Waves) -> str fails { editor.Problem } {
+    match cmd {
+        .Tracks(s) => track_rows(s),
+        .Shot { state, shot } => std.json.encode(yarpod.core.start_with(shot,
+            { id => state.offset(id) }) ?? { fail editor.problem("Unknown part") }),
+        .Visible { parts, view } => std.json.encode(editor.visible_sound(parts, view)),
+        .Marks { state, host, parts } => std.json.encode(editor.audio_marks(state, host, parts)),
+        .Bars { parts, view, width, height, host, peaks, tiles } => std.json.encode(editor.wave_heights(parts, view,
+            width, height, host, peaks, tiles)),
+        .Levels { file, from, span, width } => std.json.encode(editor.levels(file, from, span, width)),
+        .Read(path) => {
+            let t = a.tracks.take() ?? editor.Tracks {}
+            let ticket = t.files.begin(path)
+            let file = if t.files.ready.get_view(path) is .Some(peaks) { std.json.encode(peaks) } else { "null" }
+            a.tracks = .Some(move t)
+            "{\"ticket\":${std.json.encode(ticket)},\"file\":$file}"
+        },
+        .Retain(paths) => {
+            let t = a.tracks.take() ?? editor.Tracks {}
+            t.files.retain(paths);
+            a.tracks = .Some(move t);
+            "null"
+        },
+        .Finish(event) => {
+            let asks: Vec<web.Ask> = [];
+            let notice = a.notice
+            a.wave(event, mut asks)?
+            if a.notice == notice { "null" } else { editor.quoted(a.message) }
+        },
+    }
+}

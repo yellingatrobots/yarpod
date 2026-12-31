@@ -1,0 +1,99 @@
+namespace yarpod.server
+
+priv fn filed_takes(a: App) -> Map<str, str> {
+    let dir = a.store.dir
+    let taken = Map.new<str, str>()
+    for e in a.store.events {
+        if e.kind == "take-filed" && field(e.fields, "made").is_str() && field(e.fields, "file").is_str() {
+            taken.insert(from_log(dir, text(e.fields, "made")), from_log(dir, text(e.fields, "file")))
+        }
+    }
+    taken
+}
+priv fn video_file(dir: str, work: yarpod.core.VideoWork) -> Option<str> {
+    if work.filed is .Some(path) { return .Some(from_log(dir, path)) }
+    if work.made is .Some(path) { return .Some(from_log(dir, path)) }
+    .None
+}
+priv fn video_views(a: App) -> std.json.Value fails { Failure } {
+    let list: Vec<std.json.Value> = []
+    let sets: Vec<std.json.Value> = []
+    let dir = a.store.dir
+    let taken = filed_takes(a)
+    for w in videos(a)? {
+        let v = object_without(json(w), ["name", "line", "sending", "submitted", "made", "filed", "stalled"])
+        let outcome = json(w.outcome)
+        if has(outcome, "file") { outcome = patch(outcome, obj([("file", json(from_log(dir, text(outcome,
+                    "file"))))])) }
+        let file = json(video_file(dir, w))
+        v = patch(v, obj([("still", json(from_log(dir, w.still))), ("outcome", outcome), ("file", file)]))
+        let status = if w.outcome.is_some() { obj([("state", .Str("done"))]) } else if w.stalled is .Some(why) {
+            obj([("state", .Str("stalled")), ("error", .Str("$why. ${yarpod.core.STALLED_NEXT}"))])
+        } else { obj([("state", .Str("running"))]) }
+        list.push(patch(v, status))
+    }
+    for w in bakeoffs(a)? {
+        let v = object_without(json(w), ["line", "entries"])
+        let stalled = stalled_models(w)
+        if w.state == .Running && !stalled.is_empty() && stalled.len() == w.entries.count({ e => e.result.is_none() }) {
+            v = patch(v, obj([("state", .Str("stalled")), ("error",
+                    .Str("${std.text.join(stalled,"; ")}. ${yarpod.core.STALLED_NEXT}"))]))
+        }
+        let models = w.entries.map { e => e.model.clone() }
+        let results: Vec<std.json.Value> = []
+        for entry in w.entries {
+            let .Some(end) = entry.result else { continue }
+            let r = json(end)
+            let media = field(r, "media")
+            if taken.get_view(text(media, "path")) is .Some(file) { r = patch(r, obj([("media", patch(media,
+                        obj([("path", json(file))])))])) }
+            results.push(r)
+        }
+        let slot = if w.slot is .Some(id) { json(yarpod.core.slot_now(a.store.events, id,
+                w.line)) } else { std.json.Value.Null }
+        sets.push(patch(v, obj([("slot", slot), ("still", json(from_log(dir, w.still))), ("models", json(models)),
+            ("results", json(results))])))
+    }
+    list.reverse();
+    sets.reverse()
+    obj([("videos", json(list)), ("bakeoffs", json(sets))])
+}
+priv fn pick_video(mut a: App, slot: str, v: std.json.Value) -> Answer needs { http.Client, std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    fields(v)?
+    if !field(v, "job").is_str() { fail reject(400, "job is not a string") }
+    if has(v, "model") && !field(v, "model").is_str() { fail reject(400, "model is not a string") }
+    let job = text(v, "job");
+    let model = text(v, "model")
+    let picked = ""
+    let take = false
+    for video in videos(a)? {
+        if video.job == job { picked = video_file(a.store.dir, video) ?? "" }
+    }
+    for bakeoff in bakeoffs(a)? {
+        if bakeoff.job != job { continue }
+        let taken = filed_takes(a)
+        for entry in bakeoff.entries {
+            if entry.model != model { continue }
+            let .Some(result) = entry.result else { continue }
+            let media = result.get("media") ?? .Null
+            let made = text(media, "path")
+            picked = taken.get(made) ?? made.clone()
+            take = true
+        }
+    }
+    if picked == "" { fail reject(404, "$job has no such video") }
+    if !existing(picked)? { fail reject(404, "the video is no longer at $picked") }
+    if take && inside(picked, a.options.dirs.generated)? {
+        let name = stem_of(slotted(a, slot)?)
+        let still = from_log(a.store.dir, bakeoff_work(a, job)?.still)
+        let file = file_media(a.options, picked, name, true)?
+        let details = obj([("model", json(model)), ("still", json(in_log(a.store.dir, still))), ("made",
+                json(in_log(a.store.dir, picked))), ("file", json(in_log(a.store.dir, file)))])
+        record_job(mut a, job, "take-filed", details)?
+        if existing(still)? { file_chosen(mut a, slot, still, name)? }
+        picked = file
+    }
+    a.serial += 1
+    wait_for(mut a, "pick/${a.serial}", "probe", [json(picked)], json(slot))?
+}

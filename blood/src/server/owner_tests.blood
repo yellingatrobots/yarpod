@@ -1,0 +1,195 @@
+namespace yarpod.server
+
+// No listener or workers: drive the same single owner as the poll loop. The
+// tests decide when a worker replies and when a client goes away.
+priv fn test_owner() -> App {
+    let m = yarpod.core.Media { path: "/clip", frames: 48, width: yarpod.core.Whole(1280.0),
+        height: yarpod.core.Whole(720.0), has_video: true, has_audio: true }
+    let e = yarpod.core.Episode { number: yarpod.core.Whole(7.0), dir: "/episode", frames: 1000, parts: [],
+        assets: .{ opening: m.clone(), closing: m.clone(), coding_opening: .None, transition_music: m } }
+    let dirs = Dirs { ui: "", config: "", cache: "", final: "", generated: "", assets: "", library: "/stock" }
+    let options = Options { episode: e, dir: "/state", dirs, defaults: [] }
+    let store = Store { dir: "/state", size: .{ events: 0, bytes: 0, types: [] }, events: [], revision: 0, saved: .None,
+        source: "defaults", started: false, first: [], clock: .Some(0), secret: yarpod.generate.KeySource.fixed(.None),
+        diagnostics: Map.new<str, Diagnostic>() }
+    App { options, store, decisions: .{ items: [], wire: [] }, timeline: .{ frames: 48, shots: [], sounds: [],
+            markers: [] }, unwritten: Map.new<str, str>(),
+        jobs: Jobs { counts: Map.new<str, u64>() }, proposals: Map.new<i64, Proposal>() }
+}
+
+test "job ids separate runs; a progress update changes the text but never goes back" {
+    let a = test_owner()
+    assert job_name(mut a, "voice-over") == "voice-over-1"
+    a.options.job_run = .Some("r1")
+    let b = test_owner()
+    b.options.job_run = .Some("r2")
+    let first = job_name(mut a, "voice-over")
+    let next = job_name(mut b, "voice-over")
+    assert first == "voice-over-r1-2" && next == "voice-over-r2-1"
+    let id = job_name(mut a, "stills")
+    running_job(mut a, .Stills, id, .None)
+    progress(mut a, id, 0.5, .Some("1 of 2 agents finished"))
+    progress(mut a, id, 0.25, .Some("still 1 of 2"))
+    progress(mut a, id, 1.0, .Some("2 of 2 agents finished"))
+    provide { std.sys.Stdio.Null } { report_end(mut a, id, .Ok(.Null)) }
+    assert a.notices.len() == 5
+    assert a.notices[0]
+        .encode() == "{\"type\":\"job\",\"job\":\"$id\",\"kind\":\"stills\",\"state\":\"running\",\"progress\":0}"
+    assert has(a.notices[4], "result") && field(a.notices[4], "result").is_null()
+    let levels = [0.0f64, 0.5, 0.5, 1.0, 1.0]
+    let messages = ["", "1 of 2 agents finished", "still 1 of 2", "2 of 2 agents finished", ""]
+    for i in 0..5 {
+        let event = a.notices[i]
+        assert field(event, "progress").as_f64() == .Some(levels[i])
+        assert text(event, "message") == messages[i]
+        assert text(event, "state") == if i == 4 { "done" } else { "running" }
+    }
+}
+
+test "prep prints elapsed time for each part separately and a total only when something ran" {
+    let r = PrepReport { start: 0 }
+    assert PREP_MS >= 7200000 && prep_summary(r, 0).is_none()
+    let sec = 1000000000u64
+    assert prep_line(mut r, .Part(.{ part: "pt1", hosts: [.Josh, .Ian], prep_dir: "/media/ep50/pt1/yarpod/prep" }),
+        5 * sec) == .Some(
+        "yarpod: preparing pt1 (Josh and Ian) with podio in /media/ep50/pt1/yarpod/prep. An hour of recording takes from 25 minutes to an hour.")
+    assert prep_line(mut r, .Progress("  … transcribing josh (15s)"),
+        20 * sec) == .Some("podio pt1 [0:15]   … transcribing josh (15s)")
+    assert prep_line(mut r, .Progress(""), 20 * sec).is_none()
+    assert prep_line(mut r, .Progress("ian    wrote ian_prepped.mov"),
+        3730 * sec) == .Some("podio pt1 [1:02:05] ian    wrote ian_prepped.mov")
+    assert prep_line(mut r, .Part(.{ part: "pt2", hosts: [.Ian], prep_dir: "/media/ep50/pt2/yarpod/prep" }),
+        3730 * sec) == .Some(
+        "yarpod: preparing pt2 (Ian) with podio in /media/ep50/pt2/yarpod/prep. An hour of recording takes from 25 minutes to an hour.")
+    assert prep_line(mut r, .Progress("ian    wrote ian_prepped.mov"),
+        3791 * sec) == .Some("podio pt2 [1:01] ian    wrote ian_prepped.mov")
+    assert prep_summary(r, 3791 * sec) == .Some("yarpod: prepared 2 part(s) in 1:03:11")
+}
+
+test "a repeated voice names the untitled segment once and never after Finalize" {
+    let a = test_owner()
+    let media = a.options.episode.assets.opening.clone()
+    let sound = yarpod.core.Sound { out: .{ start: 0, end: 48 }, role: .VoiceOver, decision: .Some("seg-1"),
+        source: .File { media: media.clone(), start: 0 } }
+    a.timeline.sounds = [sound.clone(), sound]
+    let voice = yarpod.core.whole_voice_over(media)
+    let segment = yarpod.core.Segment { base: .{ id: "seg-1" }, title: " ", at: 1, stop: 1,
+        audio: .{ josh: .{}, ian: .{} }, slot: .{ voice_over: .Some(voice.clone()) } }
+    a.decisions.items = [.Segment(segment.clone())]
+    let expected: Vec<str> = ["the segment with id \"seg-1\""]
+    assert unfinished(a) == expected
+    voice.finalized = .Some(a.options.episode.assets.closing.clone())
+    segment.slot.voice_over = .Some(voice)
+    a.decisions.items = [.Segment(segment)]
+    assert unfinished(a).is_empty()
+}
+
+test "only the art kind's own filenames count, including numbered old filings" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/art")?
+        for name in ["podcast_cover.jpg", "podcast_cover_1.png", "podcast_cover_02.png", "podcast_cover_final.png",
+            "podcast_cover_2.png.bak", "old_podcast_cover.png", "video_thumbnail.jpg"] {
+            std.sys.write_text("/art/$name", "x")?
+        }
+        assert newest("/art", "cover")?.is_none()
+        for name in ["podcast_cover.png", "podcast_cover_12.png"] {
+            std.sys.write_text("/art/$name", "x")?
+            assert newest("/art", "cover")? == .Some("/art/$name")
+        }
+    }
+}
+
+test "a clean return releases its own lock and lets the next owner in" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/state")?
+        for port in 4930..4932 {
+            let url = "http://127.0.0.1:$port/"
+            let lock = acquire_lock("/state", url)?
+            defer Lock.release(move lock)?
+            assert lock.path == "/state/server.lock" && lock.took_over.is_none()
+            let h = std.json.decode<Holder>(std.sys.Fs.read_text(lock.path)?)?
+            assert h.pid == std.sys.Process.pid().to_u64() && h.url == url
+        }
+        assert !std.sys.Fs.exists("/state/server.lock")?
+    }
+}
+
+test "the browser inherits neither a temporary shell nor the account key" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        std.sys.Env.Test.set("TMP", "/tmp")
+        std.sys.Env.Test.set("TMPDIR", "/tmp/nix-shell.y99qyW")
+        std.sys.Env.Test.set("TEMP", "/tmp/nix-shell.y99qyW/")
+        std.sys.Env.Test.set("COMFY_CLOUD_API_KEY", "not-a-key")
+        let env = lasting_env()?
+        assert env.len() == 2 && env.contains("HOME=/home/me") && env.contains("TMP=/tmp")
+    }
+}
+
+test "one owner admits only what fits, and a failed log write takes neither an id nor credit" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed, std.sys.Env.Test } {
+        let a = test_owner()
+        a.options.ceiling_usd = 1.0
+        a.options.test_provider = .Some(1)
+        let price = yarpod.generate.Price.Stepped { unitsPerSecond: 1.0, unitsPerStep: 8.0, usdPerStep: 0.6 }
+        let model = yarpod.generate.VideoModel { id: "m", name: "m", provider: "fixture", seconds: [8],
+            gate: .{ kind: .None, quote: "", url: "" }, price, priceFormula: "", saveNode: "", graph: Map.new<str,
+            yarpod.generate.Node>(), promptTemplate: .None }
+        a.provider = .Some(.{ catalogue: .{ creditsPerUsd: 211.0, models: [model] }, output: Map.new<str, str>() })
+        let r = yarpod.generate.VideoRequest { model_id: "m", still: "x", motion_prompt: "x", seconds: 8,
+            out_dir: "/out", name: "a" }
+        std.sys.Fs.make_dir_all(a.store.dir)?
+        a.store.closed = true
+        let failed = try {
+            let _ = reserve_batch(mut a, [r.clone()])?;
+            ""
+        } catch {
+            Failure { message, .. } => message,
+            _ => ?
+        }
+        assert failed.contains("nothing more is written")
+        assert a.store.events.is_empty() && ledger(a)?.total_credits() == 0.0
+        a.store = open_store(a.options)?
+        let first = reserve_batch(mut a, [r.clone()])?
+        assert first.len() == 1 && first[0].id == "1:m/a" && first[0].credits == 126.6
+        let too_much = try {
+            let _ = reserve_batch(mut a, [r.clone()])?;
+            ""
+        } catch {
+            Failure { message, .. } => message,
+            _ => ?
+        }
+        assert too_much.contains("Nothing was sent")
+        assert a.store.events.len() == 1 && ledger(a)?.total_credits() == 126.6
+        a.store = open_store(a.options)?
+        assert ledger(a)?.total_credits() == 126.6
+        release_credit(mut a, first[0].id, "refused")?
+        a.store = open_store(a.options)?
+        assert ledger(a)?.total_credits() == 0.0
+        let again = reserve_batch(mut a, [r])?
+        assert again[0].id == "2:m/a" && ledger(a)?.total_credits() == 126.6
+    }
+}
+
+test "credit import happens once and abandoning a label releases only that label, once" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed, http.Client.Stub(.{}) } {
+        let a = test_owner()
+        std.sys.Fs.make_dir_all(a.store.dir)?
+        std.sys.write_text("/state/ledger.jsonl",
+            "{\"op\":\"reserve\",\"id\":\"1:old\",\"credits\":100,\"at\":\"x\"}\n")?
+        open_credits(mut a)?
+        std.sys.write_text("/state/ledger.jsonl", "not a ledger any more")?
+        open_credits(mut a)?
+        assert ledger(a)?.total_credits() == 100.0
+        for i in 1..3 {
+            a.store.record([obj([("type", .Str("credits-reserved")), ("id", .Str("${i+1}:kling/video-$i")), ("credits",
+                        json(i * 10))])])?
+        }
+        assert ledger(a)?.total_credits() == 130.0
+        release_unsent(mut a, "kling", "video-1")?
+        release_unsent(mut a, "kling", "video-1")?
+        assert ledger(a)?.total_credits() == 120.0
+        let kinds: Vec<str> = ["credits-imported", "credits-reserved", "credits-reserved", "credits-released"]
+        assert a.store.events.map({ e => e.kind.clone() }) == kinds
+    }
+}

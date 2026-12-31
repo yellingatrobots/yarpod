@@ -1,0 +1,75 @@
+namespace editor
+
+// A prompt belongs to a job; the places of its agents never move. A late
+// answer should replace just its placeholder, not reload every older image
+// or close a prompt the owner has opened. The host holds only node handles.
+@derive(std.Json) struct Replacement { index: u64, html: str }
+@derive(std.Json) struct TilePatch { all: Option<str> = .None, changes: Vec<Replacement> = [] }
+struct Tiles { owner: Option<str> = .None, shown: Vec<str> = [] }
+fn Tiles.update(mut t: Tiles, owner: str, move tiles: Vec<str>) -> TilePatch {
+    let patch = TilePatch {}
+    if t.owner != .Some(owner.clone()) || tiles.len() != t.shown.len() { patch.all = .Some(std.text.join(tiles, "")) }
+    else { for i in 0..tiles.len() { if t.shown[i] != tiles[i] { patch.changes.push(.{ index: i,
+                    html: tiles[i].clone() }) } } }
+    t.owner = .Some(owner.clone());
+    t.shown = move tiles;
+    patch
+}
+@derive(std.Json) struct Mark { index: u64, pressed: bool, words: str }
+struct Section { job: str, shell: str, status: str, tiles: Vec<str>, marks: Vec<Mark> = [] }
+@derive(std.Json) struct Update { job: str, shell: Option<str>, status: str, patch: TilePatch, marks: Vec<Mark> }
+@derive(std.Json) struct Display { owner: str, reset: bool, rows: Vec<Update> = [] }
+struct Shelf { owner: Option<str> = .None, shown: Map<str, Tiles> = Map.new<str, Tiles>() }
+fn Shelf.update(mut shelf: Shelf, owner: str, move sections: Vec<Section>) -> Display {
+    let reset = shelf.owner != .Some(owner.clone())
+    let display = Display { owner: owner.clone(), reset }
+    let next = Map.new<str, Tiles>()
+    for row in move sections {
+        let t = if reset { Tiles {} } else { shelf.shown.remove(row.job) ?? Tiles {} }
+        let shell: Option<str> = if t.owner.is_none() { .Some(row.shell) } else { .None }
+        let patch = t.update(row.job, row.tiles)
+        next.insert(row.job.clone(), move t)
+        display.rows.push(.{ job: row.job, shell, status: row.status, patch, marks: row.marks })
+    }
+    shelf.owner = .Some(owner.clone());
+    shelf.shown = move next;
+    display
+}
+struct Rack { selector: str, owner: str, which: str, still: str = "" }
+fn Gallery.display(mut g: Gallery, s: State, rack: Rack, mut asks: Vec<web.Ask>) {
+    let selector = rack.selector;
+    let owner = rack.owner;
+    let which = rack.which;
+    let still = rack.still
+    let rows: Vec<Section> = []
+    for set in g.sets {
+        let here = set.target.slot == .Some(owner.clone())
+        let take = match which {
+            "art" => set.target.art == .Some(owner.clone()),
+            "other" => !here && set.count() > 0,
+            _ => here
+        }
+        if take { rows.push(g.section(s, set, which, still)) }
+    }
+    let shelf = g.shelves.remove(selector) ?? Shelf {}
+    let plan = shelf.update(owner, move rows)
+    g.shelves.insert(selector.clone(), move shelf)
+    ask(mut asks, "gallery", "{\"selector\":${quoted(selector)},\"plan\":${std.json.encode(plan)}}")
+}
+fn Gallery.draw(mut g: Gallery, s: State, current: str, mut asks: Vec<web.Ask>) {
+    // A filing or a submission reply must not replace either prompt box:
+    // the owner can still be typing in the other one.
+    for key in ["cover", "thumbnail"] {
+        let part = "[data-art=$key]"
+        asks.push(.Reflect { selector: "$part .filed", name: ".innerHTML", value: art_filed(key,
+                g.filed.get(key) ?? "") })
+        asks.push(.Reflect { selector: "$part .message", name: ".textContent", value: g.message.get(key) ?? "" })
+        g.display(s, .{ selector: "$part .candidates", owner: key.clone(), which: "art" }, mut asks)
+    }
+    if s.decision(current) is .Some(d) && slotted(d) is .Some(slot) {
+        let still = slot.still.clone() ?? ""
+        g.display(s, .{ selector: "#candidates", owner: current.clone(), which: "own", still: still.clone() }, mut asks)
+        if g.elsewhere { g.display(s, .{ selector: ".slot .elsewhere .candidates", owner: current.clone(),
+                which: "other", still }, mut asks) }
+    }
+}

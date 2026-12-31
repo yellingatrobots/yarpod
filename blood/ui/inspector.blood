@@ -1,0 +1,102 @@
+namespace editor
+
+const EDGES: [str; 6] = ["start", "end", "josh-in", "josh-out", "ian-in", "ian-out"]
+fn nudge(name: str, n: i64, body: str,
+    title: str) -> str { "<button data-delta='$n' title='$title' aria-label='$name $title'>$body</button>" }
+fn signed(value: i64) -> str { if value > 0 { "+$value" } else if value < 0 { "−${-value}" } else { "0" } }
+fn typed_help(audio: bool) -> str { if audio { "Type a number of frames, such as 12 or -5" } else {
+        "Type a time such as 12:18:04, or +10 or -10 frames" } }
+fn shown_as(audio: bool, value: i64) -> str { if audio { signed(value) } else { tc(value) } }
+fn timing(name: str, key: str, value: i64, pick: u64 = 0, active: u64 = 0, live: Option<i64> = .None) -> str {
+    let tag = if pick == 0 { "<span>$name</span>" } else {
+        "<button class='pick-edge' aria-pressed='${active+1==pick}' title='Trim $name ($pick)' aria-label='$name'><kbd>$pick</kbd>$name</button>" }
+    let audio = pick > 2;
+    let step = if audio { 5i64 } else { 24i64 }
+    let amount = if audio { "Five frames" } else { "One second" }
+    let by = if audio { "5" } else { "1s" }
+    let unit = if audio { "frames" } else { "clock" }
+    let title = typed_help(audio);
+    let shown = shown_as(audio, value)
+    let draft = shown_as(audio, live ?? value);
+    let pending = if draft == shown { "" } else { " pending" }
+    let box =
+        "<input class='tc' name='time-$key' data-unit='$unit' value=\"$shown\" data-live-value='$draft' data-shown='$draft' aria-label='$name' title='$title' autocomplete='off' spellcheck='false'>"
+    let before = "${nudge(name,-step,"−$by","$amount earlier")}${nudge(name,-1,icon("left"),"One frame earlier")}"
+    let after = "${nudge(name,1,icon("right"),"One frame later")}${nudge(name,step,"+$by","$amount later")}"
+    "<div class='timing$pending' data-field=\"$key\">$tag\n    $before\n    $box\n    $after\n    <button class='here' title='Set to playhead' aria-label='Set $name to playhead'>${icon("pin")}</button></div>"
+}
+fn choice(key: str, name: str, options: [str], selected: str) -> str {
+    let body = "<label class='row'><b>$name</b><select name='$key'>"
+    for value in options {
+        let on = if value == selected { "selected" } else { "" };
+        body.push("<option $on>${esc(value)}</option>")
+    }
+    "$body</select></label>"
+}
+fn credits(s: State, d: yarpod.core.Opening) -> str {
+    let form = choice("credits", "Credits", ["Show credits", "Coding credits"],
+        if d.credits == .Show { "Show credits" } else { "Coding credits" })
+    if d.credits == .Coding {
+        let at = if s.opening() is .Some(shot) { shot.out.start } else { 0i64 }
+        form
+            .push(
+            "<label class='sign'><b>Name of the episode</b><input name='title' value=\"${esc(d.title)}\" maxlength='${yarpod.core.EPISODE_TITLE_CHARS_MAX}' placeholder='Big Pickling a Homepage' autocomplete='off'></label><div class='row'><small>On the sign, under “${yarpod.core.SIGN_LEAD}”</small><button class='soft' data-act=\"seek\" data-id=\"${at+yarpod.core.SIGN_START+24}\">See the sign</button></div>")
+    }
+    form
+}
+fn layouts(s: State, d: yarpod.core.Picture) -> Vec<str> {
+    let names: Vec<str> = ["Two-up", "Josh", "Ian"]
+    for p in s.episode.parts {
+        if p.offset <= d.range.start && d.range.end <= p.offset + p.frames {
+            for share in p.shares { names.push("Share · ${share.id}") }
+            break
+        }
+    }
+    names
+}
+fn picture_controls(s: State, d: yarpod.core.Picture) -> str {
+    let current = if d.layout is .Share(x) { "Share · ${x.share}" } else { layout_name(d.layout) }
+    let form = choice("layout", "Layout", layouts(s, d), current)
+    if d.layout is .Share(layout) { form.push(framing_rows(s, d, layout)) }
+    let checked = if d.covers ?? false { "checked" } else { "" }
+    "$form<label class='covers' title='At a cut in this stretch, show the hosts alone on either side of it as its cover says'><input type='checkbox' name=\"covers\" $checked> Cuts in this stretch keep their covers</label>"
+}
+fn Editor.inspector(a: Editor, s: State, d: yarpod.core.Decision, board: bool) -> str {
+    let form = "<div class='editor'>"
+    let why = d.base().reason.clone();
+    if why != "" { form.push("<p>${esc(why)}</p>") }
+    if d is .Segment(slot) { form.push("<input name='title' aria-label='Segment title' value=\"${esc(slot.title)}\">") }
+    if join_of(d) is .Some(cut) { form.push(a.trim_form(s, d, cut)) }
+    else if d is .Segment(slot) { form.push(timing("At", "at", slot.at)) }
+    else if source_range(d) is .Some(r) { form.push("${timing("In","start",r.start)}${timing("Out","end",r.end)}") }
+    if d is .Segment(slot) { form.push(sting(slot.slot.music_head_frames, a.sting.frames(slot))) }
+    if board && d is .Cut(_) && s.marker(d.id()) is .Some(join) {
+        form.push("<div class='sides'>")
+        for out in [join - 1, join] {
+            if out < 0 || out >= s.timeline.frames { continue }
+            let side = if out < join { "Before" } else { "After" }
+            form
+                .push(
+                "<button data-act='seek' data-id='$out'>${still(s,out)}<small>$side · ${esc(shot_label(s,out))}</small></button>")
+        }
+        form.push("</div>")
+    }
+    if d is .Opening(o) { form.push(credits(s, o)) }
+    if d is .Cut(c) { form.push(cut_controls(c)) }
+    if slotted(d) is .Some(slot) { form.push(a.slot_form(s, d, slot)) }
+    if d is .Picture(p) { form.push(picture_controls(s, p)) }
+    form.push("\n    <div class='actions'>")
+    if !(d is .Cut(_)) { form.push("<button data-act='preview'>${icon("play")}Preview</button>") }
+    let on = if a.player.looping { "class='on'" } else { "" }
+    form.push("<button data-act='loop' title='Loop (R)' $on>${loop_button(a.player.looping)}</button>\n    ")
+    if !(d is .Show(_)) {
+        let name = match d {
+            .Cut(_) => "Restore",
+            .Mute(_) => "Unmute",
+            _ => "Remove"
+        }
+        let disabled = if d.id() == a.voice.owner { "disabled" } else { "" }
+        form.push("<button data-act='remove' title='Remove decision' $disabled>${icon("trash")}$name</button>")
+    }
+    "$form</div></div>"
+}

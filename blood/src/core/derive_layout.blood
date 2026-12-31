@@ -1,0 +1,221 @@
+namespace yarpod.core
+
+@derive(std.Json) pub struct Span {
+    pub range: Range, pub layout: Layout, pub decision: Option<str>,
+    @std.Json(omit_empty) pub shift: Option<i64> = .None,
+}
+
+pub fn plain_share(id: str) -> Layout {
+    .Share(ShareLayout { share: id.clone(), preset: .Overlay, corner: .BottomRight })
+}
+priv fn same_layout(a: Layout, b: Layout) -> bool {
+    match a {
+        .TwoUp => b is .TwoUp,
+        .Single(h) => b is .Single(k) && h == k,
+        .Share(x) => {
+            let .Share(y) = b else { return false }
+            let plain = ShareView { zoom: 1.0, x: 0.5, y: 0.5 }
+            let p = x.placement ?? plain
+            let q = y.placement ?? plain
+            x.share == y.share && x.corner == y.corner && x.preset == y.preset && p.zoom == q.zoom && p.x == q.x &&
+                p.y == q.y
+        },
+    }
+}
+
+// Both layers are ordered; only the lower is gapless. A span covering more
+// than one lower span is emitted just once, at its own start.
+priv fn overlay(base: Vec<Span>, top: Vec<Span>) -> Vec<Span> {
+    let result: Vec<Span> = []
+    let i = 0u64
+    for span in base {
+        let cursor = span.range.start
+        let end = span.range.end
+        while i < top.len() && top[i].range.start < end {
+            let r = top[i].range
+            if cursor < r.start { result.push(Span { range: range(cursor, r.start), ..span.clone() }) }
+            if span.range.start <= r.start {
+                assert !r.is_empty() && (i == 0 || top[i - 1].range.end <= r.start)
+                result.push(top[i].clone())
+            }
+            cursor = std.num.min(r.end, end)
+            if end < r.end { break }
+            i += 1
+        }
+        if cursor < end { result.push(Span { range: range(cursor, end), ..span.clone() }) }
+    }
+    assert i == top.len()
+    result
+}
+
+pub fn recorded_layouts(e: Episode) -> Vec<Span> {
+    let shares: Vec<Span> = []
+    for p in e.parts {
+        for s in p.shares {
+            for active in s.active {
+                if active.length() < SHARE_FRAMES_MIN { continue }
+                let global = range(active.start + p.offset, active.end + p.offset)
+                if global.intersect(p.range()) is .Some(r) {
+                    shares.push(Span { range: r, layout: plain_share(s.id), decision: .None })
+                }
+            }
+        }
+    }
+    recorded_spans(e.frames, move shares)
+}
+pub fn recorded_spans(frames: i64, move shares: Vec<Span>) -> Vec<Span> {
+    let spans: Vec<Span> = [Span { range: range(0, frames), layout: .TwoUp, decision: .None }]
+    // Shares can overlap: the most recently started share shows on top.
+    shares.sort_by_key { s => s.range.start }
+    for s in move shares { spans = overlay(spans, [move s]) }
+    spans
+}
+
+priv fn picture_offset(j: Join, part: Part) -> i64 {
+    if j.first.base.id != j.last.base.id || !j.first.range.inside(part.range()) { return 0 }
+    let .Some(c) = j.first.cover else { return 0 }
+    let frames = j.first.range.length()
+    std.num.clamp(c.offset ?? 0, -frames, frames)
+}
+@derive(Copy) priv struct Legs { runs_on: i64, comes_in: i64, room: Gap }
+priv fn cover_legs(s: Stretch, joins: Vec<Join>, p: Part) -> Legs {
+    let runs_on = 0i64
+    let comes_in = 0i64
+    let asks = Gap { after: 0, before: 0 }
+    if s.video.is_none() && s.earlier is .Some(i) {
+        let j = joins[i]
+        if j.last.cover is .Some(c) {
+            runs_on = std.num.max(0, picture_offset(j, p))
+            asks.after = runs_on + c.after.frames
+        }
+    }
+    if s.later is .Some(i) {
+        let j = joins[i]
+        if j.first.cover is .Some(c) {
+            if !s.video_later { comes_in = std.num.max(0, -picture_offset(j, p)) }
+            asks.before = comes_in + c.before.frames
+        }
+    }
+    Legs { runs_on, comes_in, room: share_gap(s.source.length(), asks) }
+}
+priv fn single(mut spans: Vec<Span>, start: i64, end: i64, host: Host, id: str, shift: i64) {
+    if start >= end { return }
+    spans.push(Span {
+        range: range(start, end), layout: .Single(host), decision: .Some(id.clone()),
+        shift: if shift == 0 { .None } else { .Some(shift) },
+    })
+}
+priv fn cover_spans(e: Episode, joins: Vec<Join>, stretches: Vec<Stretch>) -> Vec<Span> {
+    let placed: Vec<Legs> = []
+    let alone = Map.new<u64, Host>()
+    for s in stretches {
+        let legs = cover_legs(s, joins, e.parts[s.part])
+        if legs.room.before > 0 && s.later is .Some(j) && joins[j].first.cover is .Some(c) {
+            alone.insert(j, c.before.host)
+        }
+        placed.push(legs)
+    }
+    let spans: Vec<Span> = []
+    for i in 0..stretches.len() {
+        let s = stretches[i]
+        let legs = placed[i]
+        if s.earlier is .Some(j) && legs.room.after > 0 {
+            let last = joins[j].last
+            let .Some(c) = last.cover else {
+                assert false;
+                continue
+            }
+            let start = s.source.start
+            let change = start + std.num.min(legs.runs_on, legs.room.after)
+            // Showing the same host alone on both sides would hide nothing.
+            let host = if alone.lookup(j) == .Some(c.after.host) { c.after.host.other() } else { c.after.host }
+            single(mut spans, start, change, c.before.host, last.base.id, -last.range.length())
+            single(mut spans, change, start + legs.room.after, host, last.base.id, 0)
+        }
+        if s.later is .Some(j) && legs.room.before > 0 {
+            let first = joins[j].first
+            let .Some(c) = first.cover else {
+                assert false;
+                continue
+            }
+            let end = s.source.end
+            let change = end - std.num.min(legs.comes_in, legs.room.before)
+            let other = if c.after.host == c.before.host { c.after.host.other() } else { c.after.host }
+            single(mut spans, end - legs.room.before, change, c.before.host, first.base.id, 0)
+            single(mut spans, change, end, other, first.base.id, first.range.length())
+        }
+    }
+    spans.sort_by_key { s => s.range.start }
+    spans
+}
+
+// A share keeps its layout. A shifted span shows the camera at the shifted
+// frame, so the absence must travel the other way.
+priv fn without_host(spans: Vec<Span>, host: Host, away: Range) -> Vec<Span> {
+    let result: Vec<Span> = []
+    for s in spans {
+        let shows = s.layout is .TwoUp || (s.layout is .Single(h) && host == h)
+        let shift = s.shift ?? 0
+        let start = std.num.max(away.start - shift, s.range.start)
+        let end = std.num.min(away.end - shift, s.range.end)
+        if !shows || start >= end {
+            result.push(s.clone());
+            continue
+        }
+        if s.range.start < start { result.push(Span { range: range(s.range.start, start), ..s.clone() }) }
+        result.push(Span { range: range(start, end), layout: .Single(host.other()), ..s.clone() })
+        if end < s.range.end { result.push(Span { range: range(end, s.range.end), ..s.clone() }) }
+    }
+    result
+}
+priv fn picture_spans(pictures: Vec<Picture>, covers: bool) -> Vec<Span> {
+    [Span { range: p.range, layout: p.layout.clone(), decision: .Some(p.base.id.clone()) }
+        for p in pictures if (p.covers ?? false) == covers]
+}
+priv fn layouts(e: Episode, sorted: Sorted, stretches: Vec<Stretch>) -> Vec<Span> {
+    let under = overlay(recorded_layouts(e), picture_spans(sorted.pictures, true))
+    let covered = overlay(under, cover_spans(e, sorted.joins, stretches))
+    let result = overlay(covered, picture_spans(sorted.pictures, false))
+    for p in e.parts {
+        for h in HOSTS {
+            for r in p.takes.of(h).away {
+                if r.start >= p.frames { continue }
+                let away = range(p.offset + r.start, p.offset + std.num.min(r.end, p.frames))
+                result = without_host(result, h, away)
+            }
+        }
+    }
+    result
+}
+
+priv fn shots_of(mut shots: Vec<Shot>, s: Stretch, spans: Vec<Span>, part: Part) {
+    let first = shots.len()
+    let lo = 0u64
+    let hi = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if spans[mid].range.end <= s.source.start { lo = mid + 1 } else { hi = mid }
+    }
+    for i in lo..spans.len() {
+        let span = spans[i]
+        if span.range.start >= s.source.end { break }
+        let .Some(r) = span.range.intersect(s.source) else {
+            assert false;
+            continue
+        }
+        let delta = s.out.start - s.source.start
+        let out = range(r.start + delta, r.end + delta)
+        let n = shots.len()
+        if n > first && span.shift.is_none() && shots[n - 1].decision == span.decision &&
+            shots[n - 1].source is .Hosts { layout, plays, .. } && plays.is_none() && same_layout(layout, span.layout) {
+            shots[n - 1].out.end = out.end
+            continue
+        }
+        let local = r.start - part.offset
+        let source = ShotSource.Hosts {
+            part: part.id.clone(), layout: span.layout.clone(), start: local + (span.shift ?? 0),
+            plays: if span.shift.is_some() { .Some(local) } else { .None },
+        }
+        shots.push(Shot { out, source, decision: span.decision.clone() })
+    }
+}

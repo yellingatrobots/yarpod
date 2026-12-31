@@ -1,0 +1,222 @@
+namespace editor
+
+fn change_picture(x: yarpod.core.Picture, e: web.Event) -> Option<yarpod.core.Decision> {
+    let p = x.clone();
+    let value = e.value
+    match e.path[0].name {
+        "covers" => p.covers = if e.checked { .Some(true) } else { .None },
+        "layout" => p.layout = match value {
+            "Josh" => .Single(.Josh),
+            "Ian" => .Single(.Ian),
+            "Two-up" => .TwoUp,
+            _ => if value.starts_with("Share · ") { yarpod.core.plain_share(value["Share · ".len()..value.len()]
+                    .clone()) } else { return .None },
+        },
+        "corner" | "preset" => {
+            let .Share(l) = x.layout else { return .None };
+            let layout = l.clone()
+            if e.path[0].name == "corner" { layout.corner = decode<yarpod.core.Corner>(quoted(value)) ?? {
+                    return .None } }
+            else {
+                layout.preset = decode<yarpod.core.Preset>(quoted(value)) ?? { return .None };
+                layout.placement = .None
+            }
+            p.layout = .Share(layout)
+        },
+        _ => return .None,
+    }
+    .Some(.Picture(p))
+}
+fn change_cut(x: yarpod.core.Cut, e: web.Event) -> Option<yarpod.core.Decision> {
+    let c = x.clone();
+    let value = e.value;
+    let key = e.path[0].name
+    match key {
+        "certainty" => c.certainty = if value == "certain" { .Certain } else { .Judgment },
+        "cover" => {
+            if value == "Off" { c.cover = .None } else {
+                let h: yarpod.core.Host = if value == "Josh → Ian" { .Josh } else { .Ian }
+                let frames = yarpod.core.COVER_LEG_FRAMES_DEFAULT
+                let cover = c.cover ?? yarpod.core.Cover { before: .{ host: h, frames }, after: .{ host: h.other(),
+                        frames } }
+                cover.before.host = h;
+                cover.after.host = h.other();
+                c.cover = .Some(cover)
+            }
+        },
+        "before" | "after" | "coverOffset" => {
+            let cover = c.cover?;
+            let n = std.num.parse_i64(value) ?? { return .None }
+            if key == "coverOffset" { cover.offset = if n == 0 { .None } else { .Some(n) } }
+            else if n < 0 { return .None } else if key == "before" { cover.before.frames = n } else {
+                cover.after.frames = n }
+            c.cover = .Some(cover)
+        },
+        _ => return .None,
+    }
+    .Some(.Cut(c))
+}
+fn change_field(d: yarpod.core.Decision, e: web.Event) -> Option<yarpod.core.Decision> {
+    let name = e.path[0].name
+    if slotted(d) is .Some(slot) && (name is "stillPrompt" | "motionPrompt") {
+        let next = slot.to_owned()
+        if name == "stillPrompt" { next.still_prompt = e.value.clone() } else { next.motion_prompt = e.value.clone() }
+        return .Some(with_slot(d, move next))
+    }
+    match d {
+        .Opening(o) => {
+            let next = o.clone()
+            if name == "title" { next.title = e.value
+                    .clone() } else if name == "credits" { next.credits = if e.value == "Coding credits" {
+                    .Coding } else { .Show } } else { return .None }
+            .Some(.Opening(next))
+        },
+        .Segment(x) => if name == "title" { .Some(.Segment(yarpod.core.Segment { title: e.value.clone(),
+                ..x.clone() })) } else { .None },
+        .Cut(c) => change_cut(c, e),
+        .Picture(p) => change_picture(p, e),
+        _ => .None,
+    }
+}
+fn Editor.position_field(mut a: Editor, s: State, d: yarpod.core.Decision, e: web.Event, act: str,
+    mut asks: Vec<web.Ask>) {
+    let field = data(e, "field")
+    let value = if d is .Segment(slot) { slot.at }
+    else if source_range(d) is .Some(r) { if field == "start" { r.start } else { r.end } } else { return }
+    if act == "jump-field" {
+        a.player.seek(mut asks, s.output(value), s.timeline.frames);
+        return
+    }
+    let delta = data(e, "delta")
+    let at = if act == "change" {
+        let to = typed(e.value, false, value) ?? -1
+        if to < 0 {
+            a.notify(mut asks, "${typed_help(false)}.")
+            asks.push(.Reflect { selector: "[name=time-$field]", name: ".value", value: tc(value) })
+            return
+        }
+        asks.push(.Reflect { selector: "[name=time-$field]", name: ".value", value: tc(to) })
+        to
+    }
+    else if delta != "" { value + (std.num.parse_i64(delta) ?? 0) }
+    else { s.source(a.player.out) ?? {
+            a.notify(mut asks, "This frame is not part of the recording. Move to a host shot.");
+            return
+        } }
+    if at == value { return }
+    if at < 0 || at > s.episode.frames {
+        a.notify(mut asks, "Outside the recording");
+        return
+    }
+    let next: yarpod.core.Decision = if d is .Segment(x) {
+        let free = yarpod.core.out_of_cuts(s.decisions, at)
+        if at != free { a.notify(mut asks, "That is inside a cut: the segment starts right at its Start.") }
+        if free == value { return }
+        .Segment(yarpod.core.segment_at(s.decisions, x, free))
+    } else {
+        let .Some(r) = source_range(d) else { return }
+        if field == "start" { r.start = at } else { r.end = at }
+        if r.start < 0 || r.end > s.episode.frames || r.start >= r.end {
+            a.notify(mut asks, "In must be before Out, inside the recording.");
+            return
+        }
+        match d {
+            .Picture(x) => .Picture(yarpod.core.Picture { range: r, ..x.clone() }),
+            .Show(x) => .Show(yarpod.core.Container { range: r, ..x.clone() }),
+            .ColdOpen(x) => .ColdOpen(yarpod.core.Container { range: r, ..x.clone() }),
+            .Mute(x) => .Mute(yarpod.core.Mute { range: r, ..x.clone() }),
+            _ => return,
+        }
+    }
+    a.commit(s, mut asks, [.Put(next)])
+}
+fn Editor.refresh_forms(mut a: Editor, p: yarpod.core.Preferences, s: State) {
+    let form = variety_form(p)
+    a.slots.variety = if a.slots.expanded { form.replace("<details class='variety'>",
+            "<details class='variety' open>") } else { form }
+    a.art = art_form(p, a.slots.variety, s, a.gallery)
+}
+fn Editor.preference(mut a: Editor, mut p: yarpod.core.Preferences, e: web.Event, act: str, s: State,
+    mut asks: Vec<web.Ask>) {
+    let name = e.path[0].name;
+    let key = data(e, "variety");
+    let all = data(e, "varietyAll")
+    if act == "variety" {
+        asks.push(.Prevent);
+        a.slots.expanded = !a.slots.expanded
+    }
+    else if key != "" || all != "" {
+        if all != "" { p.stills_variety = yarpod.core.all_variety(all) } else { p.stills_variety.choices.insert(key,
+                e.value.clone()) }
+        a.at.prefer(mut asks, "stillsVariety", std.json.encode(p.stills_variety))
+    } else if name == "stillCount" {
+        let n = std.num.parse_i64(e.value) ?? 0
+        if n < 1 || n > yarpod.core.STILLS_COUNT_MAX {
+            a.notify(mut asks, "Choose 1 to ${yarpod.core.STILLS_COUNT_MAX} stills.");
+            return
+        }
+        p.stills_count = n;
+        a.at.prefer(mut asks, "stillsCount", "$n")
+    } else if name == "showTitle" {
+        let owner = data(e, "art")
+        if owner == "cover" { p.cover_title = e.checked } else { p.thumbnail_title = e.checked }
+        a.at.prefer(mut asks, "${owner}Title", "${e.checked}")
+    } else { return }
+    a.refresh_forms(p, s)
+}
+fn Editor.choose(mut a: Editor, s: State, d: yarpod.core.Decision, act: str, e: web.Event, mut asks: Vec<web.Ask>) {
+    let .Some(x) = slotted(d) else { return };
+    let slot = x.to_owned()
+    let seconds = duration(d, slot)
+    if act is "models" | "bakeoff" {
+        if act == "bakeoff" && slot.motion_prompt.trim() == "" {
+            a.notify(mut asks, "Write a motion prompt first.");
+            return
+        }
+        let .Some(i) = a.slots.model(slot, seconds) else {
+            a.notify(mut asks, "No video models available.");
+            return
+        }
+        a.work.bake = bake_inputs(d.id().to_owned(), slot)
+        a.slots.picker = true;
+        a.slots.multiple = act == "bakeoff";
+        a.slots.choices = []
+        a.slots.seconds = seconds;
+        a.slots.picked = a.slots.models[i].id.clone();
+        get(mut asks, "balance");
+        return
+    }
+    if act == "length" {
+        let n = std.num.parse_i64(data(e, "seconds")) ?? seconds
+        if inside(e, "picker") {
+            a.slots.seconds = n;
+            return
+        }
+        a.pick(s, d.id().to_owned(), .Length(n), mut asks);
+        return
+    } else if act == "pick" {
+        let .Some(row) = e.path.find({ t => t.css == "model" }) else { return }
+        if row.index >= a.slots.models.len() { return }
+        let id = a.slots.models[row.index].id.clone()
+        if a.slots.multiple {
+            a.slots.choices.retain { x => x != id };
+            if e.checked { a.slots.choices.push(id) };
+            return
+        }
+        a.slots.picker = false
+        a.pick(s, d.id().to_owned(), .Model { id, seconds: a.slots.seconds }, mut asks);
+        return
+    } else if act == "undo-prompt" {
+        let key = data(e, "undo")
+        let .Some(fields) = s.undo.get_view(d.id().to_owned()) else {
+            a.notify(mut asks, "No prompt edit to undo");
+            return
+        }
+        let .Some(value) = fields.lookup(key) else {
+            a.notify(mut asks, "No prompt edit to undo");
+            return
+        }
+        if key == "motionPrompt" { slot.motion_prompt = value } else { slot.still_prompt = value }
+    } else { return }
+    a.commit(s, mut asks, [.Put(with_slot(d, move slot))])
+}

@@ -1,0 +1,163 @@
+namespace editor
+
+// As in view.ts, every interpolation of a name, prompt or diagnostic in
+// markup goes through esc. Raw text and live properties need no escaping.
+fn escaped_text(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"",
+        "&quot;") }
+fn esc(s: str) -> str { escaped_text(s).replace("'", "&#39;") }
+fn bind(selector: str) -> web.Element { web.bind(selector) }
+fn html(selector: str, body: str) -> web.Node { .El(bind(selector).prop("innerHTML", body)) }
+fn text(selector: str, value: str) -> web.Node { .El(bind(selector).prop("textContent", value)) }
+fn attr(selector: str, name: str, value: str) -> web.Node { .El(bind(selector).with(name, value)) }
+fn prop(selector: str, name: str, value: str) -> web.Node { .El(bind(selector).prop(name, value)) }
+fn icon(name: str) -> str {
+    let path = match name {
+        "play" => "M6 4v16l14-8z",
+        "pause" => "M8 5v14M16 5v14",
+        "prev" => "M5 5v14M19 5 9 12l10 7z",
+        "next" => "M19 5v14M5 5l10 7-10 7z",
+        "undo" => "M9 6 4 11l5 5M4 11h10q6 0 6 5t-6 5h-3",
+        "redo" => "M15 6l5 5-5 5M20 11H10q-6 0-6 5t6 5h3",
+        "left" => "M15 5l-7 7 7 7",
+        "right" => "M9 5l7 7-7 7",
+        "down" => "M6 9l6 6 6-6",
+        "close" => "M6 6l12 12M6 18 18 6",
+        "cut" => "M8 8l13 12M8 16 21 4M8 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M8 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+        "segment" => "M5 21V4m0 1q4-3 8-1t7 0v10q-3 2-7 0t-8 1",
+        "show" => "M4 4v16M8 12h13m-5-5 5 5-5 5",
+        "closing" => "M4 4h16v16H4zM4 9h16M8 4 6 9m8-5-2 5m8-5-2 5",
+        "opening" => "M4 4h16v16H4zM8 9h8M8 12h8M10 15h4",
+        "coldOpen" => "M12 2v20M3 7l18 10M3 17 21 7M9 4l3 3 3-3M9 20l3-3 3 3",
+        "picture" => "M3 5h18v14H3zM12 5v14",
+        "plus" => "M5 12h14M12 5v14",
+        "magic" => "M10 3C9 10 8 11 2 12c6 1 7 2 8 9 1-7 2-8 8-9-6-1-7-2-8-9ZM19 2v6m-3-3h6m-2 11v5m-2.5-2.5h5",
+        "keyboard" =>
+        "M2 5h20v14H2zM5 9h.1m3.3 0h.1m3.3 0h.1m3.3 0h.1m3.3 0h.1M5 12h.1m3.3 0h.1m3.3 0h.1m3.3 0h.1m3.3 0h.1M8 15h8",
+        "mic" => "M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v2a7 7 0 0 0 14 0v-2m-7 9v3",
+        "audio" => "M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 6q6 6 0 12",
+        "mute" => "M3 9h4l5-4v14l-5-4H3zM17 10l5 5m-5 0 5-5",
+        "loop" => "M3 11V9q0-4 4-4h13m-4-3 4 3-4 4M21 13v2q0 4-4 4H4m4 3-4-3 4-4",
+        "script" => "M4 5h16M4 10h12M4 15h16M4 20h10",
+        "pin" => "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0M12 2v6m0 8v6M2 12h6m8 0h6",
+        "expand" => "M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6",
+        "trash" => "M3 6h18M9 6V3h6v3m-10 0 2 15h10l2-15m-9 4v7m4-7v7",
+        "markIn" => "M15 3H8v18h7",
+        "markOut" => "M9 3h7v18H9",
+        _ => {
+            assert false;
+            return ""
+        },
+    }
+    let fill = if name == "play" { "currentColor" } else { "none" }
+    let stroke = if name == "pause" { "4" } else { "1.8" }
+    "<svg width='17' height='17' viewBox='0 0 24 24' stroke='currentColor' stroke-width='$stroke' stroke-linecap='round' stroke-linejoin='round' fill='$fill' aria-hidden='true'><path d='$path'/></svg>"
+}
+fn icons(mut asks: Vec<web.Ask>) {
+    for key in ["undo", "redo", "script", "keyboard", "magic", "close", "loop", "plus", "left", "right", "prev", "next",
+        "expand", "markIn", "markOut", "cut", "picture", "segment", "pin", "coldOpen", "opening", "closing"] {
+        asks.push(.Prefix { selector: "[data-icon=$key]", html: icon(key) })
+    }
+}
+fn host(h: yarpod.core.Host) -> str { if h == .Josh { "Josh" } else { "Ian" } }
+fn tc(n: i64) -> str { yarpod.core.timecode(n) }
+fn clock(n: i64) -> str {
+    let s = tc(n);
+    s[0..s.len() - 3].clone()
+}
+fn num(x: f64) -> str { yarpod.js.number(x) }
+fn label<T: std.Json>(v: T) -> str {
+    let s = std.json.encode(v);
+    s[1..s.len() - 1].clone()
+}
+fn layout_name(l: yarpod.core.Layout) -> str {
+    match l {
+        .TwoUp => "Two-up",
+        .Single(h) => host(h),
+        .Share(share) => "Share · ${label(share.preset)}"
+    }
+}
+fn name_of(d: yarpod.core.Decision) -> str {
+    match d {
+        .Segment(s) => if s.title == "" { "Segment" } else { s.title.clone() },
+        .Show(_) => "Show",
+        .ColdOpen(_) => "Cold open",
+        .Opening(_) => "Opening",
+        .Closing(_) => "Closing",
+        .Cut(c) => if c.certainty == .Judgment { "Judgment cut" } else { "Cut" },
+        .Picture(p) => "Picture · ${layout_name(p.layout)}",
+        .Mute(m) => "${host(m.host)} muted",
+        .Art(_) => "Art",
+        .Notes(_) => "Show notes",
+    }
+}
+fn seconds(n: i64, digits: u64) -> str { std.text.fmt_f64_fixed(yarpod.core.frame_to_seconds(n), digits) }
+fn removed(n: i64) -> str { if n == 1 { "−1f" } else { "−${seconds(n,1)}s" } }
+fn slot_status(slot: yarpod.core.Slot) -> str {
+    if slot.voice_over.is_some() { return if slot.video.is_some() { "Video + voice-over" } else { "Voice-over ready" } }
+    if slot.video.is_some() { "Video ready" } else if slot.still_prompt != "" { "Prompt saved" } else { "Empty slot" }
+}
+fn source_range(d: yarpod.core.Decision) -> Option<yarpod.core.Range> {
+    match d {
+        .Show(x) => .Some(x.range),
+        .ColdOpen(x) => .Some(x.range),
+        .Mute(x) => .Some(x.range),
+        .Picture(x) => .Some(x.range),
+        .Cut(x) => .Some(x.range),
+        _ => .None
+    }
+}
+fn description(d: yarpod.core.Decision) -> str {
+    match d {
+        .Art(_) => "Cover and thumbnail prompts",
+        .Notes(_) => "Summary and chapters",
+        .Opening(o) => if o.credits == .Show { "Show credits" } else if o.title == "" {
+            "Coding credits · no name yet" } else { "Coding credits" },
+        .Cut(c) => {
+            let s = if c.cover is .Some(k) { "${host(k.before.host)} → ${host(k.after.host)}" } else { "No cover" }
+            s.push(" · ${removed(c.range.length())}")
+            for h in yarpod.core.HOSTS {
+                let a = c.audio.of(h);
+                if a.stop != 0 || a.start != 0 { s.push(" · ${host(h)} audio") }
+            }
+            s
+        },
+        .Mute(m) => "${seconds(m.range.length(),2)}s silent",
+        .Segment(s) => if s.at > s.stop { "${removed(s.at-s.stop)} · ${slot_status(s.slot)}" } else { slot_status(
+                s.slot) },
+        .Closing(c) => slot_status(c.slot),
+        _ => {
+            let .Some(r) = source_range(d) else {
+                assert false;
+                return ""
+            };
+            "${clock(r.start)} – ${clock(r.end)} source"
+        },
+    }
+}
+fn starts(d: yarpod.core.Decision) -> i64 {
+    if source_range(d) is .Some(r) { return r.start }
+    if d is .Segment(s) { s.at } else { std.i64.MAX }
+}
+fn ordered(s: State, selected: str = "") -> Vec<u64> {
+    let list: Vec<u64> = []
+    let mute: Option<u64> = .None
+    for i in 0..s.decisions.len() {
+        let d = s.decisions[i]
+        if d is .Art(_) | .Notes(_) { continue }
+        if d is .Mute(_) {
+            if d.id() == selected { mute = .Some(i) };
+            continue
+        }
+        list.push(i)
+    }
+    if mute is .Some(i) { list.push(i) }
+    list.sort_by {
+        a, b =>
+        let x = s.decisions[a];
+        let y = s.decisions[b]
+        let p = s.marker(x.id()) ?? std.i64.MAX;
+        let q = s.marker(y.id()) ?? std.i64.MAX
+        if p == q { starts(x).cmp(starts(y)) } else { p.cmp(q) }
+    }
+    list
+}

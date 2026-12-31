@@ -1,0 +1,115 @@
+namespace editor
+
+// A prompt's change event precedes the click. Keep the click, not a copy
+// of the decision: only the accepted revision tells us what may be sent.
+// A second pick also starts from the slot the first one left behind.
+enum Choice { Still(str), Model { id: str, seconds: i64 }, Length(i64) }
+enum Waiting {
+    Pick { owner: str, choice: Choice }
+    Slot { owner: str, action: str, count: i64 }
+    Art { key: str, action: str, preferences: yarpod.core.Preferences, prompt: str }
+    Write { key: str, text: str }
+    Note(NoteAction)
+}
+fn Editor.pick(mut a: Editor, s: State, owner: str, move choice: Choice, mut asks: Vec<web.Ask>) {
+    if a.saving {
+        a.work.queue.push(.Pick { owner: owner.clone(), choice });
+        return
+    }
+    let .Some(d) = s.decision(owner) else {
+        a.notify(mut asks, "The slot no longer exists.");
+        return
+    }
+    let .Some(old) = slotted(d) else {
+        a.notify(mut asks, "The slot no longer exists.");
+        return
+    }
+    let slot = old.to_owned()
+    match move choice {
+        .Still(file) => slot.still = .Some(file),
+        .Model { id, seconds } => {
+            slot.model = .Some(id);
+            slot.seconds = .Some(seconds)
+        },
+        .Length(n) => slot.seconds = .Some(n),
+    }
+    a.work.picking = owner.clone()
+    a.commit(s, mut asks, [.Put(with_slot(d, move slot))])
+}
+fn Editor.write_art(mut a: Editor, s: State, key: str, text: str, mut asks: Vec<web.Ask>) {
+    if a.saving {
+        a.work.queue.push(.Write { key: key.clone(), text: text.clone() });
+        return
+    }
+    if art_prompt(s.decisions, key) == text { return }
+    a.commit(s, mut asks, [.Put(with_prompt(s.decisions, key, text))])
+}
+fn Editor.resume_work(mut a: Editor, saved: bool, mut asks: Vec<web.Ask>) {
+    a.work.picking = ""
+    let .Some(s) = a.state.take() else { return }
+    let .Some(p) = a.place.take() else {
+        assert false;
+        return
+    }
+    // Each iteration consumes a click. A new write suspends the rest until
+    // its answer; a failed write cannot submit work against an old prompt.
+    let limit = a.work.queue.len()
+    for _ in 0..limit {
+        if a.saving { break }
+        let .Some(task) = a.work.queue.try_remove(0) else { break }
+        match move task {
+            .Pick { owner, choice } => a.pick(s, owner, move choice, mut asks),
+            .Write { key, text } => a.write_art(s, key, text, mut asks),
+            .Note(change) => if saved || !(change is .Copy | .Write) { a.run_note(s, move change, mut asks) },
+            .Slot { owner, action, count } => if saved && owner == a.current {
+                let prefs = p.preferences.clone();
+                prefs.stills_count = count
+                a.slot_action(s, prefs, action, mut asks)
+            },
+            .Art { key, action, preferences, prompt } => if saved {
+                if art_prompt(s.decisions, key) == prompt { a.ask_art(s, preferences, key, action, mut asks) }
+                else { a.notify(mut asks, "The prompt changed. Check it before asking again.") }
+            },
+        }
+    }
+    a.state = .Some(move s);
+    a.place = .Some(move p)
+}
+fn Work.art_pending(w: Work) -> bool {
+    w.pending.any({ j => j.kind is "art-enhance" | "art-stills" }) || w.queue.any({ v => v is .Art { .. } })
+}
+fn Work.art_busy(w: Work, key: str, enhance: bool) -> bool {
+    let kind = if enhance { "art-enhance" } else { "art-stills" }
+    w.busy("$kind:$key") || w.queue.any({ v => v is .Art { key: k, action, .. } && k == key &&
+            (action == "enhance") == enhance })
+}
+fn enhance_label(busy: bool) -> str {
+    if busy { "<span class=\"wheel\" aria-hidden='true'></span>Enhancing…" } else { "${icon("magic")}Enhance" }
+}
+fn generation_label(count: i64, asking: bool) -> str {
+    if asking { "Asking…" } else if count == 1 { "Generate 1 still" } else { "Generate $count stills" }
+}
+// Do not rebuild the artwork textareas to mark a request pending. The
+// active box can contain text newer than the last log projection.
+fn Editor.art_buttons(a: Editor, mut asks: Vec<web.Ask>) {
+    let .Some(p) = a.place else { return }
+    for key in ["cover", "thumbnail"] {
+        let base = "[data-art=$key]";
+        let enhancing = a.work.art_busy(key, true);
+        let asking = a.work.art_busy(key, false)
+        let busy = asking || enhancing
+        asks.push(.Reflect { selector: "$base textarea", name: ".readOnly", value: "$enhancing" })
+        for action in ["enhance", "undo", "stills", "plain"] {
+            let button = "$base [data-art-act=$action]"
+            let disabled = if action is "enhance" | "undo" { enhancing } else { busy }
+            asks.push(.Reflect { selector: button.clone(), name: ".disabled", value: "$disabled" })
+            if action == "enhance" {
+                asks.push(.Reflect { selector: button.clone(), name: "aria-busy", value: "$enhancing" })
+                asks.push(.Reflect { selector: button, name: ".innerHTML", value: enhance_label(enhancing) })
+            } else if action == "stills" {
+                asks.push(.Reflect { selector: button, name: ".textContent",
+                    value: generation_label(p.preferences.stills_count, asking) })
+            }
+        }
+    }
+}

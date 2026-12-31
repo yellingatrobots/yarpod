@@ -1,0 +1,117 @@
+namespace yarpod.render
+
+priv const MATTE: str = "0x101014"
+priv fn size() -> str { "${yarpod.core.OUTPUT_WIDTH}:${yarpod.core.OUTPUT_HEIGHT}" }
+priv fn cover(rect: str) -> str {
+    "scale=$rect:force_original_aspect_ratio=increase:force_divisible_by=2:reset_sar=1,crop=$rect"
+}
+pub fn fill_frame() -> str { cover(size()) }
+priv fn fit(width: i64, height: i64, x: i64, y: i64) -> str {
+    "scale=$width:$height:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,pad=${size()}:$x+($width-iw)/2:$y+($height-ih)/2:color=$MATTE"
+}
+priv fn even(value: f64) -> f64 { 2.0 * (value / 2.0).round() }
+// JS writes integer pixels in decimal up to 1e21. Blood's shortest
+// decimal switches to scientific notation five digits earlier.
+priv fn pixels(n: f64) -> str {
+    if n < 1e16 { return "${n.to_i64()}" }
+    let text = std.json.encode(n)
+    if n >= 1e21 { return text }
+    let parts = text.split("e+")
+    if parts.len() == 1 { return text }
+    let exponent: Option<u64> = try std.num.parse_u64(parts[1])
+    let .Some(power) = exponent else {
+        assert false;
+        return text
+    }
+    let digits = parts[0].replace(".", "")
+    digits.push("0".repeat(power + 1 - digits.len()))
+    digits
+}
+priv struct Axis { from: i64, pixels: i64, crop: str, start: str }
+priv fn visible(at: f64, length: f64, recorded: f64, low: f64, high: f64) -> Axis {
+    let from = low.max(even(at.max(low)))
+    let to = high.min((from + 2.0).max(even((at + length).min(high))))
+    let scale = recorded / length
+    let crop = (2.0 * (recorded / 2.0).floor()).min(even((to - from) * scale).max(2.0))
+    let start = (recorded - crop).min(even((from - at) * scale).max(0.0))
+    Axis { from: from.to_i64(), pixels: (to - from).to_i64(), crop: pixels(crop), start: pixels(start) }
+}
+// Crop first: the scale filter should never allocate a fully zoomed share.
+pub fn viewed_share(share: yarpod.core.Media, layout: yarpod.core.ShareLayout, v: yarpod.core.ShareView) -> str
+    fails { yarpod.core.AssertionError } {
+    if share.width <= 0.0 || share.height <= 0.0 { fail yarpod.core.assertion("a share has a size") }
+    let area = yarpod.core.share_area(layout.preset)
+    let whole = yarpod.core.place_share(yarpod.core.Size { width: share.width, height: share.height }, layout.preset, v)
+    let a = visible(whole.x, whole.width, share.width, area.x, area.x + area.width)
+    let b = visible(whole.y, whole.height, share.height, area.y, area.y + area.height)
+    "crop=${a.crop}:${b.crop}:${a.start}:${b.start},scale=${a.pixels}:${b.pixels}:flags=lanczos,setsar=1,pad=${size()}:${a.from}:${b.from}:color=$MATTE"
+}
+priv fn native_size(camera: yarpod.core.Media) -> bool {
+    camera.width == yarpod.core.OUTPUT_WIDTH.to_f64() && camera.height == yarpod.core.OUTPUT_HEIGHT.to_f64()
+}
+priv fn half(camera: yarpod.core.Media) -> str {
+    if native_size(camera) { "crop=640:720:320:0" } else { cover("640:720") }
+}
+priv struct Tiles { screen: str, crop: Option<str> = .None, tile: str, positions: Vec<str>, border: str = "" }
+priv fn share_tiles(layout: yarpod.core.ShareLayout, solo: bool) -> Tiles {
+    if layout.preset == .Rail {
+        if solo { return Tiles { screen: fit(982, 720, 0, 0), crop: .Some("crop=642:720:318:0"), tile: "298:334",
+                positions: ["982:192"] } }
+        return Tiles { screen: fit(1044, 528, 0, 96), crop: .Some("crop=644:720:318:0"), tile: "236:264",
+            positions: ["1044:96", "1044:360"] }
+    }
+    if layout.preset == .Shelf {
+        let crop: Option<str> = .Some("crop=800:600:240:40")
+        if solo { return Tiles { screen: fit(982, 720, 298, 0), crop, tile: "298:224", positions: ["0:248"] } }
+        return Tiles { screen: fit(1188, 600, 46, 0), crop, tile: "160:120", positions: ["480:600", "640:600"] }
+    }
+    // Loupe shares the overlay until the layout names a detail to magnify.
+    let width = if solo { 160i64 } else { 320i64 }
+    let x = if layout.corner is .TopLeft | .BottomLeft { 24i64 } else { yarpod.core.OUTPUT_WIDTH - 24 - width }
+    let y = if layout.corner is .TopLeft | .TopRight { 24i64 } else { yarpod.core.OUTPUT_HEIGHT - 204 }
+    Tiles {
+        screen: fill_frame(), tile: "160:180", positions: ["$x:$y", "${x + 160}:$y"],
+        border: ",drawbox=x=${x - 2}:y=${y - 2}:w=${width + 4}:h=184:color=$MATTE:t=2",
+    }
+}
+priv fn layout_video(mut g: Graph, part: yarpod.core.Part, layout: yarpod.core.Layout, start: i64, frames: i64) -> str
+    fails { yarpod.core.AssertionError } {
+    if layout is .Single(host) {
+        let src = read_picture(mut g, part.takes.of(host).media, start, frames)?
+        return filter(mut g, "$src${fill_frame()}")
+    }
+    if layout is .TwoUp {
+        let pair = ""
+        for host in yarpod.core.HOSTS {
+            let camera = part.takes.of(host).media
+            let src = read_picture(mut g, camera, start, frames)?
+            pair.push(filter(mut g, "$src${half(camera)},setsar=1"))
+        }
+        return filter(mut g, "${pair}hstack=shortest=1")
+    }
+    let .Share(l) = layout else {
+        assert false;
+        return ""
+    }
+    let .Some(index) = part.shares.find_index({ s => s.id == l.share }) else {
+        fail yarpod.core.assertion("missing share ${l.share} in ${part.id}")
+    }
+    let media = part.shares[index].media
+    let cameras: Vec<yarpod.core.Host> = []
+    for h in yarpod.core.HOSTS { if part.takes.of(h).media.has_video { cameras.push(h) } }
+    if cameras.is_empty() { fail yarpod.core.assertion("no camera in ${part.id}") }
+    let tiles = share_tiles(l, cameras.len() == 1)
+    let screen = if l.placement is .Some(v) { viewed_share(media, l, v)? } else { tiles.screen.clone() }
+    let src = read_picture(mut g, media, start, frames)?
+    let picture = filter(mut g, "$src$screen${tiles.border}")
+    for i in 0..cameras.len() {
+        let camera = part.takes.of(cameras[i]).media
+        let crop = if tiles.crop is .Some(c) {
+            if native_size(camera) { c.clone() } else { "${fill_frame()},$c" }
+        } else { half(camera) }
+        let source = read_picture(mut g, camera, start, frames)?
+        let inset = filter(mut g, "$source$crop,scale=${tiles.tile}:flags=lanczos,setsar=1")
+        picture = filter(mut g, "$picture${inset}overlay=${tiles.positions[i]}:shortest=1")
+    }
+    picture
+}

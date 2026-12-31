@@ -31,7 +31,7 @@ counts.
 
 ## Consequences
 
-- There is one implementation of every layout, in `src/render`.
+- There is one implementation of every layout, in `blood/src/render`.
 - An edit that shifts the show re-renders every chunk after it, because
   chunks are cut on a fixed grid of the output.
 - The cache grows with every edit and needs a bound.

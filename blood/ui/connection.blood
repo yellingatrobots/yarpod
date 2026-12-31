@@ -1,0 +1,112 @@
+namespace editor
+
+// EventSource retries interrupted streams itself. Only a terminal refusal
+// starts the bounded replacement sequence. Each new stream refreshes jobs
+// as well as state, even if a revision did not change in the meantime.
+struct Connection {
+    since: Option<f64> = .None, status: str = "", origin: str = "", generation: u64 = 0,
+    hidden: bool = true, replacing: bool = false,
+    opened: u64 = 0, first: bool = false, snapshot: Option<i64> = .None, waiting: Option<i64> = .None,
+}
+fn Connection.begin(mut c: Connection, mut asks: Vec<web.Ask>) {
+    refresh_jobs(mut asks);
+    c.connect(mut asks)
+}
+// Only the first announcement waits for the opening read. A later one
+// always gets through; a late answer from a refused stream never does.
+fn Connection.revision(mut c: Connection, revision: i64) -> Option<i64> {
+    if !c.first { return .Some(revision) }
+    c.first = false
+    let .Some(snapshot) = c.snapshot else {
+        c.waiting = .Some(revision);
+        return .None
+    }
+    if snapshot >= revision { .None } else { .Some(revision) }
+}
+fn Connection.read(mut c: Connection, msg: str, revision: i64) -> Option<i64> {
+    if msg != "snapshot:${c.opened}" { return .None }
+    c.snapshot = .Some(revision)
+    let target = c.waiting.take()?
+    if target > revision { .Some(target) } else { .None }
+}
+fn Connection.connect(mut c: Connection, mut asks: Vec<web.Ask>) {
+    c.replacing = false
+    ask(mut asks, "events", r#"{"url":"/api/events"}"#)
+}
+fn Connection.report(mut c: Connection, mode: str, mut asks: Vec<web.Ask>) {
+    if c.status == mode { return }
+    c.status = mode.clone();
+    c.hidden = false;
+    c.generation += 1
+    if mode == "back" { asks.push(.After { ms: 4000, then: "connection:hide:${c.generation}" }) }
+}
+fn Connection.retry(mut c: Connection, mut asks: Vec<web.Ask>) {
+    if c.status != "stopped" { return }
+    c.report("retrying", mut asks);
+    c.replacing = true
+    ask(mut asks, "now", "null", "connection:now")
+}
+fn Connection.update(mut c: Connection, e: web.Event, mut asks: Vec<web.Ask>) {
+    if e.msg == "connection:hide:${c.generation}" {
+        c.hidden = true;
+        return
+    }
+    match e.msg {
+        "connection:open" => {
+            c.origin = e.value.clone();
+            c.since = .None;
+            c.opened += 1
+            c.first = true;
+            c.waiting = .None;
+            c.snapshot = .None
+            request(mut asks, "/api/state", "snapshot:${c.opened}");
+            refresh_jobs(mut asks)
+            if c.status == "retrying" { c.report("back", mut asks) }
+        },
+        "connection:error" => {
+            c.origin = e.value.clone();
+            c.report("retrying", mut asks)
+            if !e.checked {
+                c.since = .None;
+                return
+            }
+            c.opened += 1;
+            c.first = false;
+            c.waiting = .None
+            if c.since is .Some(start) && e.x - start >= 120000.0 {
+                c.since = .None;
+                c.report("stopped", mut asks)
+            }
+            else {
+                c.replacing = true;
+                asks.push(.After { ms: 5000, then: "connection:replace" })
+            }
+        },
+        "connection:replace" => if c.replacing {
+            if c.since.is_some() { c.connect(mut asks) } else { ask(mut asks, "now", "null", "connection:now") }
+        },
+        "connection:now" => if c.replacing {
+            let now = std.json.decode<f64>(e.value) ?? {
+                assert false;
+                return
+            }
+            c.since = .Some(now);
+            c.connect(mut asks)
+        },
+        _ => (),
+    }
+}
+fn Connection.draw(c: Connection, episode: str, mut nodes: Vec<web.Node>) {
+    if c.status == "" { return }
+    let server = "the yarpod server for episode $episode at ${c.origin}"
+    let warning =
+        "No live updates from $server.\nEdits may not be saved. If the server isn’t running, start yarpod again for this episode."
+    let message = match c.status {
+        "retrying" => "$warning\nRetrying automatically…",
+        "stopped" => "$warning\nAutomatic retries have stopped. Try again or reload this page.",
+        _ => "Live updates from $server are back.",
+    }
+    nodes.push(.El(bind("#connection").prop("hidden", "${c.hidden}").prop("class.back", "${c.status=="back"}")))
+    nodes.push(text("#status", message));
+    nodes.push(prop("#retry", "hidden", "${c.status!="stopped"}"))
+}

@@ -1,0 +1,206 @@
+namespace editor
+
+fn key_map() -> Map<str, str> {
+    let keys = Map.new<str, str>()
+    for i in 0..9u64 {
+        let act = if i < 6 { EDGES[i].clone() } else { PARTS[i - 6].clone() }
+        keys.insert("${i+1}", act.clone());
+        keys.insert("alt+${i+1}", act)
+    }
+    keys.insert("=", "zoom-in");
+    keys.insert("-", "zoom-out");
+    keys.insert("\\", "fit")
+    keys.insert(" ", "play");
+    keys.insert("j", "reverse");
+    keys.insert("k", "pause");
+    keys.insert("l", "shuttle")
+    keys.insert(",", "back");
+    keys.insert(".", "forward");
+    keys.insert("i", "in");
+    keys.insert("o", "out")
+    for key in ["x", "delete", "backspace"] { keys.insert(key.clone(), "cut") }
+    keys.insert("p", "picture");
+    keys.insert("q", "mute-josh");
+    keys.insert("w", "mute-ian")
+    keys.insert("n", "upcoming");
+    keys.insert("[", "previous");
+    keys.insert("]", "next")
+    keys.insert("u", "uncut");
+    keys.insert("c", "only");
+    keys.insert("a", "around");
+    keys.insert("shift+k", "around")
+    keys.insert("t", "edge");
+    keys.insert("e", "extend");
+    keys.insert("h", "sting")
+    keys.insert("alt+arrowleft", "trim-back");
+    keys.insert("alt+arrowright", "trim-forward")
+    keys.insert("alt+shift+arrowleft", "trim-back-five");
+    keys.insert("alt+shift+arrowright", "trim-forward-five")
+    keys.insert("r", "loop");
+    keys.insert("m", "mute");
+    keys.insert("s", "script");
+    keys.insert("?", "help")
+    keys.insert("v", "switch");
+    keys.insert("y", "retry")
+    keys.insert("arrowleft", "back");
+    keys.insert("arrowright", "forward")
+    keys.insert("arrowup", "previous");
+    keys.insert("arrowdown", "next")
+    keys
+}
+fn leaves_page(key: str, alt: bool) -> bool { alt && ((key.len() == 1 && std.text.is_ascii_digit(key.byte(0))) ||
+        key is "arrowleft" | "arrowright") }
+fn focus_of(tag: str, kind: str, editable: bool) -> str {
+    if editable || tag == "textarea" { return "text" }
+    if tag == "input" &&
+        !(kind is "number" | "range" | "checkbox" | "radio" | "button" | "submit" | "reset" | "color" | "file" |
+        "image") { return "text" }
+    if tag is "select" | "input" { "control" } else { "page" }
+}
+fn history_key(key: str, e: web.Event, focus: str) -> str {
+    if e.alt || focus == "text" || !(e.ctrl || e.meta) { return "" }
+    if key == "z" { return if e.shift { "redo" } else { "undo" } }
+    if key == "y" && !e.shift { "redo" } else { "" }
+}
+fn Editor.focused_action(a: Editor, key: str, e: web.Event, focus: str) -> str {
+    if e.ctrl || e.meta || focus == "text" || (focus == "control" && !leaves_page(key, e.alt)) { return "" }
+    let alt = if e.alt { "alt+" } else { "" }
+    let shift = if e.shift && (e.alt || key == "k") { "shift+" } else { "" }
+    a.keys.lookup("$alt$shift$key") ?? ""
+}
+fn Editor.key_action(a: Editor, e: web.Event, mut asks: Vec<web.Ask>) -> str {
+    let key = std.text.lower(e.key)
+    if leaves_page(key, e.alt) { asks.push(.Prevent) }
+    if e.path.is_empty() { return "" };
+    let target = e.path[0]
+    let focus = focus_of(target.tag, target.kind, target.editable)
+    if e.ctrl || e.meta { return history_key(key, e, focus) }
+    if key == "escape" || (key == "enter" && target.tag != "textarea") {
+        if focus != "page" {
+            if key == "escape" && target.tag == "input" && has_class(e, "tc") &&
+                target.data.lookup("shown") is .Some(shown) {
+                asks.push(.Reflect { selector: "#stack input.tc[name='${target.name}']", name: ".value", value: shown })
+            }
+            asks.push(.Blur);
+            return ""
+        }
+        if key == "escape" { return "escape" }
+    }
+    if key == " " && (target.tag == "summary" || target.id == "retry") { return "" }
+    a.focused_action(key, e, focus)
+}
+fn trim_step(act: str) -> bool { act is "trim-back" | "trim-forward" | "trim-back-five" | "trim-forward-five" }
+fn repeats(act: str) -> bool { act is "back" | "forward" || trim_step(act) }
+fn Editor.key_down(mut a: Editor, key: str, act: str, repeat: bool) -> bool {
+    if repeat { return repeats(act) && a.held.any({ x => x.key == key && x.json == act }) }
+    a.held.retain { x => x.key != key };
+    a.held.push(.{ key: key.clone(), json: act.clone() });
+    true
+}
+fn Voice.trim_target(v: Voice, d: yarpod.core.Decision, act: str, busy: bool) -> str {
+    if edge_index(act).is_some() || act == "reset-audio" { return if busy { "busy" } else { "cut" } }
+    if act is "In" | "Out" | "Position" { return if busy { "busy" } else { "voice" } }
+    if !(act is "edge" | "extend") && !trim_step(act) { return "" }
+    if busy { "busy" } else if v.active(d) { "voice" } else { "cut" }
+}
+fn data(e: web.Event, key: str) -> str {
+    for t in e.path { if t.data.lookup(key) is .Some(x) { return x } }
+    ""
+}
+fn inside(e: web.Event, id: str) -> bool { e.path.any({ t => t.id == id }) }
+fn has_class(e: web.Event, css: str) -> bool { e.path.any({ t => t.css.split(" ").contains(css) }) }
+fn Editor.action(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) -> str {
+    if e.msg == "keyup" {
+        a.release_trim(std.text.lower(e.key), mut asks);
+        return ""
+    }
+    if e.msg == "keydown" {
+        let key = std.text.lower(e.key)
+        if a.dialog == "large" {
+            if key != "escape" && e.path.any({ t => t.tag == "form" }) {
+                if key == "enter" && !e.shift && e.path[0].tag == "textarea" {
+                    asks.push(.Prevent);
+                    ask(mut asks, "submitForm", quoted("#large form"))
+                }
+                return ""
+            }
+            if key == "a" && (e.alt || e.meta || e.ctrl || e.repeat) { return "" }
+            let act = match key {
+                "escape" => "escape",
+                "a" => "alter",
+                _ => photo_key(key)
+            }
+            if act != "" { asks.push(.Prevent) }
+            return act
+        }
+        if key == "escape" && a.dialog == "" && a.work.dismiss(mut asks) { return "" }
+        let act = a.key_action(e, mut asks)
+        if a.dialog != "" { return if act is "help" | "escape" { "close" } else { "" } }
+        if act == "" { return "" }
+        asks.push(.Prevent)
+        return if a.key_down(key, act, e.repeat) { act } else { "" }
+    }
+    if inside(e, "large") && e.path.any({ t => t.tag == "form" }) {
+        return match e.msg {
+            "input" => "alter-input",
+            "submit" => "alter-submit",
+            _ => ""
+        }
+    }
+    if e.msg == "input" && data(e, "cast") != "" {
+        let line = a.gallery.casts.line(e.value, data(e, "cast"))
+        asks.push(.Reflect { selector: "#${e.path[0].id} + .cast", name: ".textContent", value: line });
+        return ""
+    }
+    if e.msg == "input" && inside(e, "shownotes") { return "typing" }
+    if e.msg == "input" && inside(e, "note") { return "note-draft" }
+    if e.msg == "input" { return if has_class(e, "framing") { "framing" } else { "" } }
+    if data(e, "frame") != "" || (e.msg == "change" && has_class(e, "framing")) { return "framing" }
+    if e.msg == "change" {
+        if inside(e, "models") { return "pick" };
+        return "change"
+    }
+    if e.msg == "wheel" { return "wheel" }
+    click_action(e, mut asks)
+}
+fn click_action(e: web.Event, mut asks: Vec<web.Ask>) -> str {
+    if e.shift && inside(e, "scrub") { return "" }
+    if inside(e, "comparisons") && e.path.any({ t => t.tag == "button" }) { return "use-video" }
+    if inside(e, "quote") && e.path.any({ t => t.tag == "button" }) { return "run-bakeoff" }
+    if inside(e, "render-error") && e.path.any({ t => t.tag == "button" }) { return "close-error" }
+    if data(e, "read") != "" { return "read" }
+    if data(e, "artAct") != "" { return "art-action" }
+    if inside(e, "large") {
+        if has_class(e, "alter") { return "alter" };
+        if has_class(e, "like") { return "like" };
+        if has_class(e, "use") { return "use" }
+        return if e.path.any({ t => t.tag == "button" }) { "close" } else { "" }
+    }
+    if e.path.any({ t => t.data.contains("large") || t.data.contains("alter") }) { return "large" }
+    if data(e, "candidate") != "" { return "candidate" }
+    if data(e, "n") != "" && inside(e, "runs") { return "proposal" }
+    if inside(e, "videos") && data(e, "slot") == "pick" { return "pick-movie" }
+    if has_class(e, "elsewhere") && e.path.any({ t => t.tag == "summary" }) { return "elsewhere" }
+    let act = data(e, "act");
+    if act != "" { return act }
+    if has_class(e, "variety") && e.path.any({ t => t.tag == "summary" }) { return "variety" }
+    if data(e, "varietyAll") != "" { return "all-variety" }
+    if data(e, "seconds") != "" { return "length" }
+    if data(e, "slot") != "" { return data(e, "slot") }
+    if data(e, "undo") != "" { return "undo-prompt" }
+    if data(e, "noteAct") != "" { return "note" }
+    if inside(e, "models") && e.path.any({ t => t.tag == "button" }) { return "pick" }
+    if inside(e, "tracks") && data(e, "id") != "" { return "inspect" }
+    if data(e, "word") != "" && e.pointer < 1 { return "word" }
+    if e.msg == "click" && has_class(e, "tc") && inside(e, "stack") { ask(mut asks, "selectPosition", "null") }
+    if data(e, "part") != "" {
+        if data(e, "step") != "" { return data(e, "step") }
+        if has_class(e, "tc") { return "voice-position" }
+        if has_class(e, "pick-edge") { return data(e, "part") }
+    }
+    if has_class(e, "pick-edge") { return data(e, "field") }
+    if data(e, "delta") != "" || has_class(e, "here") { return "nudge" }
+    if has_class(e, "tc") && data(e, "field") != "" { return "jump-field" }
+    for t in e.path { if t.tag == "button" && t.id != "" { return t.id.clone() } }
+    ""
+}

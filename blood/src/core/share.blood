@@ -1,0 +1,82 @@
+namespace yarpod.core
+
+@derive(Copy, std.Json) pub struct Size { pub width: f64, pub height: f64 }
+@derive(Copy, std.Json) pub struct Point { pub x: f64, pub y: f64 }
+@derive(Copy, std.Json) pub struct Rect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+@derive(Copy, std.Json) pub struct Zooms { pub whole: f64, pub fills: f64 }
+pub const PLAIN_VIEW: ShareView = ShareView { zoom: 1.0, x: 0.5, y: 0.5 }
+
+pub fn is_plain_view(v: ShareView) -> bool { v.zoom == PLAIN_VIEW.zoom && v.x == PLAIN_VIEW.x && v.y == PLAIN_VIEW.y }
+pub fn view_of_share(layout: ShareLayout) -> ShareView { layout.placement ?? PLAIN_VIEW }
+pub fn with_view(layout: ShareLayout, v: ShareView) -> Layout {
+    .Share(ShareLayout { placement: if is_plain_view(v) { .None } else { .Some(v) }, ..layout.clone() })
+}
+pub fn share_area(preset: Preset) -> Rect {
+    match preset {
+        .Overlay | .Loupe => Rect { x: 0.0, y: 0.0, width: OUTPUT_WIDTH.to_f64(), height: OUTPUT_HEIGHT.to_f64() },
+        .Rail => Rect { x: 0.0, y: 96.0, width: 1044.0, height: 528.0 },
+        .Shelf => Rect { x: 46.0, y: 0.0, width: 1188.0, height: 600.0 },
+    }
+}
+pub fn hosts_area(l: ShareLayout) -> Rect {
+    match l.preset {
+        .Rail => Rect { x: 1044.0, y: 96.0, width: 236.0, height: 528.0 },
+        .Shelf => Rect { x: 480.0, y: 600.0, width: 320.0, height: 120.0 },
+        .Overlay | .Loupe => Rect {
+            x: if l.corner is .TopLeft | .BottomLeft { 22.0 } else { OUTPUT_WIDTH.to_f64() - 346.0 },
+            y: if l.corner is .TopLeft | .TopRight { 22.0 } else { OUTPUT_HEIGHT.to_f64() - 206.0 },
+            width: 324.0, height: 184.0,
+        },
+    }
+}
+pub fn zooms_of(size: Size, preset: Preset) -> Zooms {
+    assert size.width > 0.0 && size.height > 0.0
+    let area = share_area(preset)
+    let across = area.width / size.width
+    let down = area.height / size.height
+    let ratio = across.min(down) / across.max(down)
+    if preset is .Overlay | .Loupe { Zooms { whole: ratio, fills: 1.0 } }
+    else { Zooms { whole: 1.0, fills: 1.0 / ratio } }
+}
+// The page and the renderer both use this rectangle, including what lies
+// outside the frame. Never shrink a share below its whole size.
+pub fn place_share(size: Size, preset: Preset, v: ShareView) -> Rect {
+    let area = share_area(preset)
+    let across = area.width / size.width
+    let down = area.height / size.height
+    let zoom = v.zoom.max(zooms_of(size, preset).whole)
+    let scale = (if preset is .Overlay | .Loupe { across.max(down) } else { across.min(down) }) * zoom
+    let width = size.width * scale
+    let height = size.height * scale
+    Rect { x: area.x + (area.width - width) * v.x, y: area.y + (area.height - height) * v.y, width, height }
+}
+priv fn rounded(value: f64) -> f64 { (value * 100000.0).round() / 100000.0 }
+priv fn position_at(edge: f64, start: f64, room: f64, was: f64) -> f64 {
+    if room.abs() < 0.5 { was } else { rounded(((edge - start) / room).clamp(0.0, 1.0)) }
+}
+pub fn moved_view(size: Size, preset: Preset, v: ShareView, by: Point) -> ShareView {
+    let area = share_area(preset)
+    let at = place_share(size, preset, v)
+    ShareView {
+        zoom: v.zoom, x: position_at(at.x + by.x, area.x, area.width - at.width, v.x),
+        y: position_at(at.y + by.y, area.y, area.height - at.height, v.y),
+    }
+}
+priv fn along(edge: f64, start: f64, room: f64, was: f64, at: f64) -> f64 {
+    if room < 0.0 { return position_at(edge, start, room, at) }
+    if was >= 0.0 { at } else { PLAIN_VIEW.x }
+}
+pub fn zoomed_view(size: Size, preset: Preset, v: ShareView, zoom: f64, point: Option<Point>) -> ShareView {
+    let a = share_area(preset)
+    let whole = zooms_of(size, preset).whole
+    let next = rounded(zoom.clamp(whole.max(SHARE_ZOOM_MIN), SHARE_ZOOM_MAX))
+    let p = point ?? Point { x: a.x + a.width / 2.0, y: a.y + a.height / 2.0 }
+    let was = place_share(size, preset, v)
+    let now = place_share(size, preset, ShareView { zoom: next, ..v })
+    let ratio = now.width / was.width
+    ShareView {
+        zoom: next,
+        x: along(p.x - (p.x - was.x) * ratio, a.x, a.width - now.width, a.width - was.width, v.x),
+        y: along(p.y - (p.y - was.y) * ratio, a.y, a.height - now.height, a.height - was.height, v.y),
+    }
+}

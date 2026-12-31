@@ -1,0 +1,91 @@
+namespace yarpod.ingest
+
+@derive(Eq, std.Json) @std.Json(rename_all: "camelCase") pub struct PictureShape { pub width: u64, pub height: u64,
+    pub pixel_format: str }
+@derive(std.Json) pub struct ScannedFrame { pub seconds: Option<f64>, pub shape: PictureShape }
+@derive(std.Json) pub struct ShapeChange { pub seconds: Option<f64>, pub from: PictureShape, pub to: PictureShape }
+priv fn keyframes(codec: str) -> bool { codec == "h264" || codec == "hevc" }
+pub fn scan_args(path: str, codec: str) -> Vec<str> {
+    let args: Vec<str> = ["-v", "error", "-select_streams", "V:0"]
+    if keyframes(codec) { args.append_cloned(["-skip_frame", "nokey"]) }
+    args.append_cloned(["-show_frames", "-show_entries",
+        "frame=best_effort_timestamp_time,width,height,pix_fmt:side_data=", "-of", "compact=p=0:nk=0",
+        path.clone()])
+    args
+}
+priv fn dimension(s: str) -> u64 {
+    if !digits(s) { return 0 }
+    let n = std.num.parse_u64(s) ?? 0
+    if n > 9007199254740991 { 0 } else { n }
+}
+pub fn frames_of_scan(path: str, scan: str) -> Vec<ScannedFrame> fails { Failure } {
+    let frames: Vec<ScannedFrame> = []
+    for raw in std.text.split_views(scan, "\n") {
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.to_owned() }
+        if line.trim().is_empty() { continue }
+        let width = 0u64
+        let height = 0u64
+        let pixel_format = ""
+        let seconds: Option<f64> = .None
+        for pair in std.text.split_views(line, "|") {
+            let at = pair.find("=") ?? continue
+            let s = pair[at + 1..pair.len()]
+            match pair[0..at] {
+                "width" => width = dimension(s),
+                "height" => height = dimension(s),
+                "pix_fmt" => pixel_format = s.clone(),
+                "best_effort_timestamp_time" => seconds = numeric(s),
+                _ => (),
+            }
+        }
+        if width == 0 || height == 0 || pixel_format.is_empty() {
+            let start = line[0..prefix_index(line, 200)]
+            fail problem("$path: ffprobe described a frame without a size and pixel format: $start")
+        }
+        frames.push(ScannedFrame { seconds, shape: PictureShape { width, height, pixel_format } })
+    }
+    if frames.is_empty() { fail problem("$path: no frame of its picture could be read") }
+    frames
+}
+pub fn first_change(frames: Vec<ScannedFrame>) -> Option<ShapeChange> {
+    for i in 1..frames.len() {
+        if frames[i - 1].shape != frames[i].shape {
+            return .Some(ShapeChange { seconds: frames[i].seconds, from: frames[i - 1].shape.clone(),
+                to: frames[i].shape.clone() })
+        }
+    }
+    .None
+}
+priv fn describe(shape: PictureShape, size: bool, format: bool) -> str {
+    let fields: Vec<str> = []
+    if size { fields.push("${shape.width}x${shape.height}") }
+    if format { fields.push(shape.pixel_format.clone()) }
+    std.text.join(fields, " ")
+}
+pub fn refusal(path: str, change: ShapeChange) -> str {
+    let a = change.from
+    let b = change.to
+    let size = a.width != b.width || a.height != b.height
+    let format = a.pixel_format != b.pixel_format
+    let what = if size && format { "size and pixel format" } else if size { "size" } else { "pixel format" }
+    let when = if change.seconds is .Some(s) { "at ${std.text.fmt_f64_fixed(s,3)} s" } else {
+        "at a time ffprobe could not tell" }
+    "$path: its picture changes $what $when, from ${describe(a,size,format)} to ${describe(b,size,format)}. yarpod needs one size and pixel format throughout: re-encode the file and start again."
+}
+// With graph rebuilding disabled in the renderer, colour tags may change
+// but a mid-stream change of dimensions or pixel format is a hard error.
+pub fn require_steady_picture(path: str, stop: Option<Stop> = .None) needs { std.sys.Process, std.sys.Clock }
+    fails { Failure } {
+    let data = probe_json(path, ["-v", "error", "-select_streams", "V:0", "-show_entries", "stream=codec_name", "-of",
+        "json", path.clone()], stop)?
+    let picture = field(data, "streams").at(0) ?? std.json.Value.Null
+    if !picture.is_object() { fail problem("$path: it has no picture") }
+    check_codec(path, field(picture, "codec_name").as_str() ?? "", stop)?
+}
+priv fn check_codec(path: str, codec: str, stop: Option<Stop>) needs { std.sys.Process, std.sys.Clock }
+    fails { Failure } {
+    if codec.is_empty() { fail problem("$path: ffprobe does not know its picture's codec") }
+    let out = run("ffprobe", scan_args(path, codec), deadline_ms: if keyframes(codec) { 120000 } else { 900000 },
+        stop: stop)?
+    if first_change(frames_of_scan(path, out.stdout)?) is .Some(change) { fail problem(refusal(path, change)) }
+}

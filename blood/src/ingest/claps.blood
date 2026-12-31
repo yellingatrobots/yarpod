@@ -1,0 +1,100 @@
+namespace yarpod.ingest
+
+// A 5 ms window spans 240 samples at 48 kHz; each transform bin is 200 Hz.
+// Keep the last 28 windows so the expensive transform is only needed near
+// candidates. A window's broadband level cannot exceed half its RMS + 1e-6.
+pub struct Detector {
+    priv cos: Vec<f64>, priv sin: Vec<f64>, priv threshold: f64, priv minimum: f64,
+    priv windows: Vec<Vec<f64>>, priv filled: u64 = 0, priv squares: f64 = 0.0,
+    priv levels: Vec<f64> = [], priv loud: Vec<u64> = [], priv through: u64 = 0,
+}
+pub fn clap_detector() -> Detector {
+    let cos: Vec<f64> = []
+    let sin: Vec<f64> = []
+    for i in 0..240u64 {
+        let angle = 6.283185307179586 * i.to_f64() / 240.0
+        cos.push(angle.cos())
+        sin.push(angle.sin())
+    }
+    let threshold = std.f64.pow(10.0, 0.2)
+    let minimum = (threshold * std.f64.pow(0.002, 0.8)).pow(1.0 / 1.8)
+    .{ cos, sin, threshold, minimum, windows: Vec.filled(29, Vec.filled<f64>(240, 0.0)) }
+}
+priv fn broadband(d: Detector, i: u64) -> f64 {
+    let window = d.windows[i % 29]
+    let product = 1.0
+    let bin = 1u64
+    let edges: [u64; 4] = [6, 20, 50, 95]
+    for end in edges {
+        let power = 0.0
+        while bin < end {
+            let re = 0.0
+            let im = 0.0
+            let phase = 0u64
+            for x in window {
+                re += x * d.cos[phase]
+                im -= x * d.sin[phase]
+                phase += bin
+                if phase >= 240 { phase -= 240 }
+            }
+            power += (re * re + im * im) / 57600.0
+            bin += 1
+        }
+        product *= 1e-6 + (2.0 * power).sqrt()
+    }
+    product.pow(0.25)
+}
+pub fn Detector.push(mut d: Detector, x: i16) {
+    let i = d.levels.len()
+    let v = x.to_f64() / 32768.0
+    d.windows[i % 29][d.filled] = v
+    d.squares += v * v
+    d.filled += 1
+    if d.filled != 240 { return }
+    let possible = (d.squares / 240.0).sqrt() / 2.0 + 1e-6 >= d.minimum
+    let value = if possible || i < d.through { broadband(d, i) } else { -1.0 }
+    d.levels.push(value)
+    if possible && value >= d.minimum {
+        d.loud.push(i)
+        for k in std.num.max(28, i) - 28..i {
+            if d.levels[k] < 0.0 {
+                let level = broadband(d, k)
+                d.levels[k] = level
+            }
+        }
+        d.through = i + 34
+    }
+    d.filled = 0
+    d.squares = 0.0
+}
+priv fn contrast(d: Detector, at: u64, start: i64, end: i64) -> f64 {
+    let loudest = 0.0
+    for k in start..=end {
+        let i = at.to_i64() + k
+        if i < 0 || i.to_u64() >= d.levels.len() { continue }
+        let value = d.levels[i.to_u64()]
+        assert value >= 0.0
+        if value > loudest { loudest = value }
+    }
+    (d.levels[at] / (0.002 + loudest)).pow(0.4)
+}
+pub fn Detector.finish(d: Detector) -> Vec<f64> {
+    let scored: Vec<(i64, f64)> = []
+    for at in d.loud {
+        let score = d.levels[at] * contrast(d, at, -28, -5) * contrast(d, at, 10, 33)
+        if score >= d.threshold { scored.push((at.to_i64(), score)) }
+    }
+    scored.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal } }
+    let claps: Vec<i64> = []
+    for item in scored {
+        if !claps.any({ k => (k - item.0).abs() <= 60 }) { claps.push(item.0) }
+    }
+    claps.sort()
+    claps.map { x => x.to_f64() / 200.0 }
+}
+pub fn claps_of(path: str, stop: Option<Stop> = .None) -> Vec<i64> needs { std.sys.Process, std.sys.Clock }
+    fails { Failure } {
+    let d = clap_detector()
+    decode_sound(path, 48000, 300000, .None, stop) { x => d.push(x) }?
+    d.finish().map { seconds => yarpod.core.seconds_to_frame(seconds) }
+}

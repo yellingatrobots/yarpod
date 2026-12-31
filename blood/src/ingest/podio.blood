@@ -1,0 +1,156 @@
+namespace yarpod.ingest
+
+@derive(std.Json) pub struct PodioFiles { pub transcript: Option<str>, pub manifest: Option<str>,
+    pub analysis: Option<str> }
+@derive(std.Json) pub struct Podio { pub words: Vec<yarpod.core.Word> = [], pub bleeps: Vec<yarpod.core.Bleep> = [] }
+priv fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let raw = read_text(path)?
+    try { std.json.Value.parse(raw)? } catch {
+        std.json.Bad { .. } => fail problem("$path: not JSON")
+    }
+}
+pub fn read_podio(files: PodioFiles) -> Podio needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    if files.transcript.is_none() && files.manifest.is_none() { return Podio {} }
+    let .Some(path) = files.analysis else {
+        let source = files.transcript.clone() ?? files.manifest.clone() ?? ""
+        fail problem("$source: no audio_analysis.toml beside it, so the take's audio delay is unknown")
+    }
+    let delay = audio_delay_frames_of(read_text(path)?, path)?
+    let data = Podio {}
+    if files.transcript is .Some(name) { data.words = words_of_transcript(read_json(name)?, delay, name)? }
+    if files.manifest is .Some(name) { data.bleeps = bleeps_of_manifest(read_json(name)?, delay, name)? }
+    data
+}
+priv fn accessible(path: str, mode: i32) -> bool needs { std.os.Libc } fails { Failure } {
+    let root = try { std.os.DirFd.open_dir(".")? } catch {
+        e => fail problem(e.message())
+    }
+    defer std.os.DirFd.close_quiet(move root)
+    root.access_bytes(path, mode)
+}
+priv fn on_path(program: str) -> bool needs { std.sys.Env, std.os.Libc } fails { Failure } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in std.text.split_views(path, ":") {
+        if dir != "" && accessible(join(dir, program), 1)? { return true }
+    }
+    false
+}
+pub fn make_prep_dir(folder: str, part: ScannedPart) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { Failure, std.sys.IoError } {
+    let dirs = prep_dirs(folder, part.dir, part.id)
+    let created = try {
+        std.sys.Fs.make_dir_all(dirs.0)?;
+        true
+    } catch {
+        std.sys.IoError { kind, .. } if not_writable(kind) => false,
+        _ => ?,
+    }
+    if created && accessible(dirs.0, 3)? { return dirs.0 }
+    std.sys.Fs.make_dir_all(dirs.1)?
+    dirs.1
+}
+// Change only links yarpod manages. A regular file under a prep name is
+// never replaced. A stale .wav would override the camera's current sound.
+priv fn set_link(link: str, target: Option<str>) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let current: Option<str> = try { .Some(std.sys.Fs.read_link(link)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        std.sys.IoError { kind: .Invalid, .. } => fail problem("$link is in the way: it is not a link"),
+        _ => ?,
+    }
+    if current == target { return }
+    if current.is_some() { std.sys.Fs.remove(link)? }
+    if target is .Some(path) { std.sys.Fs.symlink(path, link)? }
+}
+priv fn link_recording(dir: str, part: ScannedPart, prep: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    for h in yarpod.core.HOSTS {
+        let name = h.name()
+        let take = part.takes.of(h)
+        if take.camera is .Some(p) { set_link("$prep/$name.mp4", .Some(join(dir, p)))? }
+        let sound: Option<str> = if take.sound is .Some(p) { .Some(join(dir, p)) } else { .None }
+        set_link("$prep/$name.wav", sound)?
+    }
+    let config = join(dir, "${part.dir}/audio.toml")
+    if size_of(config)?.is_some() { set_link("$prep/audio.toml", .Some(config))? }
+}
+@derive(std.Json) pub struct PreparedTake { pub part: str, pub host: yarpod.core.Host, pub prepped: str,
+    pub fresh: bool }
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct PrepPart { pub part: str,
+    pub hosts: Vec<yarpod.core.Host>, pub prep_dir: str }
+priv fn progress(mut partial: str, chunk: [u8], send: str -> ()) {
+    partial.push(std.text.from_utf8_lossy(chunk))
+    let start = 0u64
+    for i in 0..partial.len() {
+        let c = partial.byte(i)
+        if c != 10 && c != 13 { continue }
+        if !(c == 10 && i > 0 && partial.byte(i - 1) == 13) { send(partial[start..i].clone()) }
+        start = i + 1
+    }
+    partial = partial[start..partial.len()].clone()
+}
+pub enum PrepEvent { Part { part: PrepPart }, Progress { line: str } }
+priv fn prepare(args: Vec<str>, opts: Options, send: PrepEvent -> ()) -> str needs { std.sys.Process, std.sys.Clock }
+    fails { Failure } {
+    let partial = ""
+    stream("podio", args, opts) { event =>
+        match event {
+            .Bytes(bytes) => progress(mut partial, bytes) { line => send(.Progress(line.clone())) },
+            .Line(line) => send(.Progress(line.clone())),
+        }
+        .Ok(())
+    }?
+    partial
+}
+pub fn run_podio_prep(dir: str, deadline_ms: u64, send: PrepEvent -> ()) -> Vec<PreparedTake>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError } {
+    let folder = absolute(dir)?
+    let before = recording_of(folder, .None)?
+    let missing: Vec<str> = []
+    for p in before.parts { if p.takes.josh.prepped.is_none() ||
+            p.takes.ian.prepped.is_none() { missing.push(p.id.clone()) } }
+    if !missing.is_empty() && !on_path("podio")? {
+        let ids = std.text.join(missing, ", ")
+        fail problem(
+            "$ids of $folder has takes that are not prepared, and podio is not on PATH. podio lives in /home/jshlyd/tech/podio: run `just install` there, or start with --no-prep")
+    }
+    let fresh = Set.new<str>()
+    for part in before.parts {
+        if !missing.contains(part.id) { continue }
+        let prep = make_prep_dir(folder, part)?
+        link_recording(folder, part, prep)?
+        let hosts: Vec<yarpod.core.Host> = []
+        let args: Vec<str> = ["prep"]
+        for host in yarpod.core.HOSTS {
+            let take = part.takes.of(host)
+            if take.prepped.is_some() { continue }
+            let name = host.name()
+            if take.camera.is_none() { fail problem("assertion failed: ${part.id}: scan passed $name without a file") }
+            let _ = fresh.insert("${part.id}:$name")
+            args.push("$name.mp4")
+            hosts.push(host)
+        }
+        args.append_cloned(["--keep-temp", "kept"])
+        let start = PrepEvent.Part(PrepPart { part: part.id.clone(), hosts: hosts.clone(), prep_dir: prep.clone() })
+        send(start)
+        let partial = prepare(args, Options { cwd: prep, own_group: true, deadline_ms }, send)?
+        if partial != "" { send(.Progress(partial)) }
+    }
+    let after = scan(list_episode(folder)?)?
+    let prepared: Vec<PreparedTake> = []
+    for part in after {
+        let prefix = if part.dir == "" { "" } else { "${part.dir}/" }
+        for host in yarpod.core.HOSTS {
+            let name = host.name()
+            let .Some(p) = part.takes
+                .of(host).prepped else { fail problem(
+                    "${part.id}: podio ended well but left no prepared take for $name") }
+            let made = fresh.contains("${part.id}:$name")
+            if !p.starts_with("../") && !p.starts_with("${prefix}yarpod/prep/") {
+                if made { fail problem("${part.id}: $p appeared while podio ran") }
+                continue
+            }
+            prepared.push(PreparedTake { part: part.id.clone(), host, prepped: join(folder, p), fresh: made })
+        }
+    }
+    prepared
+}

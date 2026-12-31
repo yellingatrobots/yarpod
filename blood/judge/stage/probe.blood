@@ -1,0 +1,135 @@
+namespace stage
+
+// Component calls made by the original stand-ins outside the preview stage.
+@derive(std.Json) enum Probe {
+    Constants
+    DefaultRoll
+    Desk { cmd: Desk }
+    Pictures { cmd: Pictures }
+    Cast { prompt: str, group: str, casts: editor.Casts }
+    Elapsed { start: i64, now: i64 }
+    Recorded { ms: f64 }
+    Final { cmd: Final }
+    Entry { id: str, event: Option<editor.Job>, snapshot: bool }
+    Lesson { result: editor.Lesson }
+    Description { decision: yarpod.core.Decision }
+    Device { devices: Vec<editor.Microphone>, name: Option<str> }
+    Dollars { value: f64, ledger: std.json.Value }
+    Credited { value: f64 }
+    Cost { price: Option<f64>, left: Option<f64> }
+    Price { model: editor.Model, seconds: i64 }
+    Cheapest { models: Vec<editor.Model>, seconds: i64 }
+    Typed { unit: str, text: str, now: i64 }
+    Shown { unit: str, value: i64 }
+    Key { cmd: Key }
+    Sting { cmd: Sting }
+    Frame { cmd: FrameCall }
+    Screen { cmd: Screen }
+    Waves { cmd: Waves }
+    Order { state: editor.State, selected: str }
+    Opening { state: editor.State, list: Vec<u64> }
+    Chunk { timeline: yarpod.core.Timeline, track: yarpod.core.Stream, n: i64 }
+    Reposition { before: editor.State, after: editor.State, out: i64 }
+    Gather { cmd: Gather }
+    Heard { state: editor.State, decision: yarpod.core.Decision }
+    Words { state: editor.State, turns: Vec<yarpod.core.Turn>, cut: yarpod.core.Cut, range: yarpod.core.Range }
+    Moved { take: yarpod.core.VoiceOver, part: str, by: i64 }
+    Audition { state: editor.State, decision: yarpod.core.Decision, before: i64, after: i64, mode: str }
+    AudioFrame { state: editor.State, cut: yarpod.core.Cut, stop: bool, restored: bool }
+    Deadline { url: str }
+    Warning { what: str, stale: Option<str> }
+    Read { what: str, event: editor.ReadEvent }
+}
+fn words(state: editor.State, turns: Vec<yarpod.core.Turn>, cut: yarpod.core.Cut, range: yarpod.core.Range)
+-> str fails { editor.Problem } {
+    let .Some(section) = editor.section(state,
+        cut.range.start) else { fail editor.problem("Missing recording section") }
+    let script = editor.script(state, turns, [])
+    std.json.encode(script.words_at(turns, state.decisions, cut.base.id, section, range))
+}
+fn audition(state: editor.State, decision: yarpod.core.Decision, before: i64, after: i64, mode: str) -> str {
+    let preferences = yarpod.core.default_preferences()
+    preferences.transition_roll = .{ before: before.to_f64() / 24.0, after: after.to_f64() / 24.0 }
+    preferences.cut_roll = preferences.transition_roll
+    if decision is .Cut(cut) {
+        let .Some(pair) = editor.cut_edges(state, cut, mode != "around") else { return "null" }
+        return std.json.encode(editor.cut_pass(pair, state.timeline.frames, mode, preferences.cut_roll))
+    }
+    std.json.encode(editor.span(state, decision, preferences))
+}
+fn read_plan(mut gallery: editor.Gallery, what: str, event: editor.ReadEvent) -> str {
+    if what == "Stills" { return std.json.encode(gallery.stills.next(event)) }
+    assert what == "Videos"
+    std.json.encode(gallery.videos.next(event))
+}
+fn probe(mut a: editor.Editor, call: Probe) -> str fails { editor.Problem } {
+    match call {
+        .Desk { cmd } => desk(mut a, cmd)?,
+        .Pictures { cmd } => pictures(mut a.gallery, cmd.clone()),
+        .Constants =>
+        "{\"STEP_MS\":${editor.STEP_MS},\"READS_MAX\":${editor.READS_MAX},\"POLL_TICKS\":${editor.POLL_TICKS},\"READ_AGAIN_MS\":${editor.READ_AGAIN_MS}}",
+        .Cast { prompt, group, casts } => editor.quoted(casts.line(prompt, group)),
+        .Deadline { url } => std.json.encode(editor.deadline(url)),
+        .Typed { unit, text, now } => std.json.encode(editor.typed(text, unit == "frames", now)),
+        .Shown { unit, value } => editor.quoted(editor.shown_as(unit == "frames", value)),
+        .DefaultRoll => {
+            let roll = yarpod.core.default_preferences().transition_roll
+            "{\"before\":${(roll.before*24.0).round().to_i64()},\"after\":${(roll.after*24.0).round().to_i64()}}"
+        },
+        .Key { cmd } => key_call(mut a, cmd)?,
+        .Sting { cmd } => sting(mut a, cmd.clone()),
+        .Frame { cmd } => framing(mut a, cmd)?,
+        .Screen { cmd } => screen(cmd.clone()),
+        .Waves { cmd } => waves(mut a, cmd)?,
+        .Order { state, selected } => std.json.encode(editor.ordered(state, selected)),
+        .Opening { state, list } => if editor.opening_place(state, list) is .Some(i) { "$i" } else { "-1" },
+        .Chunk { timeline, track, n } => editor.quoted(editor.chunk_key(timeline, track, n)),
+        .Reposition { before, after, out } => std.json.encode(editor.reposition(before, after, out)),
+        .Gather { cmd } => gather(mut a, cmd)?,
+        .Heard { state, decision } => heard(state, decision)?,
+        .Words { state, turns, cut, range } => words(state, turns, cut, range)?,
+        .Moved { take, part, by } => {
+            let i = editor.PARTS.find_index({ p => p == part }) ?? { fail editor.problem("No such part: $part") }
+            std.json.encode(editor.moved(take, i, by))
+        },
+        .AudioFrame { state, cut, stop, restored } => std.json.encode(editor.audio_frame(state, cut,
+            if stop { .Stop } else { .Start }, restored)),
+        .Audition { state, decision, before, after, mode } => audition(state, decision, before, after, mode),
+        .Recorded { ms } => editor.quoted(editor.recording_elapsed(ms)),
+        .Final { cmd } => finalize(mut a.voice.finalize, cmd)?,
+        .Entry { id, event, snapshot } => entry(mut a.jobs, id, event, snapshot),
+        .Lesson { result } => editor.quoted(editor.lesson_body(result)),
+        .Description { decision } => editor.quoted(editor.description(decision)),
+        .Device { devices, name } => editor.quoted(editor.device_id(devices, name.clone() ?? "")),
+        .Dollars { value, ledger } => editor.quoted(editor.price_usd(value, editor.read_ledger(ledger))),
+        .Credited { value } => editor.quoted(editor.credited(value)),
+        .Cost { price, left } => {
+            let words = editor.after_cost(price, left)
+            if words == "" { "null" } else {
+                "{\"words\":${editor.quoted(words)},\"isShort\":${words.starts_with("Not enough")}}" }
+        },
+        .Price { model, seconds } => std.json.encode(model.price(seconds)),
+        .Cheapest { models, seconds } => {
+            let slots = editor.Slots { models: models.clone() }
+            std.json.encode(slots.model(yarpod.core.Slot {}, seconds))
+        },
+        .Elapsed { start, now } => editor.quoted(editor.elapsed(start, now)),
+        .Warning { what, stale } => editor.quoted(editor.stale_notice(what, stale)),
+        .Read { what, event } => read_plan(mut a.gallery, what, event),
+    }
+}
+@export("stage_probe") pub fn query(id: u64, bytes: [u8]) needs { web.Browser } {
+    let answer = std.hot.with_box_mut<editor.Editor, str>(id) { mut a =>
+        try {
+            let call = editor.decode<Probe>(std.text.from_utf8_slice(bytes) ?? {
+                assert false;
+                return ""
+            })?
+            let value = probe(mut a, call)?
+            "{\"ok\":$value}"
+        } catch {
+            e => "{\"error\":${editor.quoted(e.message)}}"
+        }
+    }
+    web.Browser.answer(std.bytes.of_str(answer))
+}

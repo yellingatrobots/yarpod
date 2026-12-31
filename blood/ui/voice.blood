@@ -1,0 +1,291 @@
+namespace editor
+
+// One recorder, even when the inspector moves to a different decision. The
+// operation belongs to the slot that started it, not to the current editor.
+struct Voice {
+    owner: str = "", phase: str = "", job: str = "", selected: str = "", saving: Option<str> = .None,
+    since: Option<f64> = .None, tick: u64 = 0, elapsed: str = "00:00.0", stopped: bool = false, session: u64 = 0,
+    path: str = "", media: str = "", playing: str = "", audio: u64 = 0, error: str = "", fallback: bool = false,
+    finalize: Finalizer = Finalizer {}, away_body: str = "", away: bool = false,
+    trimming: str = "", trim_error: str = "", part: u64 = 0, focused: bool = false,
+    draft: Option<Move> = .None, sent: Option<yarpod.core.Decision> = .None,
+    serial: u64 = 0, waits: u64 = 0, after: str = "",
+}
+fn route(id: str) -> str { "/api/slots/${encoded(id)}/voice-over" }
+fn take_of(d: yarpod.core.Decision) -> Option<yarpod.core.VoiceOver> {
+    let slot = slotted(d)?;
+    slot.voice_over.clone()
+}
+fn Voice.clear(mut v: Voice) {
+    v.owner = "";
+    v.phase = "";
+    v.job = "";
+    v.tick += 1;
+    v.since = .None
+}
+@derive(std.Json) struct Microphone { id: str, name: str }
+fn device_id(list: Vec<Microphone>, name: str) -> str {
+    for microphone in list { if microphone.name == name { return microphone.id.clone() } }
+    ""
+}
+fn missing_mic(list: Vec<Microphone>, name: str) -> Option<str> {
+    if name == "" || device_id(list, name) != "" { return .None }
+    .Some("$name is not connected. Connect it or pick another microphone.")
+}
+fn recording_elapsed(ms: f64) -> str { "${clock((ms*0.024).to_i64())}.${(ms/100.0).to_i64()%10}" }
+@derive(Copy, std.Json) struct RecordingTime { now: f64, age: f64 }
+fn Voice.recording(mut v: Voice, id: str, job: str, mut asks: Vec<web.Ask>, time: str = "") {
+    if v.phase != "" && v.phase != "starting" { return }
+    if v.phase == "" { v.session += 1 }
+    v.owner = id.clone();
+    v.job = job.clone();
+    v.phase = "recording";
+    v.since = .None;
+    v.elapsed = "00:00.0";
+    v.tick += 1
+    if time != "" && time != "9" { ask(mut asks, "recordingTime", quoted(time), "voice:adopt:${v.tick}") }
+    else { ask(mut asks, "now", "null", "voice:time:${v.tick}") }
+}
+fn Voice.ended(mut v: Voice, session: u64) {
+    if session != v.session { return }
+    if v.phase == "preparing" { v.stopped = true }
+    else if v.phase is "starting" | "recording" { v.clear() }
+}
+fn Voice.observe(mut v: Voice, j: Job, book: Book, mut asks: Vec<web.Ask>) {
+    let .Some(known) = book.list.find({ x => x.job == j.job }) else { return }
+    if known.slot == "" { return }
+    if known.state == "running" {
+        if v.phase == "" { v.recording(known.slot, j.job, mut asks, known.time) }
+    } else if j.job == v.job { v.ended(v.session) }
+}
+fn Voice.close_audio(mut v: Voice, mut asks: Vec<web.Ask>) {
+    v.audio += 1;
+    v.playing = "";
+    v.error = "";
+    v.fallback = false;
+    ask(mut asks, "closeWav", "null", "voice:closed")
+}
+fn Voice.sync(mut v: Voice, s: State, id: str, mut asks: Vec<web.Ask>) {
+    // Finalize changes the playback media, not the take whose edge is picked.
+    let path = "";
+    let media = ""
+    if s.decision(id) is .Some(d) && take_of(d) is .Some(take) {
+        path = take.recorded.path.clone();
+        media = yarpod.core.voice_over_file(take).path.clone()
+    }
+    if media != v.media {
+        if v.media != "" { v.close_audio(mut asks) }
+        v.media = media
+    }
+    if path != v.path {
+        v.path = path;
+        v.part = 0;
+        v.trim_error = ""
+    }
+}
+fn Voice.track_owner(mut v: Voice, s: State, p: yarpod.core.Place, current: str) {
+    v.away = v.phase == "recording" && (v.owner != current || (p.open.script && p.open.page == .Watch))
+    if v.away &&
+        s
+        .decision(v.owner) is .Some(d) { v.away_body =
+            "<span>Stop · ${esc(name_of(d))}</span> <time>${v.elapsed}</time>" }
+}
+fn Voice.stop_control(v: Voice) -> web.Node {
+    .El(bind("#stop-take").prop("hidden", "${!v.away}").prop("innerHTML", v.away_body))
+}
+fn Voice.save_mic(mut v: Voice, mut asks: Vec<web.Ask>) {
+    if v.saving.is_some() { return }
+    v.saving = .Some(v.selected.clone())
+    let name = if v.selected == "" { "null" } else { quoted(v.selected) }
+    request(mut asks, "/api/settings", "voice:mic", "{\"microphone\":$name}", false, "PUT")
+}
+fn Voice.pick(mut v: Voice, mut asks: Vec<web.Ask>, name: str) {
+    v.selected = name.clone();
+    v.save_mic(mut asks)
+}
+fn Editor.start_recording(mut a: Editor, mut asks: Vec<web.Ask>, id: str, name: str) {
+    if a.voice.phase != "" { return }
+    a.player.pause(mut asks);
+    a.stop_wait();
+    a.voice.close_audio(mut asks)
+    a.voice.owner = id.clone();
+    a.voice.phase = "starting";
+    a.voice.session += 1
+    a.voice.selected = name.clone();
+    a.slots.microphone = name.clone()
+    request(mut asks, "/api/devices", "voice:devices")
+}
+fn Voice.stop(mut v: Voice, mut asks: Vec<web.Ask>) {
+    if v.phase != "recording" { return }
+    v.phase = "preparing";
+    v.stopped = false
+    request(mut asks, "${route(v.owner)}/stop", "voice:stop", "{}")
+}
+fn Voice.remove(mut v: Voice, mut asks: Vec<web.Ask>, id: str) {
+    if v.phase != "" { return }
+    v.phase = "removing";
+    v.owner = id.clone();
+    v.close_audio(mut asks)
+    request(mut asks, route(id), "voice:remove", "", false, "DELETE")
+}
+fn Editor.capture(mut a: Editor, s: State, mut asks: Vec<web.Ask>, e: web.Event, act: str) {
+    if act == "change" && e.path[0].tag == "select" {
+        a.voice.pick(mut asks, e.value);
+        return
+    }
+    if act is "record" | "stop-take" && a.voice.phase == "recording" {
+        a.voice.stop(mut asks);
+        return
+    }
+    if a.voice.phase != "" { return }
+    let .Some(d) = s.decision(a.current) else { return };
+    let .Some(slot) = slotted(d) else { return }
+    let url = route(d.id());
+    let v = a.voice
+    if act == "record" {
+        let name = v.selected.clone();
+        a.start_recording(mut asks, d.id().to_owned(), name);
+        return
+    }
+    let .Some(take) = slot.voice_over else { return }
+    if act == "remove-take" {
+        a.voice.remove(mut asks, d.id().to_owned())
+    } else if act == "trim-speech" && v.trimming == "" {
+        if v.draft.is_some() || a.saving {
+            a.voice.after = d.id().to_owned();
+            return
+        }
+        a.voice.trimming = take.recorded.path.clone();
+        a.voice.trim_error = ""
+        request(mut asks, "$url/trim", "voice:speech", "{}")
+    } else if act == "finalize" {
+        let _ = a.voice.finalize.begin(d, mut asks)
+    } else if act == "play-take" || (act == "change" && inside(e, "local-take")) {
+        a.play_take(take, e, act == "change", mut asks)
+    }
+}
+fn Editor.play_take(mut a: Editor, take: yarpod.core.VoiceOver, e: web.Event, local: bool, mut asks: Vec<web.Ask>) {
+    if local {
+        let path = yarpod.core.voice_over_file(take).path.split("/")
+        if e.value == "" { return }
+        if e.value != path[path.len() - 1] {
+            a.voice.error = "Choose the named take.";
+            a.voice.fallback = true;
+            return
+        }
+    }
+    let audio = a.voice.audio
+    if a.voice.playing == "playing" {
+        a.voice.playing = "paused";
+        ask(mut asks, "suspendWav", "null", "voice:audio:$audio");
+        return
+    }
+    a.player.pause(mut asks);
+    a.stop_wait()
+    if a.voice.playing == "paused" {
+        a.voice.playing = "playing";
+        ask(mut asks, "resumeWav", "null", "voice:audio:$audio");
+        return
+    }
+    a.voice.playing = "loading"
+    let file = if local { "#local-take input" } else { "" }
+    let path = encoded(yarpod.core.voice_over_file(take).path)
+    let start = num(yarpod.core.frame_to_seconds(take.range.start));
+    let duration = num(yarpod.core.frame_to_seconds(take.range.length()))
+    ask(mut asks, "playWav",
+        "{\"url\":\"/api/file?path=$path\",\"file\":\"$file\",\"start\":$start,\"duration\":$duration,\"ms\":30000,\"ended\":\"voice:ended:$audio\"}",
+        "voice:playing:$audio")
+}
+fn Editor.voice_reply(mut a: Editor, mut asks: Vec<web.Ask>, e: web.Event) fails { Problem } {
+    let msg = e.msg
+    if msg.starts_with("voice:finalize:") {
+        a.final_reply(e, mut asks)?;
+        return
+    }
+    if msg.starts_with("voice:move:") {
+        if msg == "voice:move:${a.voice.serial}" { a.drain_voice(mut asks) };
+        return
+    }
+    if msg == "voice:mic" {
+        if !e.ok { a.notify(mut asks, "Cannot remember microphone: ${e.value}") }
+        if a.voice.saving.take() != .Some(a.voice.selected.clone()) { a.voice.save_mic(mut asks) }
+        return
+    }
+    if (msg == "voice:time:${a.voice.tick}" || msg == "voice:adopt:${a.voice.tick}") && a.voice.phase == "recording" {
+        let stamp = if msg
+            .starts_with("voice:adopt:") { decode<RecordingTime>(e.value)? } else { RecordingTime { now: decode<f64>(
+                    e.value)?, age: 0.0 } }
+        if a.voice.since.is_none() { a.voice.since = .Some(stamp.now - std.num.max(0.0, stamp.age)) }
+        let ms = std.num.max(0.0, stamp.now - (a.voice.since ?? stamp.now))
+        a.voice.elapsed = recording_elapsed(ms)
+        asks.push(.After { ms: 100, then: "voice:tick:${a.voice.tick}" });
+        return
+    }
+    if msg == "voice:tick:${a.voice.tick}" && a.voice.phase == "recording" {
+        ask(mut asks, "now", "null", "voice:time:${a.voice.tick}");
+        return
+    }
+    if msg == "voice:playing:${a.voice.audio}" || msg == "voice:audio:${a.voice.audio}" ||
+        msg == "voice:ended:${a.voice.audio}" {
+        if !e.ok {
+            a.voice.playing = "";
+            a.voice.error = e.value.clone();
+            a.voice.fallback = true
+        }
+        else if msg.starts_with("voice:ended:") { a.voice.playing = "" }
+        else if msg.starts_with("voice:playing:") {
+            a.voice.playing = "playing";
+            a.voice.fallback = false
+        }
+        return
+    }
+    a.recording_reply(e, mut asks)?
+}
+fn Editor.recording_reply(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    let msg = e.msg
+    if msg == "voice:speech" {
+        a.voice.trimming = "";
+        if !e.ok {
+            a.voice.trim_error = e.value.clone();
+            return
+        }
+    }
+    if !e.ok {
+        if msg == "voice:stop" && e.disconnected && !a.voice.stopped {
+            a.voice.phase = "recording";
+            ask(mut asks, "now", "null", "voice:time:${a.voice.tick}")
+        }
+        else if msg is "voice:devices" | "voice:start" | "voice:remove" | "voice:stop" { a.voice.clear() }
+        a.notify(mut asks, e.value);
+        return
+    }
+    match msg {
+        "voice:devices" => {
+            let list = decode<Vec<Microphone>>(e.value)?
+            let name = a.voice.selected.clone()
+            if missing_mic(list, name) is .Some(why) {
+                a.voice.clear();
+                a.notify(mut asks, "Nothing was recorded: $why");
+                return
+            }
+            a.slots.devices = .Some(move list)
+            let body = if name == "" { "{}" } else { "{\"device\":${quoted(name)}}" }
+            request(mut asks, "${route(a.voice.owner)}/start", "voice:start", body)
+        },
+        "voice:start" => {
+            if a.voice.phase != "starting" { return }
+            let job = string(decode<std.json.Value>(e.value)?, "job")
+            let id = a.voice.owner.clone();
+            a.voice.recording(id, job, mut asks)
+            if a.jobs.list.find({ j => j.job == job }) is .Some(j) {
+                if j.state != "running" { a.voice.clear() }
+            } else { a.job_event(mut asks, Job { job, kind: "voice-over", slot: id }, false) }
+        },
+        "voice:stop" | "voice:remove" | "voice:speech" => {
+            if msg != "voice:speech" { a.voice.clear() }
+            a.apply(decode<State>(e.value)?, mut asks, "", false);
+            a.drain_voice(mut asks)
+        },
+        _ => (),
+    }
+}

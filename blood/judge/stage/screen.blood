@@ -1,0 +1,81 @@
+namespace stage
+
+// The original tests use one function per projection. Pass through their
+// facts and return the same values the page uses to build the DOM.
+@derive(std.Json) enum Screen {
+    Source { state: editor.State, out: i64 }
+    Output { state: editor.State, source: i64 }
+    Cover { turns: Vec<yarpod.core.Turn>, start: i64 }
+    Fit(i64)
+    Zoom { v: editor.Viewport, frames: i64, anchor: f64, factor: f64 }
+    Reveal { v: editor.Viewport, frames: i64, frame: i64 }
+    Position { v: editor.Viewport, n: f64 }
+    FrameAt { v: editor.Viewport, x: f64 }
+    Ticks { v: editor.Viewport, width: f64 }
+    Focus { r: yarpod.core.Range, frames: i64 }
+    Marker { bleep: editor.Bleep, out: Option<yarpod.core.Range>, index: u64, bar: Option<editor.Viewport> }
+    Tones(editor.State)
+    Listed(Vec<yarpod.core.Decision>)
+    Changes { before: Vec<yarpod.core.Decision>, after: Vec<yarpod.core.Decision> }
+    Length { current: Vec<yarpod.core.Decision>, proposal: editor.Proposal }
+    HeardIn { state: editor.State, host: yarpod.core.Host, span: yarpod.core.Range }
+    Bands { state: editor.State, host: yarpod.core.Host }
+    Mute { decisions: Vec<yarpod.core.Decision>, host: yarpod.core.Host, ranges: Vec<yarpod.core.Range>, ids: Vec<str> }
+    Name(yarpod.core.Decision)
+    Next { state: editor.State, out: i64 }
+    Variety(yarpod.core.Variety)
+    Style(std.json.Value)
+    Like(std.json.Value)
+    Rows(editor.State)
+    Row { row: editor.ChapterRow, disabled: bool }
+    Place { chapters: Vec<yarpod.core.Chapter>, about: yarpod.core.Chapter, index: u64 }
+    Notes(editor.State)
+    Change { decisions: Vec<yarpod.core.Decision>, edit: editor.NoteEdit }
+}
+@derive(std.Json) struct Tone { host: yarpod.core.Host, term: str, source: yarpod.core.Range,
+    out: Option<yarpod.core.Range> }
+fn screen(move call: Screen) -> str {
+    match move call {
+        .Source { state, out } => std.json.encode(state.source(out)),
+        .Output { state, source } => std.json.encode(state.output(source)),
+        .Cover { turns, start } => std.json.encode(editor.cover_for(turns, start)),
+        .Fit(frames) => std.json.encode(editor.fit(frames)),
+        .Zoom { v, frames, anchor, factor } => std.json.encode(v.zoom(frames, anchor, factor)),
+        .Reveal { v, frames, frame } => std.json.encode(v.reveal(frames, frame)),
+        .Position { v, n } => yarpod.js.number(v.position(n)),
+        .FrameAt { v, x } => std.json.encode(v.frame(x)),
+        .Ticks { v, width } => std.json.encode(editor.tick_marks(v, width)),
+        .Focus { r, frames } => std.json.encode(editor.focus(r, frames)),
+        .Marker { bleep, out, index, bar } => editor.quoted(editor.bleep_button(.{ bleep, out }, index, bar)),
+        .Tones(s) => std.json.encode(editor.tones(s).map({ t => Tone { host: t.bleep.host, term: t.bleep.term.clone(),
+                source: t.bleep.range, out: t.out } })),
+        .Listed(ds) => std.json.encode(editor.listed(ds)),
+        .Changes { before, after } => std.json.encode(editor.changes(before, after)),
+        .Length { current, proposal } => std.json.encode(proposal.running_time(current)),
+        .HeardIn { state, host, span } => std.json.encode(editor.heard_in(state, host, span)),
+        .Bands { state, host } => std.json.encode(editor.muted_bands(state, host, editor.heard(state, host))),
+        .Mute { decisions, host, ranges, ids } => {
+            let ops = editor.mute_ops(decisions, host, ranges, ids).map { op => editor.op_json(op) }
+            "[${std.text.join(ops,",")}]"
+        },
+        .Name(d) => editor.quoted(editor.name_of(d)),
+        .Next { state, out } => if editor.upcoming(state, out) is .Some(m) {
+            "{\"next\":${editor.quoted(m.decision)},\"seconds\":${(m.out-out+23)/24}}"
+        } else { "{}" },
+        .Variety(v) => editor.quoted(editor.variety_summary(v)),
+        .Style(style) => editor.quoted(editor.style_line(style)),
+        .Like(style) => std.json.encode(editor.variety_like(style)),
+        .Rows(s) => {
+            let notes = editor.current_notes(s.decisions);
+            std.json.encode(editor.chapter_rows(notes, editor.chapters(s, notes)))
+        },
+        .Row { row, disabled } => editor.quoted(editor.row_markup(row, disabled)),
+        .Place { chapters, about, index } => if editor.place_in(chapters, about,
+            index) is .Some(i) { "$i" } else { "-1" },
+        .Notes(s) => {
+            let notes = editor.current_notes(s.decisions);
+            editor.quoted(yarpod.core.notes_text(notes.summary, editor.chapters(s, notes)))
+        },
+        .Change { decisions, edit } => std.json.encode(editor.changed_notes(decisions, move edit)),
+    }
+}

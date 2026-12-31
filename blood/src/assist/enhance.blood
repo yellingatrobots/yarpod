@@ -1,0 +1,29 @@
+namespace yarpod.assist
+
+@derive(std.Json) pub struct EnhanceOptions { pub runner: Option<str> = .None, pub still: Option<str> = .None,
+    pub seconds: Option<f64> = .None }
+@derive(std.Json) priv struct Directions { text: str }
+@derive(std.Json) pub struct Enhanced { pub text: str, pub log: Log }
+pub fn enhance(original: str, target: str, options: EnhanceOptions) -> Enhanced
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock } fails { Failure,
+    std.sys.IoError } {
+    if trim(original).is_empty() { fail problem("Cannot enhance an empty prompt") }
+    let system = match target {
+        "still" => ENHANCE_STILL,
+        "video" => ENHANCE_VIDEO,
+        _ => fail problem("Unknown Enhance target")
+    }
+    let runner = runner_for(.Enhance, options.runner)?
+    let still: Option<str> = if target == "video" && runner == .Codex { options.still.clone() } else { .None }
+    let user = ""
+    if target == "video" {
+        user.push(if still.is_none() { "No starting image attached.\n" } else { "Starting image attached.\n" })
+        if options.seconds is .Some(n) { user.push("The video lasts ${yarpod.js.number(n)} seconds.\n") }
+    }
+    user.push("Owner's prompt:\n$original")
+    let spec = schema([("text", string_type())])
+    let (answer, log) = ask<Directions>(.Enhance, runner, Prompt { system, user, still }, spec)?
+    let finished = trim(answer.text)
+    if finished.is_empty() { fail problem("Empty Enhance answer") }
+    .{ text: finished, log }
+}

@@ -1,0 +1,6 @@
+namespace yarpod.core
+
+// A rejected external request has a message. Internal impossibilities use
+// Blood's built-in assert and are never turned into invalid-input errors.
+@derive(Show) pub struct AssertionError { pub message: str }
+pub fn assertion(message: str) -> AssertionError { AssertionError { message: "assertion failed: $message" } }

@@ -1,0 +1,54 @@
+namespace yarpod.core
+
+priv fn host_sound(part: Part, host: Host, source: Range, out: i64) -> Sound {
+    assert !source.is_empty() && source.inside(part.range())
+    Sound {
+        out: range(out, out + source.length()),
+        source: .Host { part: part.id.clone(), host, start: source.start - part.offset },
+        role: .Host, decision: .None,
+    }
+}
+
+// Sound heard from across a join can itself cross a part boundary.
+priv fn across(mut sounds: Vec<Sound>, episode: Episode, host: Host, source: Range, out: i64) {
+    if source.is_empty() { return }
+    for p in episode.parts {
+        if source.intersect(p.range()) is .Some(r) {
+            sounds.push(host_sound(p, host, r, out + r.start - source.start))
+        }
+    }
+}
+
+priv fn removed_sounds(mut sounds: Vec<Sound>, e: Episode, host: Host, join: Join, s: Stretch, silent: i64) {
+    let asks = Gap {
+        after: std.num.max(join.first.audio.of(host).stop, 0),
+        before: std.num.max(-join.last.audio.of(host).start, 0),
+    }
+    let start = join.first.range.start
+    let end = join.last.range.end
+    if s.video is .Some(frames) {
+        // Both sides share the video. Without a video the far side is
+        // heard instead in the silence at the edge of the adjacent stretch.
+        let over = share_gap(frames, asks)
+        across(mut sounds, e, host, range(start, start + over.after), s.out.start - frames)
+        across(mut sounds, e, host, range(end - over.before, end), s.out.start - over.before)
+    } else {
+        across(mut sounds, e, host, range(start, start + std.num.min(asks.after, silent)), s.out.start)
+    }
+}
+
+priv fn host_sounds(mut sounds: Vec<Sound>, e: Episode, s: Stretch, sorted: Sorted) {
+    for host in HOSTS {
+        let late = if s.earlier is .Some(j) { sorted.joins[j].last.audio.of(host).start } else { 0i64 }
+        let early = if s.later is .Some(j) { -sorted.joins[j].first.audio.of(host).stop } else { 0i64 }
+        let silent = share_gap(s.source.length(), Gap { after: std.num.max(late, 0), before: std.num.max(early, 0) })
+        if s.earlier is .Some(j) { removed_sounds(mut sounds, e, host, sorted.joins[j], s, silent.after) }
+        let own = range(s.source.start + silent.after, s.source.end - silent.before)
+        if !own.is_empty() { sounds.push(host_sound(e.parts[s.part], host, own, s.out.start + silent.after)) }
+        if !s.video_later && s.later is .Some(j) {
+            let last = sorted.joins[j].last
+            let frames = std.num.min(std.num.max(-last.audio.of(host).start, 0), silent.before)
+            across(mut sounds, e, host, range(last.range.end - frames, last.range.end), s.out.end - frames)
+        }
+    }
+}

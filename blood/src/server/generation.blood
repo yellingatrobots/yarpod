@@ -1,0 +1,174 @@
+namespace yarpod.server
+
+priv struct Provider { catalogue: yarpod.generate.Catalogue, output: Map<str, str> }
+priv fn open_provider() -> Provider needs { std.sys.Process, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let path = yarpod.generate.catalogue_path()?
+    let bytes = std.sys.Fs.read(path)?
+    let v = try { std.json.Value.parse_bytes(bytes)? } catch {
+        e => fail problem(e.format())
+    }
+    let catalogue = try { yarpod.generate.parse_catalogue(v)? } catch {
+        e => fail problem(e.message)
+    }
+    let output = Map.new<str, str>()
+    for item in decode<Vec<std.json.Value>>(field(v, "models"))? {
+        let resolution = text(field(item, "output"), "resolution")
+        let audio = if text(item, "audio").starts_with("off") { "silent" } else { "with sound" }
+        let id = text(item, "id")
+        if resolution == "" || !field(item,
+            "audio").is_str() { fail problem("the catalogue does not say what $id puts out") }
+        output.insert(id, "$resolution, $audio")
+    }
+    Provider { catalogue, output }
+}
+// Match the reference's lazy account: a failed lookup is retried next time,
+// but an upload, submission and any later collection use the same client.
+priv fn ensure_account(mut a: App) needs { std.sys.Fs } fails { Failure } {
+    if a.account.is_some() { return }
+    let client = try {
+        if a.options.test_provider is .Some(port) { yarpod.generate.Comfy.fixture(port)? }
+        else { yarpod.generate.Comfy.new(a.store.secret.read()?)? }
+    } catch {
+        e => fail problem(e.message)
+    }
+    a.account = .Some(client)
+}
+priv fn uses_account(method: str) -> bool {
+    method is "generate.balance" | "generate.collect" | "generate.video" | "generate.upload" | "generate.model"
+}
+priv fn admit(mut a: App, mut work: Call) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure,
+    std.sys.IoError } {
+    if work.method == "generate.video" {
+        let request = decode<yarpod.generate.VideoRequest>(work.args[0])?
+        let holds = reserve_batch(mut a, [request])?
+        work.args = [json(holds[0])]
+    } else { ensure_account(mut a)? }
+    work.account = a.account.clone()
+}
+priv fn models(a: App) -> std.json.Value needs { http.Client, std.sys.Clock } fails { Failure } {
+    if a.options.rpc.is_some() { return dep(a.options, "generate.models", [])? }
+    let .Some(p) = a.provider else { fail problem("no video catalogue") }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let result: Vec<std.json.Value> = []
+    for m in p.catalogue.models {
+        let model = obj([("id", json(m.id)), ("name", json(m.name)), ("provider", json(m.provider)), ("gate",
+                json(m.gate.kind)), ("gateNote", .Str("${m.gate.quote} (${m.gate.url})"))])
+        for seconds in [8i64, 10i64, 12i64] {
+            let cost = if m.seconds.contains(seconds) {
+                try { json(yarpod.generate.price_of(p.catalogue, m, seconds, now)?.credits) } catch {
+                    e => fail problem(e.message)
+                }
+            } else { std.json.Value.Null }
+            model = patch(model, obj([("credits$seconds", cost)]))
+        }
+        result.push(patch(model, obj([("output", json(p.output.get(m.id) ?? ""))])))
+    }
+    json(result)
+}
+priv fn reserve_models(mut a: App, job: str, request: std.json.Value) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    let r = decode<yarpod.generate.BakeoffRequest>(request)?
+    let batch: Vec<yarpod.generate.VideoRequest> = []
+    for model in r.model_ids {
+        batch.push(.{ model_id: model.clone(), still: r.still.clone(), motion_prompt: r.motion_prompt.clone(),
+            seconds: r.seconds, out_dir: r.out_dir.clone(), name: "${r.name}_$model", label: .Some(job.clone()) })
+    }
+    let holds = reserve_batch(mut a, batch)?
+    schedule(mut a, job, "generate.upload", [json(r.still)], obj([("holds", json(holds))]))
+}
+priv fn uploaded(mut a: App, c: Call, result: Result<std.json.Value, Failure>) needs { std.sys.Clock, std.sys.Fs,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let job = text(c.data, "job")
+    let holds = decode<Vec<Hold>>(field(c.data, "holds"))?
+    if result is .Err(e) {
+        release_batch(mut a, holds, "the still could not be uploaded")?;
+        fail e.clone()
+    }
+    let .Ok(image) = result else { fail problem("no uploaded image") }
+    for h in holds {
+        let key = "job/$job/${h.id}"
+        let data = obj([("job", json(job)), ("model", json(h.request.model_id))])
+        a.waiting.push(.{ key, method: "generate.model", args: [json(h), image.clone()], data })
+    }
+}
+priv fn generation_error(e: yarpod.generate.Failure) -> std.json.Value {
+    let v = obj([("kind", .Str("failed")), ("error", json(e.message)), ("over",
+            .Bool(e.error is "VideoOverError" | "DeadlineError"))])
+    if e.comfy_job.is_some() { v = patch(v, obj([("comfyJob", json(e.comfy_job)), ("credits", json(e.credits))])) }
+    v
+}
+// Workers wait for the owner to sync both sides of a provider submission.
+// A detached worker or a lost confirmation can never authorize a resubmit.
+priv fn barrier(c: Call, notice: yarpod.generate.Notice, notices: std.sync.Channel<Callback>,
+    acks: std.sync.Mutex<Map<str, str>>) -> Result<(), yarpod.generate.Failure> needs { std.sys.Clock } {
+    if std.tasks.scope_cancelled() { return .Err(.{ message: "the server is closing" }) }
+    let job = text(c.data, "job")
+    let args: Vec<std.json.Value> = []
+    if has(c.data, "model") { args.push(field(c.data, "model")) }
+    let event = match notice {
+        .Waiting { .. } => return .Ok(()),
+        .Submitting => "submitting",
+        .Submitted { id, credits } => {
+            args.push(json(id));
+            args.push(json(credits));
+            "submitted"
+        },
+        .Entry { entry } => {
+            args = [json(entry)];
+            "release"
+        },
+    }
+    let key = "${c.key}/$event"
+    let msg = Callback { job, event, args, ack: .Some(key.clone()) }
+    if notices.try_send(msg) is .Err(_) { return .Err(.{ message: "the server is closing" }) }
+    let end = std.sys.Clock.now() + 30000000000
+    while std.sys.Clock.now() < end && !std.tasks.scope_cancelled() {
+        let reply = acks.with { mut m => m.remove(key) }
+        if reply is .Some(why) {
+            if why == "" { return .Ok(()) }
+            return .Err(.{ message: why.clone() })
+        }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    .Err(.{ message: "no confirmation from the event log" })
+}
+priv fn provider_call(c: Call, notices: std.sync.Channel<Callback>, acks: std.sync.Mutex<Map<str,
+    str>>) -> std.json.Value needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, http.Client }
+    fails { Failure, std.sys.IoError, yarpod.generate.Failure } {
+    let .Some(client) = c.account else { fail problem("no generation account") }
+    if c.method == "generate.balance" { return obj([("credits",
+                json(client.balance_cents()? / 100.0 * yarpod.generate.CREDITS_PER_USD))]) }
+    if c.method == "generate.upload" { return json(client.upload(decode(c.args[0])?)?) }
+    provide { yarpod.generate.Cloud(client) } { video_call(c, notices, acks)? }
+}
+priv fn video_call(c: Call, notices: std.sync.Channel<Callback>, acks: std.sync.Mutex<Map<str, str>>) -> std.json.Value
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, yarpod.generate.VideoClient } fails { Failure,
+    std.sys.IoError, yarpod.generate.Failure } {
+    let catalogue = yarpod.generate.load_catalogue()?
+    if c.method == "generate.collect" {
+        let v = c.args[0]
+        let id = text(v, "modelId")
+        let m = yarpod.generate.model_of(catalogue, id)?
+        let r = yarpod.generate.VideoRequest { model_id: id.clone(), seconds: number(v, "seconds"), name: text(v,
+                "name"), out_dir: text(v, "outDir"), still: "", motion_prompt: "" }
+        return json(yarpod.generate.collect_video(m, r, text(v, "comfyJob"),
+            decode(v.get("credits") ?? .Null)?) { n => barrier(c, n, notices, acks) }?)
+    }
+    let h = decode<Hold>(c.args[0])?
+    let m = yarpod.generate.model_of(catalogue, h.request.model_id)?
+    let hold = yarpod.generate.Reserved { reservation: h.id.clone(), credits: h.credits }
+    // This local mirror only knows its own reservation. Any release crosses
+    // the same durable owner barrier, which checks the entire current ledger.
+    let mirror = yarpod.generate.Ledger.new(h.credits, [.Reserve { id: h.id.clone(), credits: h.credits }])?
+    let entropy = try { std.sys.Random.bytes(4)? } catch {
+        e => fail problem(e.message())
+    }
+    let seed = 0u64
+    for b in entropy { seed = (seed * 256 + b.to_u64()) % 2147483646 }
+    if c.method == "generate.model" {
+        return json(yarpod.generate.animate(m, h.request, decode(c.args[1])?, hold, (seed + 1).to_f64(),
+            mut mirror) { n => barrier(c, n, notices, acks) }?)
+    }
+    json(yarpod.generate.run_reserved(m, h.request, hold, (seed + 1).to_f64(), mut mirror) { n => barrier(c, n, notices,
+            acks) }?)
+}

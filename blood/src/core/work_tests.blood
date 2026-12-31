@@ -1,0 +1,22 @@
+namespace yarpod.core
+
+test "a later proposal follows only requests made before it"(seed: u64, mut t: std.Tape) {
+    let n = 1 + t.pick(24)
+    let text = ""
+    for i in 0..n { text.push("{\"type\":\"change\",\"carried\":{\"s$i\":\"s${i + 1}\"}}\n") }
+    let events = read_events(text)?.events
+    let line = t.pick(n)
+    assert slot_now(events, "s$line", line) == "s$n"
+    assert slot_carried(events, "s$line", line) == .Some("s$n")
+    assert slot_names(events, "s$line", line).len() == n - line + 1
+}
+
+test "a late step on a finished job names its line" {
+    let log = read_events(
+        "{\"type\":\"render-requested\",\"job\":\"j\",\"time\":\"t\"}\n{\"type\":\"render-ended\",\"job\":\"j\"}\n{\"type\":\"render-made\",\"job\":\"j\"}\n")?
+    let .Err(error) = try project_work(log.events) else {
+        assert false;
+        return
+    }
+    assert error.message == "line 3 (render-made): j has already ended"
+}

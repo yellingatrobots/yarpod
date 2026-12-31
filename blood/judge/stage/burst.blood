@@ -1,0 +1,40 @@
+namespace stage
+
+// The raw burst tests inject their own (possibly slow, busy, refused or
+// merging) save. There is no player, marker or browser in this fixture.
+@derive(std.Json) struct Gather {
+    op: str, state: editor.State, decision: Option<yarpod.core.Decision> = .None,
+    edge: str = "", held: str = "", by: Option<i64> = .None, to: Option<i64> = .None,
+}
+@derive(std.Json) struct Gathered {
+    edit: Option<yarpod.core.Decision> = .None, draft: Option<editor.Timing> = .None,
+    note: Option<str> = .None, asks: Vec<web.Ask> = [],
+}
+fn gather(mut a: editor.Editor, c: Gather) -> str fails { editor.Problem } {
+    let r = Gathered {};
+    let notice = a.notice
+    if c.op == "move" || c.op == "reset" {
+        let .Some(d) = c.decision else { fail editor.problem("Missing cut") }
+        let m: editor.Distance = if c.op == "reset" { .Reset } else if c.by is .Some(n) { .By(
+                n) } else if c.to is .Some(n) { .To(n) } else { fail editor.problem("Missing move") }
+        let i = if c.op == "reset" { 0u64 } else { editor.edge_index(c.edge) ?? { fail editor
+                    .problem("Unknown edge") } }
+        if c.held != "" { let _ = a.key_down(c.held, "trim-forward", false) }
+        a.adjust(c.state, d, i, m, mut r.asks)
+    } else if c.op == "release" { a.release_trim(c.held, mut r.asks) }
+    else if c.op == "drain" || c.op == "trim:${a.burst.serial}" {
+        if c.op == "drain" { a.release_trim("", mut r.asks) }
+        r.edit = a.take_trim(c.state, mut r.asks)
+    } else if c.op is "busy" | "accepted" | "refused" {
+        a.state = .Some(c.state.clone())
+        a.trim_saved(mut r.asks, if c.op == "accepted" { .Accepted } else if c.op == "busy" { .Busy } else { .Refused })
+    }
+    if a.draft is .Some(d) { r.draft = .Some(d.timing.fitted(d.base is .Segment(_))) }
+    if notice != a.notice { r.note = .Some(a.message.clone()) }
+    std.json.encode(r)
+}
+fn heard(s: editor.State, d: yarpod.core.Decision) -> str fails { editor.Problem } {
+    let .Some(c) = editor.join_of(d) else { fail editor.problem("Expected a cut") }
+    std.json.encode(editor.Timing { range: c.range, audio: .{ josh: editor.heard_audio(s, d, c, .Josh),
+            ian: editor.heard_audio(s, d, c, .Ian) } })
+}

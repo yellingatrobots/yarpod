@@ -1,0 +1,42 @@
+namespace yarpod.generate
+
+test "the earliest waiting job of each kind starts as soon as its own limit permits"(seed: u64, mut t: std.Tape) {
+    let limits = Limits { stills: 1 + t.pick(3), video: 1 + t.pick(6) }
+    let queue = Jobs.new(limits)?
+    let started: Vec<str> = []
+    let finished = 0u64
+    for step in 0..40 {
+        let running = queue.jobs.filter { j => j.state == .Running }
+        if running.is_empty() || t.bool() {
+            let kind = if t.bool() { JobKind.Stills } else { JobKind.Video }
+            let _ = queue.add(kind, "$step") { event => if event.state == .Running { started.push(event.id.clone()) } }
+        } else {
+            let id = running[t.pick(running.len())].id.clone()
+            let outcome: JobEnd = match t.pick(3) {
+                0 => .Failed("disk full"),
+                1 => .Completed { result: .Null, refused: .Some("no") },
+                _ => .Completed { result: .Str("ok"), refused: .None },
+            }
+            queue.settle(id, move outcome) { event => if event.state == .Running { started.push(event.id.clone()) } }?
+            finished += 1
+        }
+        let live = 0u64
+        for k in [JobKind.Stills, JobKind.Video] {
+            let left = if k == .Stills { limits.stills } else { limits.video }
+            for job in queue.jobs {
+                if job.kind != k { continue }
+                if job.state == .Queued {
+                    assert left == 0;
+                    continue
+                }
+                assert started.count({ id => id == job.id }) == 1
+                if job.state == .Running {
+                    assert left > 0;
+                    left -= 1;
+                    live += 1
+                }
+            }
+        }
+        assert started.len() == live + finished
+    }
+}

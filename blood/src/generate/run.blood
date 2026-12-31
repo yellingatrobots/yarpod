@@ -1,0 +1,42 @@
+namespace yarpod.generate
+
+@derive(std.Json) pub struct Ended { pub code: Option<u8>, pub stdout: str, pub stderr: str }
+pub fn without_comfy_key() -> Vec<str> needs { std.sys.Env } fails { Failure } {
+    let out: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let name = entry.key.to_str() ?? { fail problem("invalid UTF-8 environment variable name") }
+        if name == KEY_NAME { continue }
+        let value = entry.value.to_str() ?? { fail problem("invalid UTF-8 in $name") }
+        out.push("$name=$value")
+    }
+    out
+}
+priv fn tail(s: str) -> str {
+    let i = s.len()
+    let left = 2000u64
+    while i > 0 && left > 0 {
+        let j = std.text.char_start_before(s, i)
+        let n = if i - j == 4 { 2u64 } else { 1u64 }
+        if n > left { return "�${s[i..s.len()]}".trim() }
+        left -= n
+        i = j
+    }
+    s[i..s.len()].trim()
+}
+pub fn run_program(program: str, move args: Vec<str>, cwd: str, env: Option<Vec<str>>, ms: u64) -> Ended
+    needs { std.sys.Process } fails { Failure } {
+    if ms == 0 || ms > std.u64.MAX / 1000000 { fail problem("invalid child deadline") }
+    let cmd = std.sys.command(program)
+    cmd.args = args
+    cmd.cwd = cwd.clone()
+    cmd.env = env.clone()
+    cmd.timeout_ns = ms * 1000000
+    let result = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind: .TimedOut,
+            .. } => fail problem("$program passed its deadline of ${yarpod.js.number(ms.to_f64()/1000.0)} s"),
+        std.sys.IoError { kind: .NotFound, .. } => fail problem("$program could not be started: spawn $program ENOENT"),
+        e => fail problem("$program could not be started: ${e.kind.message()}"),
+    }
+    .{ code: if result.status is .Code(n) { .Some(n) } else { .None }, stdout: result.stdout,
+        stderr: tail(result.stderr) }
+}

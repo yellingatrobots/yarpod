@@ -1,0 +1,69 @@
+namespace yarpod.assist
+
+priv struct Sentence { host: yarpod.core.Host, start: i64, end: i64, text: str }
+priv fn sentences_of(talk: Conversation) -> Vec<Sentence> {
+    let sentences: Vec<Sentence> = []
+    for turn in talk.turns {
+        let first = sentences.len()
+        for word in turn.words {
+            let n = sentences.len()
+            if n > first && !stopped(sentences[n - 1].text) {
+                sentences[n - 1].end = word.range.end
+                sentences[n - 1].text.push(" ${word.text}")
+            } else {
+                sentences.push(Sentence { host: turn.host, start: word.range.start, end: word.range.end,
+                    text: word.text.clone() })
+            }
+        }
+    }
+    sentences.sort_by_key { s => s.start }
+    sentences
+}
+priv fn fixed(value: f64, decimals: u64) -> str {
+    if value.abs() >= 1e21 { return yarpod.js.number(value) }
+    std.text.fmt_f64_fixed(if value == 0.0 { 0.0 } else { value }, decimals)
+}
+priv fn around(sentences: Vec<Sentence>, at: f64) -> str {
+    let lines: Vec<str> = []
+    for s in sentences {
+        if s.end.to_f64() <= (at - 25.0) * 24.0 || s.start.to_f64() >= (at + 15.0) * 24.0 { continue }
+        let first = fixed(yarpod.core.frame_to_seconds(s.start), 1)
+        let last = fixed(yarpod.core.frame_to_seconds(s.end), 1)
+        lines.push("$first-$last ${initial(s.host)}: ${s.text}")
+    }
+    std.text.join(lines, "\n")
+}
+priv fn edges_prompt(talk: Conversation, cuts: Vec<DraftCut>) -> str fails { Failure } {
+    let sentences = sentences_of(talk)
+    let blocks: Vec<str> = []
+    for i in 0..cuts.len() {
+        let cut = cuts[i].interval
+        let header = "## Cut ${i+1}: ${fixed(cut.start,1)} to ${fixed(cut.end,1)}"
+        let why = line(cut.evidence.reason)?
+        blocks
+            .push(
+            "$header\nWhy: $why\nAround the start:\n${around(sentences,cut.start)}\nAround the end:\n${around(sentences,cut.end)}")
+    }
+    std.text.join(blocks, "\n\n")
+}
+@derive(std.Json) priv struct Edge { cut: f64, start: f64, end: f64, reason: str }
+@derive(std.Json) priv struct Edges { cuts: Vec<Edge> }
+@derive(std.Json) pub struct Refined { pub draft: Draft, pub log: Option<Log> }
+pub fn set_edges(root: str, talk: Conversation, move draft: Draft, runner: Program) -> Refined
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Failure, std.sys.IoError } {
+    if draft.cuts.is_empty() { return .{ draft, log: .None } }
+    let item = schema([("cut", integer_type()), ("start", number_type()), ("end", number_type()), ("reason",
+            string_type())])
+    let prompt = Prompt { system: EDGES, user: edges_prompt(talk, draft.cuts)? }
+    let (answer, log) = ask_in<Edges>(root, .Edges, runner, prompt, schema([("cuts", array_of(item))]))?
+    // The first mention wins, even if its proposed edges are reversed.
+    let updated = move draft
+    for i in 0..updated.cuts.len() {
+        let .Some(j) = answer.cuts.find_index({ c => c.cut == (i + 1).to_f64() }) else { continue }
+        let edge = answer.cuts[j]
+        if edge.start >= edge.end { continue }
+        updated.cuts[i].interval.start = edge.start
+        updated.cuts[i].interval.end = edge.end
+    }
+    .{ draft: updated, log: .Some(log) }
+}

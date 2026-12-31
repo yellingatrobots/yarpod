@@ -1,0 +1,136 @@
+namespace yarpod.ingest
+
+priv fn decode<T: std.Json>(q: std.json.Value, key: str) -> T fails { std.json.Bad } {
+    std.json.decode<T>(field(q, key).encode())?
+}
+priv fn text(q: std.json.Value, key: str) -> str { field(q, key).as_str() ?? "" }
+priv fn window_of(q: std.json.Value) -> yarpod.core.Range fails { Failure, std.json.Bad } {
+    let window = field(q, "window")
+    let start = field(window, "start")
+    let end = field(window, "end")
+    if !yarpod.core.is_frame(start) { fail problem("assertion failed: range start is not a frame: ${start.encode()}") }
+    if !yarpod.core.is_frame(end) { fail problem("assertion failed: range end is not a frame: ${end.encode()}") }
+    let r = decode<yarpod.core.Range>(q, "window")?
+    if r.start > r.end { fail problem("assertion failed: range ends before it starts: ${r.start}..${r.end}") }
+    r
+}
+@derive(std.Json) priv struct Prepared { prepared: Vec<PreparedTake>, events: Vec<std.json.Value> }
+priv fn query(q: std.json.Value, op: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs,
+    std.sys.Env, std.sys.Random, std.os.Libc, std.tasks.Tasks } fails { Failure, std.json.Bad, std.sys.IoError } {
+    let path = text(q, "path")
+    let dir = text(q, "dir")
+    let home = text(q, "cacheHome")
+    match op {
+        "ingestListFolder" => std.json.encode(list_folder(dir)?),
+        "ingestList" => std.json.encode(list_episode(dir)?),
+        "ingestReadPodio" => std.json.encode(read_podio(decode(q, "files")?)?),
+        "ingestPrep" => {
+            let events: Vec<std.json.Value> = []
+            let prepared = run_podio_prep(dir, decode(q, "deadlineMs")?) { event =>
+                match event {
+                    .Part(part) => events.push(std.json.Value.parse(std.json.encode(part)) ?? {
+                        assert false;
+                        std.json.Value.Null
+                    }),
+                    .Progress(line) => events.push(.Str(line.clone())),
+                }
+            }?
+            std.json.encode(Prepared { prepared, events })
+        },
+        "ingestNumber" => yarpod.js.number(episode_number_of(dir)?),
+        "ingestCachePaths" => std.json.encode(cache_paths_of(dir, home)),
+        "ingestCacheKey" => std.json.encode(cache_key_of(dir, decode(q, "files")?)?),
+        "ingestParseCached" => std.json.encode(parse_cached_episode(field(q, "episode"))?),
+        "ingestReadCache" => std.json.encode(read_cache(dir, home, text(q, "key"))?),
+        "ingestWriteCache" => std.json.encode(write_cache(dir, home, text(q, "key"), decode(q, "episode")?)?),
+        "ingestWriteWhole" => {
+            write_whole(path, text(q, "content"), field(q, "suffix").as_str())?;
+            "null"
+        },
+        "ingestJoinArgs" => std.json.encode(join_args_of(decode(q, "first")?, decode(q, "second")?, decode(q, "size")?,
+            decode(q, "frames")?, decode(q, "out")?)?),
+        "ingestJoinedLines" => std.json.encode(joined_lines(decode(q, "joined")?)),
+        "ingestRecording" => std.json.encode(recording_of(dir, field(q, "first").as_str())?),
+        "ingestSummary" => std.json.encode(summary_of(decode(q, "episode")?)),
+        "ingestLoad" => std.json.encode(load_episode(dir, field(q, "library").as_str())?),
+        "ingestScan" => std.json.encode(scan(decode(q, "files")?)?),
+        "ingestFiles" => std.json.encode(files_of(decode(q, "part")?)),
+        _ => measure_query(q, op, path)?,
+    }
+}
+priv fn measure_query(q: std.json.Value, op: str, path: str) -> str needs { std.sys.Process, std.sys.Clock,
+    std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { Failure, std.json.Bad } {
+    match op {
+        "ingestDelay" => std.json.encode(audio_delay_frames_of(text(q, "analysis"), text(q, "where"))?),
+        "ingestWords" => std.json.encode(words_of_transcript(field(q, "value"), decode(q, "delay")?, text(q,
+            "where"))?),
+        "ingestBleeps" => std.json.encode(bleeps_of_manifest(field(q, "value"), decode(q, "delay")?, text(q,
+            "where"))?),
+        "ingestMedia" => std.json.encode(media_of_probe(path, field(q, "probed"), decode(q, "role")?)?),
+        "ingestProbe" => std.json.encode(probe(path, decode(q, "role")?)?),
+        "ingestActive" => std.json.encode(active_ranges(text(q, "log"), decode(q, "frames")?)?),
+        "ingestActiveShare" => std.json.encode(active_ranges_of_share(decode(q, "media")?)?),
+        "ingestScanArgs" => std.json.encode(scan_args(path, text(q, "codec"))),
+        "ingestFrames" => std.json.encode(frames_of_scan(path, text(q, "scan"))?),
+        "ingestChange" => std.json.encode(first_change(decode(q, "frames")?)),
+        "ingestRefusal" => std.json.encode(refusal(path, decode(q, "change")?)),
+        "ingestSteady" => {
+            require_steady_picture(path)?;
+            "null"
+        },
+        "ingestTalking" => std.json.encode(talking_of(decode(q, "levels")?)),
+        "ingestFirst" => std.json.encode(first_of(decode(q, "a")?, decode(q, "b")?, decode(q, "other")?)?),
+        "ingestLevels" => std.json.encode(levels_of(path)?),
+        "ingestClapTimes" => {
+            let d = clap_detector()
+            let samples = decode<Vec<i16>>(q, "samples")?
+            for x in samples { d.push(x) }
+            std.json.encode(d.finish())
+        },
+        "ingestClaps" => std.json.encode(claps_of(path)?),
+        "ingestFilePeaks" => std.json.encode(file_peaks_of(path)?),
+        "ingestPeaks" => std.json.encode(peaks_of(decode(q, "episode")?, decode(q, "framesPerPeak")?)?),
+        "ingestFinePeaks" => std.json.encode(fine_peaks_of(decode(q, "episode")?, window_of(q)?)?),
+        "ingestTurns" => std.json.encode(turns_of(decode(q, "episode")?, if text(q,
+            "pastPart") == "left-out" { .LeftOut } else { .Held })),
+        "ingestDecode" => {
+            let samples: Vec<i16> = []
+            let stretch: Option<yarpod.core.Range> = if q.get_view("window")
+                .is_some() { .Some(window_of(q)?) } else { .None }
+            decode_sound(path, decode(q, "rate")?, decode(q, "deadlineMs")?, stretch, .None) { x => samples.push(x) }?
+            std.json.encode(samples)
+        },
+        "ingestStream" | "ingestRun" => process_query(q, op == "ingestStream")?,
+        _ => fail problem("unknown ingest operation $op"),
+    }
+}
+priv fn process_query(q: std.json.Value, streaming: bool) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { Failure, std.json.Bad } {
+    let opts = Options { deadline_ms: decode(q, "deadlineMs")?, cwd: text(q, "cwd"), own_group: field(q,
+            "ownGroup").as_bool() ?? false }
+    let program = text(q, "program")
+    let arguments = decode<Vec<str>>(q, "args")?
+    if !streaming { return std.json.encode(run(program, arguments, opts)?) }
+    let lines: Vec<str> = []
+    run_streaming(program, arguments, opts, { chunk =>
+        let line = "{\"chunk\":\"${std.enc.hex_str(chunk)}\"}\n"
+        try {
+            std.sys.Stdio.write_out(line)?;
+            .Ok(())
+        } catch {
+            e => .Err(problem(e.kind.message()))
+        }
+    }, { line => lines.push(line.clone()) })?
+    std.json.encode(lines)
+}
+pub fn respond(q: std.json.Value, op: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs,
+    std.sys.Env, std.sys.Random, std.os.Libc, std.tasks.Tasks } {
+    try {
+        let result = query(q, op)?
+        "{\"ok\":$result}"
+    } catch {
+        Failure { error, message } => std.json.encode(Failure { error, message }),
+        std.sys.IoError { path, kind } => std.json.encode(io_failure(std.sys.io(kind, path))),
+        bad => std.json.encode(Failure { error: "BadRequest", message: bad.format() }),
+    }
+}

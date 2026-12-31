@@ -1,0 +1,36 @@
+namespace stage
+
+@derive(std.Json) struct Key {
+    op: str, event: web.Event, focus: str = "page", action: str = "", typed: str = "", editable: bool = false,
+    picked: str = "cut", busy: bool = false, decision: Option<yarpod.core.Decision> = .None,
+}
+fn key_call(mut a: editor.Editor, c: Key) -> str fails { editor.Problem } {
+    let e = c.event;
+    let k = e.key
+    let action = match c.op {
+        "keys" => return std.json.encode(a.keys),
+        "leaves" => return std.json.encode(editor.leaves_page(k, e.alt)),
+        "repeats" => return std.json.encode(editor.repeats(c.action)),
+        "down" => return std.json.encode(a.key_down(k, c.action, e.repeat)),
+        "up" => {
+            let asks: Vec<web.Ask> = [];
+            a.release_trim(k, mut asks);
+            return "null"
+        },
+        "focus" => editor.focus_of(k, c.typed, c.editable),
+        "history" => editor.history_key(k, e, c.focus),
+        "focused" => a.focused_action(k, e, c.focus),
+        "edge" => {
+            let .Some(i) = editor.edge_index(k) else { fail editor.problem("Unknown edge $k") }
+            if editor.pick_edge(i, c.action) is .Some(next) { editor.EDGES[next].clone() } else { "" }
+        },
+        "target" | "active" => {
+            let .Some(d) = c.decision else { fail editor.problem("No decision") }
+            a.voice.focused = c.picked == "voice"
+            if c.op == "target" { a.voice.trim_target(d, c.action,
+                    c.busy) } else if a.voice.active(d) { "voice" } else { "cut" }
+        },
+        _ => fail editor.problem("No such key call: ${c.op}"),
+    }
+    if action == "" { "null" } else { editor.quoted(action) }
+}

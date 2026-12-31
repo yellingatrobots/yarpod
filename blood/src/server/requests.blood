@@ -1,0 +1,192 @@
+namespace yarpod.server
+
+priv fn required(v: std.json.Value, key: str) -> str fails { Failure } {
+    let value = text(v, key)
+    if js_trim(value) == "" { fail reject(400, "$key is not a non-empty string") }
+    let n = 0u64
+    for c in value.chars() { n += if c > 65535 { 2u64 } else { 1u64 } }
+    if n > 20000 { fail reject(400, "$key is longer than 20000 characters") }
+    value
+}
+priv fn optional(v: std.json.Value, key: str) -> Option<str> fails { Failure } {
+    if has(v, key) { .Some(required(v, key)?) } else { .None }
+}
+priv fn flag(v: std.json.Value, key: str) -> bool fails { Failure } {
+    if has(v, key) && !field(v, key).is_bool() { fail reject(400, "$key is not true or false") }
+    field(v, key) == .Bool(true)
+}
+priv fn seconds_of(v: std.json.Value) -> i64 fails { Failure } {
+    let .Some(s) = yarpod.core.video_seconds_of(field(v, "seconds")) else { fail reject(400,
+            "seconds is none of 8, 10, 12") }
+    s
+}
+priv fn runner(v: std.json.Value) -> std.json.Value fails { Failure } {
+    if !has(v, "runner") { return obj([]) }
+    if !(text(v, "runner") is "claude" | "codex") { fail reject(400, "runner is not one of claude, codex") }
+    obj([("runner", field(v, "runner"))])
+}
+priv fn still_of(o: Options, path: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let real = media_inside(o, path)?
+    if !(ext(real) is "jpeg" | "jpg" | "png" | "webp") { fail reject(400, "$path is not a picture") }
+    real
+}
+priv fn slotted(app: App, id: str) -> yarpod.core.Decision fails { Failure } {
+    if decision_by_id(app.decisions, id) is .Some(decision) && decision.slot().is_some() { return decision.to_owned() }
+    fail reject(404, "no segment or closing with id ${json(id).encode()}")
+}
+// The log records the original operation, including the field order from
+// the probe or microphone. Re-encoding a Media here would change those bytes.
+priv enum SlotChange {
+    Video(std.json.Value), Recording(std.json.Value), Finalized(std.json.Value), Trim(yarpod.core.Range), RemoveVoice,
+}
+priv fn put_slot(mut app: App, decision: yarpod.core.Decision, change: SlotChange, by: std.json.Value) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let .Some(original) = find(app.decisions.wire, decision.id()) else { fail problem("missing slotted decision") }
+    let slot = field(original, "slot")
+    let replacement = match change {
+        .Video(media) => obj([("video", media.clone())]),
+        .Recording(media) => {
+            let voice = yarpod.core.whole_voice_over(decode(media)?)
+            obj([("voiceOver", patch(json(voice), obj([("recorded", media.clone())])))])
+        },
+        .Finalized(media) => obj([("voiceOver", patch(field(slot, "voiceOver"), obj([("finalized", media.clone())])))]),
+        .Trim(range) => obj([("voiceOver", patch(field(slot, "voiceOver"), obj([("range", json(range))])))]),
+        .RemoveVoice => obj([("voiceOver", .Null)]),
+    }
+    let next = patch(original, obj([("slot", patch(slot, replacement))]))
+    mutate(mut app, [.Put(next)], by, false)?
+}
+priv fn setup(mut a: App, id: str) -> Answer fails { Failure } {
+    let unknown = reject(404, "no segment with id ${json(id).encode()}")
+    let .Some(segment) = decision_by_id(a.decisions, id) else { fail unknown }
+    let .Some(context) = yarpod.core.setup_context(a.decisions.items, segment) else { fail unknown }
+    if (try yarpod.core.project_setups(a.store.events).get(context.key)) is .Ok(kept) { return .Reply(response(200,
+            json(kept))) }
+    let args: Vec<std.json.Value> = [json(a.options.episode), json(a.decisions.wire), json(context.segment)]
+    wait_for(mut a, "setup/${context.key}", "setupFor", move args, json(context))?
+}
+priv fn enhance(mut a: App, request: std.json.Value) -> Answer needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let v = safe(a.store.secret, request)?
+    fields(v)?
+    let target = text(v, "target")
+    if !(target is "still" | "video") { fail reject(400, "target is neither \"still\" nor \"video\"") }
+    let still = optional(v, "still")?
+    let decision = optional(v, "decision")?
+    let prompt = text(v, "prompt")
+    if decision.is_some() != has(v, "prompt") { fail reject(400,
+            "a prompt's box is a decision and a prompt, or neither") }
+    if decision.is_some() &&
+        !(prompt is "stillPrompt" | "motionPrompt" | "coverPrompt" | "thumbnailPrompt") { fail reject(400,
+            "there is no such prompt") }
+    let before = required(v, "text")?
+    let options = obj([])
+    if has(v, "seconds") { options = obj([("seconds", json(seconds_of(v)?))]) }
+    if still is .Some(path) { options = patch(obj([("still", json(still_of(a.options, path)?))]), options) }
+    let own = before.clone()
+    for e in a.store.events {
+        if e.kind == "enhanced" && text(e.fields, "after") == before && field(e.fields,
+            "before").is_str() { own = text(e.fields, "before") }
+    }
+    let event = obj([("type", .Str("enhanced")), ("target", json(target))])
+    if decision.is_some() { event = patch(event, obj([("decision", json(decision)), ("prompt", json(prompt))])) }
+    let data = obj([("event", patch(event, obj([("before", json(own))]))), ("before", json(before)), ("line",
+            json(current_line(a)))])
+    a.serial += 1
+    let key = "enhance/${a.serial}"
+    wait_for(mut a, key, "enhance", [json(own), json(target), options], data)?
+}
+priv fn assist_result(mut a: App, c: Call, result: Result<std.json.Value, Failure>) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.Client } fails { Failure, std.sys.IoError } {
+    if c.method == "setupFor" {
+        let v = match result {
+            .Ok(value) => value.clone(),
+            .Err(e) => fail e.clone()
+        }
+        let answer = obj([("topic", field(v, "topic")), ("bullets", field(v, "bullets"))])
+        let line = patch(obj([("type", .Str("setup-made"))]), c.data)
+        a.store.record([patch(line, answer)])?
+        return answer
+    }
+    let event = field(c.data, "event")
+    let after = match result {
+        .Ok(v) => text(v, "text"),
+        .Err(e) => {
+            a.store.record([patch(event, obj([("error", json(e.message))]))])?;
+            fail e.clone()
+        },
+    }
+    a.store.record([patch(event, obj([("after", json(after))]))])?
+    let answer = obj([("text", json(after))])
+    let before = text(c.data, "before")
+    if !has(event, "decision") || before == after { return answer }
+    let id = text(event, "decision")
+    let prompt = text(event, "prompt")
+    let line = number(c.data, "line").to_u64()
+    let holder: Option<str> = if id == "art" { .Some(id) } else { yarpod.core.slot_carried(a.store.events, id, line) }
+    let conflict = reject(409, "the prompt changed while it was enhanced: what was written since is kept")
+    let .Some(name) = holder else { fail conflict }
+    let .Some(decision) = decision_by_id(a.decisions, name) else { fail conflict }
+    let .Some(next) = enhanced_prompt(decision, prompt, before, after) else { fail conflict }
+    let current = mutate(mut a, [.Put(decision_json(next))], obj([("enhanced", .Bool(true))]), false)?
+    patch(answer, obj([("state", current)]))
+}
+priv fn enhanced_prompt(decision: yarpod.core.Decision, prompt: str, before: str,
+    after: str) -> Option<yarpod.core.Decision> {
+    if decision is .Art(art) {
+        let next = art.clone()
+        if prompt == "coverPrompt" && before == art.cover_prompt { next.cover_prompt = after.clone() }
+        else if prompt == "thumbnailPrompt" && before == art.thumbnail_prompt { next.thumbnail_prompt = after.clone() }
+        else { return .None }
+        return .Some(.Art(next))
+    }
+    let slot = decision.slot()?.to_owned()
+    if prompt == "stillPrompt" && before == slot.still_prompt { slot.still_prompt = after.clone() }
+    else if prompt == "motionPrompt" && before == slot.motion_prompt { slot.motion_prompt = after.clone() }
+    else { return .None }
+    .Some(decision.with_slot(move slot))
+}
+priv fn notes_of(decisions: Decisions) -> Option<yarpod.core.Notes> {
+    for decision in decisions.items { if decision is .Notes(notes) { return .Some(notes.clone()) } }
+    .None
+}
+priv fn notes_before(decisions: Decisions) -> std.json.Value {
+    for decision in decisions.items { if decision is .Notes(_) { return decision_json(decision) } }
+    .Null
+}
+priv fn heard(mut app: App) -> str needs { http.Client } fails { Failure } {
+    if app.heard is .Some(key) { return key.clone() }
+    let key = if app.options.rpc.is_none() { yarpod.assist.heard_key(app.options.episode, app.timeline) }
+    else { decode<str>(dep(app.options, "heardKey", [json(app.options.episode), json(app.timeline)])?)? }
+    app.heard = .Some(key.clone())
+    key
+}
+priv fn run_notes(mut a: App, job: str, revision: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.Client }
+    fails { Failure } {
+    if a.store.events.any({ e => e.kind == "change" && text(e.fields, "written") == job }) {
+        let count = if notes_of(a.decisions) is .Some(notes) { notes.chapters.len() } else { 0u64 }
+        let result = obj([("chapters", json(count))])
+        record_end(mut a, job, "notes", .Ok(result));
+        return
+    }
+    let data = obj([("before", notes_before(decisions_at(a, revision)?))])
+    let args: Vec<std.json.Value> = [json(a.options.episode), json(a.decisions.wire), json(job)]
+    schedule(mut a, job, "writeNotes", move args, data)
+}
+priv fn write_notes(mut a: App) -> std.json.Value needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.Client }
+    fails { Failure, std.sys.IoError } {
+    let revision = a.store.revision
+    let job = reserve(mut a, .Notes, obj([("revision", json(revision))]))?
+    run_notes(mut a, job, revision)?
+    job_id(job)
+}
+priv fn notes_done(mut a: App, job: str, data: std.json.Value, v: std.json.Value) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.Client } fails { Failure, std.sys.IoError } {
+    if !yarpod.core.same(notes_before(a.decisions), field(data, "before")) { fail reject(409,
+            "the show notes changed while they were written: what was there since is kept") }
+    let empty = json(yarpod.core.empty_notes())
+    let base = patch(obj([("id", field(empty, "id"))]), empty)
+    let decision = patch(base, obj([("summary", field(v, "summary")), ("chapters", field(v, "chapters")), ("heard",
+            field(v, "heard"))]))
+    let _ = mutate(mut a, [.Put(decision)], obj([("written", json(job))]), false)?
+    obj([("chapters", json(field(v, "chapters").len()))])
+}

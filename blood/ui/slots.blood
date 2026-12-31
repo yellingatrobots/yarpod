@@ -1,0 +1,251 @@
+namespace editor
+
+@derive(std.Json) @std.Json(rename_all: "camelCase") struct Model {
+    id: str, name: str, provider: str, gate: str, gate_note: str, output: str,
+    credits8: Option<f64>, credits10: Option<f64> = .None, credits12: Option<f64>,
+}
+struct Slots {
+    models: Vec<Model> = [], error: str = "", variety: str = "", expanded: bool = false,
+    setups: Map<str, yarpod.core.Setup> = Map.new<str, yarpod.core.Setup>(), devices: Option<Vec<Microphone>> = .None,
+    device_error: str = "", asked: bool = false,
+    microphone: str = "", settings_ready: bool = false,
+    picker: bool = false, picked: str = "", seconds: i64 = 0, multiple: bool = false, choices: Vec<str> = [],
+    videos: VideoList = VideoList {},
+}
+fn slotted(decision: yarpod.core.Decision) -> Option<view yarpod.core.Slot> { decision.slot() }
+fn with_slot(decision: yarpod.core.Decision, move slot: yarpod.core.Slot) -> yarpod.core.Decision {
+    decision.with_slot(move slot)
+}
+fn duration(d: yarpod.core.Decision, slot: yarpod.core.Slot) -> i64 {
+    slot.seconds ?? if d is .Closing(_) { yarpod.core.CLOSING_SECONDS_DEFAULT } else {
+        yarpod.core.BUMPER_SECONDS_DEFAULT }
+}
+fn lengths(seconds: i64) -> str {
+    let body = ""
+    for n in yarpod.core.VIDEO_SECONDS { body
+            .push("<button data-seconds='$n' aria-pressed='${seconds==n}'>${n}s</button>") }
+    body
+}
+fn Model.price(m: Model, n: i64) -> Option<f64> { match n {
+        8 => m.credits8,
+        10 => m.credits10,
+        12 => m.credits12,
+        _ => .None
+    } }
+fn Model.chip(m: Model) -> str {
+    "<span class='gate ${esc(m.gate)}' title=\"${esc(m.gate_note)}\">${esc(m.gate.replace("-"," "))}</span>" }
+fn Slots.model(sl: Slots, slot: yarpod.core.Slot, n: i64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..sl.models.len() {
+        let m = sl.models[i]
+        if slot.model is .Some(id) && id == m.id { return .Some(i) }
+        let .Some(cost) = m.price(n) else { continue }
+        if best is .Some(j) && cost >= (sl.models[j].price(n) ?? cost) { continue }
+        best = .Some(i)
+    }
+    best
+}
+fn whole(n: i64) -> str {
+    let digits = "$n";
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+fn credited(value: f64) -> str { "${whole(value.ceil().to_i64())} credits" }
+fn left_over(value: f64) -> str { whole((value + 0.01).floor().to_i64()) }
+fn price_usd(value: f64, ledger: Option<Ledger>) -> str {
+    let rate = if ledger is .Some(credits) { credits.credits_per_usd } else { 1.0 }
+    "$$${std.text.fmt_f64_fixed(value/rate,2)}"
+}
+fn after_cost(price: Option<f64>, left: Option<f64>) -> str {
+    let .Some(n) = left else { return "" }
+    let now = "${left_over(n)} credits left in Comfy"
+    let .Some(cost) = price else { return now }
+    if n - cost < -0.01 {
+        "Not enough credits: this takes about ${whole(cost.ceil().to_i64())}, and ${left_over(n)} are left in Comfy." }
+    else { "$now · about ${left_over(n-cost)} after this" }
+}
+fn Editor.picker(a: Editor, mut nodes: Vec<web.Node>) {
+    let sl = a.slots
+    if sl.seconds == 0 { return }
+    nodes.push(prop("#picker", "hidden", "${!sl.picker}"));
+    nodes.push(text("#picker h2", if sl.multiple { "Bake-off · pick 2–12 models" } else { "Video model" }))
+    nodes.push(html("#length", lengths(sl.seconds)))
+    let models = "";
+    let total = 0.0
+    for m in sl.models {
+        let cost = m.price(sl.seconds);
+        let disabled = if cost.is_none() { "disabled" } else { "" }
+        let amount = if cost is .Some(n) { "${credited(n)}<small>${price_usd(n,a.ledger)}</small>" } else { "N/A" }
+        let line =
+            "<span><b>${esc(m.name)}</b><small>${esc(m.provider)} · ${esc(m.output)}</small></span><strong>$amount</strong>"
+        let row = if sl.multiple {
+            let on = sl.choices.contains(m.id);
+            if on { total += cost ?? 0.0 }
+            "<label><input type='checkbox' data-live-checked='$on' $disabled>$line</label>"
+        } else { "<button aria-pressed='${m.id==sl.picked}' $disabled>$line</button>" }
+        models
+            .push(
+            "<div class='model'>$row<details><summary>${m.chip()}</summary><p>${esc(m.gate_note)}</p></details></div>")
+    }
+    nodes.push(prop("#models", "styledHTML", models))
+    if sl.multiple {
+        let n = sl.choices.len();
+        let disabled = if n < 2 || n > 12 { "disabled" } else { "" }
+        let after = after_cost(if n == 0 { .None } else { .Some(total) }, a.balance)
+        let short = if after.starts_with("Not enough") { "short" } else { "" }
+        let cost = if after == "" { "" } else { "<small class='cost $short'>$after</small>" }
+        nodes.push(html("#quote",
+            "<span>$n selected · ${credited(total)} · ${price_usd(total,a.ledger)}$cost</span><button class='primary' $disabled>Run bake-off</button>"))
+    } else {
+        let known = if a.balance.is_some() { "${after_cost(.None,a.balance)} · " } else { "" }
+        nodes.push(text("#quote", "${known}Select a model · Open a gate chip to read the provider’s terms."))
+    }
+}
+fn Slots.ensure_devices(mut sl: Slots, mut asks: Vec<web.Ask>) {
+    if sl.settings_ready && !sl.asked { sl.request_devices(mut asks) }
+}
+fn Slots.request_devices(mut sl: Slots, mut asks: Vec<web.Ask>) {
+    sl.asked = true;
+    sl.devices = .None;
+    sl.device_error = "";
+    get(mut asks, "devices")
+}
+fn Editor.microphone(a: Editor, d: yarpod.core.Decision, slot: yarpod.core.Slot) -> str {
+    let sl = a.slots;
+    let v = a.voice
+    let options = "";
+    let name = esc(sl.microphone);
+    let available = false
+    if sl.devices is .Some(devices) {
+        for microphone in devices {
+            let label = esc(microphone.name)
+            let selected = if name == label {
+                available = true;
+                "selected"
+            } else { "" }
+            options.push("<option value=\"$label\" $selected>$label</option>")
+        }
+    }
+    if !available &&
+        name != "" { options = "<option value=\"$name\" selected disabled>$name (unavailable)</option>$options" }
+    let busy = if v.phase != "" { "disabled" } else { "" }
+    let live = esc(v.selected)
+    let title = if live == "" { "Default microphone" } else if name == live &&
+        !available { "$live (unavailable)" } else { live.clone() }
+    let picker = if sl.devices.is_none() &&
+        sl.device_error == "" { "<small>Finding microphones…</small>" } else {
+        "<select aria-label='Microphone' title=\"$title\" data-live-value=\"$live\" $busy><option value=\"\">Default microphone</option>$options</select>" }
+    let phase = if v.owner == d.id() { v.phase.clone() } else { "" }
+    let label = match phase {
+        "recording" => "Stop",
+        "starting" => "Starting…",
+        "preparing" => "Preparing…",
+        "removing" => "Removing…",
+        _ => if slot.voice_over.is_some() { "Record again" } else { "Record" }
+    }
+    let disabled = if phase == "recording" { "" } else if sl.devices.is_none() ||
+        sl.device_error != "" { "disabled" } else { busy.clone() }
+    let retry = if sl.device_error == "" { "" } else {
+        "<p>${esc(sl.device_error)} <button id=\"retry-mics\">Retry</button></p>" }
+    let css = if phase == "recording" { "stop" } else { "" }
+    let timer = if phase == "recording" { "<time>${v.elapsed}</time>" } else { "" }
+    let take = if busy == "" && slot.voice_over is .Some(t) { a.take_row(d, t) } else { "" }
+    "<section id=\"voice\" aria-label='Voice-over'><div class='voice-title'>${icon("mic")}Voice-over$timer</div><div class='capture'>$picker<button id=\"record\" class='$css' $disabled>$label</button></div>$retry$take</section>"
+}
+fn sting(frames: i64, live: i64) -> str {
+    let before = "${nudge("Sting",-5,"−5","Five frames earlier")}${nudge("Sting",-1,icon("left"),"One frame earlier")}"
+    let after = "${nudge("Sting",1,icon("right"),"One frame later")}${nudge("Sting",5,"+5","Five frames later")}"
+    let shown = tc(live);
+    let pending = if live == frames { "" } else { " pending" }
+    "<div class='sting-timing'><div class='timing$pending' data-field=\"sting\"><span>Sting</span>$before<input class='tc' name='time-sting' data-unit='clock' value=\"${tc(frames)}\" data-live-value='$shown' data-shown='$shown' aria-label='Sting, from the start of the bumper' title='Type a time such as 12:18:04, or +10 or -10 frames' autocomplete='off' spellcheck='false'>$after<button class='here' title='Put the sting at the playhead (H)'>${icon("pin")}Place at timeline</button></div></div>"
+}
+fn setup_details(label: str, setup: yarpod.core.Setup) -> str {
+    let body = bullets("", setup.bullets)
+    "<details open><summary>$label</summary><b>${esc(setup.topic)}</b>$body</details>"
+}
+fn Slots.setup(sl: Slots, s: State, d: yarpod.core.Decision, work: Work) -> str {
+    let .Some(context) = yarpod.core.setup_context(s.decisions,
+        d) else { return "<small>No segment to summarize.</small>" }
+    if work.busy("setup:${context.key}") { return "Reading segment…" }
+    let label = if d is .Closing(_) { "Last segment setup" } else { "Segment setup" }
+    if work.setups.get_view(context.key) is .Some(setup) { return setup_details(label, setup) }
+    if sl.setups.get_view(context.key) is .Some(setup) { return setup_details(label, setup) }
+    let error = work.errors.get("setup:${context.key}") ?? ""
+    let message = if error == "" { "" } else { "<p>${esc(error)}</p>" }
+    "<button class='soft' data-slot='setup'>${icon("script")}Get ${std.text.lower(label)}</button>$message"
+}
+fn prompt_field(key: str, name: str, value: str, casts: Casts, busy: bool) -> str {
+    let disabled = if busy { "disabled" } else { "" };
+    let lock = if busy { "readonly" } else { "" }
+    let cast = if key == "stillPrompt" { "data-cast='normal'" } else { "" }
+    let line = if key == "stillPrompt" {
+        "<p class='cast' aria-live='polite'>${esc(casts.line(value,"normal"))}</p>" } else { "" }
+    "<div class='row'><label for='$key'>$name</label><span class='grow'></span><button data-slot='$key' aria-busy='$busy' $disabled>${enhance_label(busy)}</button><button data-undo='$key' $disabled>Undo</button></div><textarea id=\"$key\" name='$key' maxlength='20000' rows='2' $cast $lock>${esc(value)}</textarea>$line"
+}
+struct Generation {
+    model: str, disabled: bool, unavailable: bool, make: str, bake: str, after: str, tiles: str, outcome: str,
+    seed: str, activity: Activity, enhancing: bool, moving: bool,
+}
+fn Editor.slot_form(a: Editor, s: State, d: yarpod.core.Decision, slot: yarpod.core.Slot) -> str {
+    let .Some(p) = a.place else {
+        assert false;
+        return ""
+    }
+    let sl = a.slots
+    let body = a.microphone(d, slot)
+    let g = a.generation(s, d, slot)
+    if slot.voice_over.is_some() &&
+        join_of(d).is_none() { body
+            .push("<section class='listen'>${roll_controls(p.preferences.transition_roll)}</section>") }
+    body
+        .push(
+        "<section class='slot'><div id='setup'>${sl.setup(s,d,a.work)}</div>${prompt_field("stillPrompt","Still prompt",slot.still_prompt,a.gallery.casts,g.enhancing)}")
+    body.push(stills_form(p.preferences, "slot", sl.variety, a.gallery.first(d.id()), g.activity))
+    body.push(a.gallery.for_slot(d, g.seed))
+    body.push(prompt_field("motionPrompt", "Motion prompt", slot.motion_prompt, a.gallery.casts, g.moving))
+    body.push("<div class='row'><b>Video length</b><div id='seconds'>${lengths(duration(d,slot))}</div></div>")
+    let css = if g.after.starts_with("Not enough") { "cost short" } else { "cost" }
+    let disabled = if g.disabled { "disabled" } else { "" };
+    let unavailable = if g.unavailable { "disabled" } else { "" }
+    "$body<button class='soft' data-slot='models'>${g.model}</button><div class='generation'><button class='primary' data-slot='video' $disabled title='An estimate from the model’s price list. Some models bill the time they took, or choose their own length.'>${g.make}</button><button data-slot='bakeoff' class='soft' $unavailable>${g.bake}</button></div><p class='$css' role='status'>${g.after}</p><div id='videos' class='tiles'>${g.tiles}</div><div id='outcome'>${g.outcome}</div></section>"
+}
+fn Editor.generation(a: Editor, s: State, d: yarpod.core.Decision, slot: yarpod.core.Slot) -> Generation {
+    let sl = a.slots;
+    let n = duration(d, slot)
+    let enhancing = a.work.busy("stillPrompt:${d.id()}");
+    let moving = a.work.busy("motionPrompt:${d.id()}")
+    let activity: Activity = if a.work
+        .busy("stills:${d.id()}") { .Asking } else if enhancing { .Enhancing } else { .Idle }
+    let seed = a.gallery.seed(s, d, slot.still.clone() ?? "")
+    let price: Option<f64> = .None
+    let model = if sl.model(slot, n) is .Some(i) {
+        let m = sl.models[i];
+        price = m.price(n)
+        "<b>${esc(m.name)}</b>${m.chip()}${icon("down")}"
+    } else if sl.error == "" { "Loading models…" } else { esc(sl.error) }
+    let cost = if price is .Some(value) &&
+        a.ledger.is_some() { " · ${credited(value)} · ${price_usd(value,a.ledger)}" } else { "" }
+    let after = after_cost(price, a.balance)
+    let made = a.movies(d, slot)
+    let video = a.work.busy("video:${d.id()}");
+    let baking = a.work.busy("bakeoff:${d.id()}")
+    let make = if video { "Asking…" } else { "${made.button}$cost" };
+    let bake = if baking { "Asking…" } else { "Bake-off…" }
+    let unavailable = seed == "" || sl.models.is_empty() || video || baking || moving || a.work.picking == d.id()
+    let disabled = price.is_none() || a.ledger.is_none() || unavailable
+    let body = "${a.gallery.videos.warning()}${made.status}"
+    if price.is_none() && !sl.models.is_empty() { body.push("<small>Choose a model that supports ${n}s.</small>") }
+    if seed == "" { body
+            .push(
+            "<p>To make a video, pick a still: click Pick under its picture, here or under Stills from elsewhere.</p>") }
+    for kind in ["stills", "video", "bakeoff"] {
+        if a.work.errors.lookup("$kind:${d.id()}") is .Some(message) &&
+            message != "" { body.push("<p role='alert'>${esc(message)}</p>") }
+    }
+    .{ model, disabled, unavailable, make, bake, after, tiles: made.tiles, outcome: body, seed, activity, enhancing,
+        moving }
+}

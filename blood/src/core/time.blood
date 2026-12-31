@@ -1,0 +1,35 @@
+namespace yarpod.core
+
+pub const FRAME_RATE: i64 = 24
+pub const SAMPLE_RATE: i64 = 48000
+pub const SAMPLES_PER_FRAME: i64 = SAMPLE_RATE / FRAME_RATE
+
+// Half-open. Signed arithmetic lets offsets cross a join without wrapping.
+@derive(Copy, Eq, std.Json) pub struct Range { pub start: i64, pub end: i64 }
+
+pub fn is_frame(value: std.json.Value) -> bool { (integer(value) ?? -1) >= 0 }
+pub fn range(start: i64, end: i64) -> Range {
+    assert 0 <= start && start <= end
+    Range { start, end }
+}
+pub fn Range.length(r: Range) -> i64 { r.end - r.start }
+pub fn Range.is_empty(r: Range) -> bool { r.start == r.end }
+pub fn Range.contains(r: Range, frame: i64) -> bool { r.start <= frame && frame < r.end }
+pub fn Range.inside(r: Range, other: Range) -> bool { other.start <= r.start && r.end <= other.end }
+pub fn Range.intersect(a: Range, b: Range) -> Option<Range> {
+    let start = std.num.max(a.start, b.start)
+    let end = std.num.min(a.end, b.end)
+    if start < end { .Some(Range { start, end }) } else { .None }
+}
+pub fn Range.overlaps(a: Range, b: Range) -> bool { a.intersect(b).is_some() }
+pub fn seconds_to_frame(seconds: f64) -> i64 {
+    assert seconds.is_finite() && seconds >= 0.0
+    (seconds * FRAME_RATE.to_f64()).round().to_i64()
+}
+pub fn frame_to_seconds(frame: i64) -> f64 { frame.to_f64() / FRAME_RATE.to_f64() }
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn timecode(frame: i64) -> str {
+    assert frame >= 0
+    let seconds = frame / FRAME_RATE
+    "${two(seconds / 60)}:${two(seconds % 60)}:${two(frame % FRAME_RATE)}"
+}

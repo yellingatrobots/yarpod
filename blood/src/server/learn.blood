@@ -1,0 +1,181 @@
+namespace yarpod.server
+
+priv fn waiting_lesson(a: App) -> std.json.Value fails { Failure } {
+    let name = "";
+    let lesson = ""
+    for e in a.store.events {
+        if e.kind == "learn-ended" {
+            name = text(e.fields, "job");
+            lesson = text(field(e.fields, "result"), "lesson")
+        }
+        if (e.kind == "lesson-dismissed" && text(e.fields, "job") == name) || (e.kind == "lesson-accepted" &&
+            "${number(e.fields,"lesson")}" == lesson) { name = "" }
+    }
+    if name != "" { for item in job_list(a)? { if text(item, "job") == name && text(item,
+                "state") == "done" { return obj([("job", item.clone())]) } } }
+    obj([("job", .Null)])
+}
+priv fn dismiss(mut a: App, v: std.json.Value) -> std.json.Value needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    fields(v)?
+    if !field(v, "job").is_str() { fail reject(400, "job is not a string") }
+    let job = text(v, "job")
+    if field(field(waiting_lesson(a)?, "job"), "job") == json(job) { record_job(mut a, job, "lesson-dismissed",
+            .Null)? }
+    waiting_lesson(a)?
+}
+priv struct LessonDraft { base: str, instructions: str }
+priv fn read_draft(a: App, name: str) -> LessonDraft needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let missing = reject(404, "there is no draft ${json(name).encode()}")
+    if !digits(name) || name.starts_with("0") { fail missing }
+    let draft: Option<LessonDraft> = .None
+    for e in a.store.events {
+        if e.kind != "lesson-drafted" || "${number(e.fields,"lesson")}" != name { continue }
+        if !field(e.fields, "instructions").is_str() || !field(e.fields,
+            "base").is_str() { fail problem("the event log, line ${e.line}: a draft without its text or its base") }
+        draft = .Some(.{ base: text(e.fields, "base"), instructions: text(e.fields, "instructions") })
+    }
+    if draft is .Some(kept) { return kept.clone() }
+    let dir = "${a.store.dir}/lessons"
+    let .Some(bytes) = read_if_present("$dir/$name.md")? else { fail missing }
+    let path = "$dir/$name.json"
+    let about = try { std.json.Value.parse_bytes(std.sys.Fs.read(path)?)? } catch {
+        std.json.Bad { .. } => fail problem("invalid draft metadata: $path"),
+        _ => ?
+    }
+    if !has(about, "base") { fail problem("$path does not say what the draft was made from") }
+    if !field(about, "base").is_str() { fail problem("$path: base is not a hash") }
+    .{ base: text(about, "base"), instructions: std.text.from_utf8_lossy(bytes) }
+}
+priv fn accept_lesson(mut a: App, v: std.json.Value) -> std.json.Value needs { std.sys.Clock, std.sys.Fs,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    fields(v)?
+    if !field(v, "lesson").is_str() { fail reject(400, "lesson is not a string") }
+    let name = text(v, "lesson")
+    alone(a, .Learn)?
+    let draft = read_draft(a, name)?
+    if text(field(field(waiting_lesson(a)?, "job"), "result"), "lesson") != name { fail reject(409,
+            "draft $name no longer waits: it was closed, or Learn ran again. Dismiss it here") }
+    let target = a.options.instructions
+    if hash_of(target)? != draft.base { fail reject(409,
+            "the proposer's instructions have changed since draft $name was made; run Learn again") }
+    try { std.sys.Fs.write_atomic(target, std.bytes.of_str(draft.instructions))? } catch {
+        std.sys.IoError { kind: .Denied, .. } | std.sys.IoError { kind: .NotPermitted,
+            .. } | std.sys.IoError { kind: .Other(30), .. } => fail reject(409,
+            "$target cannot be written: this yarpod runs from a read-only copy of its sources. The draft is kept at ${a.store.dir}/lessons/$name.md. To accept it, start yarpod from its repository with `nix develop -c pnpm start <episode folder>` and run Learn again"),
+        _ => ?,
+    }
+    a.store.record([obj([("type", .Str("lesson-accepted")), ("lesson", json(std.text.parse_i64(name) ?? 0))])])?
+    obj([("accepted", .Bool(true))])
+}
+priv fn add_draft(mut a: App, base: str, instructions: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    let dir = "${a.store.dir}/lessons"
+    if real_path(dir)?.is_none() { std.sys.Fs.create_dir_mode(dir, 0o700)? }
+    let n = 0i64
+    for file in entries(dir)? {
+        let stem = file_stem(file.name)
+        if file.name == "$stem.md" && digits(stem) && !stem.starts_with("0") { n = std.num.max(n,
+                std.text.parse_i64(stem) ?? 0) }
+    }
+    for e in a.store.events { if e.kind == "lesson-drafted" { n = std.num.max(n, number(e.fields, "lesson")) } }
+    n += 1
+    let now = if a.options.now is .Some(t) { t.clone() } else { iso(std.sys.Clock.wall().ns / 1000000) }
+    let about = obj([("base", json(base)), ("createdAt", json(now))])
+    if !exclusive("$dir/$n.md", instructions)? || !exclusive("$dir/$n.json",
+        "${yarpod.js.stringify(about)}\n")? { fail problem("draft $n is already taken") }
+    let entry = obj([("type", .Str("lesson-drafted")), ("lesson", json(n)), ("instructions", json(instructions))])
+    a.store.record([patch(entry, about)])?
+    "$n"
+}
+priv fn score_text(score: yarpod.assist.Score) -> str fails { Failure } {
+    let lines = try { yarpod.assist.score_lines(score)? } catch {
+        e => fail problem(e.message)
+    }
+    std.text.join(lines, "\n")
+}
+priv fn state_with_applied(state: yarpod.assist.EpisodeState, number: i64) -> yarpod.assist.EpisodeState
+    fails { Failure } {
+    let .Some(proposal) = state.proposals.find({ candidate => candidate.n == number.to_f64() }) else {
+        fail problem("the event log says proposal $number was applied, and no such proposal is kept")
+    }
+    if proposal.decisions.is_empty() { fail problem("proposal $number holds no decisions") }
+    let put = proposal.decisions.map { decision => decision.id().to_owned() }
+    .{ decisions: state.decisions.clone(), changes: [.{ revision: 1.0, put }], proposals: [proposal.clone()] }
+}
+priv fn lesson_inputs(app: App, state: yarpod.assist.EpisodeState, original: yarpod.assist.EpisodeState)
+-> (Vec<yarpod.assist.Correction>, Vec<str>) needs { http.Client } fails { Failure } {
+    if app.options.rpc.is_some() {
+        let corrections = dep(app.options, "learn.correctionsOf", [json(state), json(app.options.episode)])?
+        let notes = dep(app.options, "learn.notesOf", [json(original)])?
+        return (decode(corrections)?, decode(notes)?)
+    }
+    let corrections = try { yarpod.assist.corrections_of(state, app.options.episode)? } catch {
+        error => fail problem(error.message)
+    }
+    (corrections, yarpod.assist.notes_of(original))
+}
+@derive(std.Json) priv struct DraftReply { instructions: str, diff: str, reasons: Vec<str> }
+priv fn learn_step(mut a: App, c: Call, v: std.json.Value) -> Option<std.json.Value> needs { http.Client, std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let data = c.data
+    let job = text(data, "job")
+    if c.method == "learn.replay" {
+        let replay = decode<yarpod.assist.Replay>(v)?
+        let score = obj([("before", json(score_text(replay.before)?)), ("after", json(score_text(replay.after)?)),
+            ("changes", json(replay.changes))])
+        return .Some(patch(field(data, "result"), obj([("replay", score)])))
+    }
+    if c.method == "learn.draftLesson" {
+        let draft = decode<DraftReply>(v)?
+        let n = if draft.diff == "" { "" } else { add_draft(mut a, text(data, "base"), draft.instructions)? }
+        let result = obj([("corrections", field(data, "texts")), ("reasons", json(draft.reasons)),
+            ("diff", json(draft.diff)), ("lesson", json(n))])
+        if n == "" || field(data, "replay") != .Bool(true) { return .Some(result) }
+        let opts = field(data, "options")
+        let episode = json(a.options.episode)
+        schedule(mut a, job, "learn.replay", [episode, field(data, "decisions"), json(draft.instructions), opts],
+            obj([("result",
+                result)]))
+        return .None
+    }
+    let original = decode<yarpod.assist.EpisodeState>(v)?
+    let opts = runner(data)?
+    let choice = opts.clone()
+    let state = if original.applied is .Some(number) {
+        let applied = state_with_applied(original, number)?
+        let proposal = applied.proposals[0]
+        if !has(choice, "runner") && proposal.runner is .Some(name) && name is "claude" | "codex" {
+            choice = obj([("runner", json(name))])
+        }
+        if json(proposal.runner) == field(choice, "runner") {
+            choice = patch(choice, obj([("proposed", json(proposal.decisions))]))
+        }
+        applied
+    } else { original.clone() }
+    let (corrections, notes) = lesson_inputs(a, state, original)?
+    let texts = corrections.map { correction => correction.text.clone() }
+    if texts.is_empty() && notes.is_empty() {
+        return .Some(obj([("corrections", json(texts)), ("reasons", json(notes)), ("diff", .Str("")), ("lesson",
+                .Str(""))]))
+    }
+    let raw = std.sys.Fs.read(a.options.instructions)?
+    let base = std.enc.hex_32(std.crypto.sha256(raw))
+    let next = obj([("base", json(base)), ("texts", json(texts)), ("options", choice), ("decisions",
+            json(original.decisions)), ("replay", field(data, "replay"))])
+    schedule(mut a, job, "learn.draftLesson", [json(corrections), json(notes), json(std.text.from_utf8_lossy(raw)),
+        opts], next)
+    .None
+}
+priv fn run_learn(mut a: App, job: str, request: std.json.Value) {
+    let args: Vec<std.json.Value> = [json(a.store.dir), json(a.options.episode)]
+    schedule(mut a, job, "learn.readState", move args, request)
+}
+priv fn learn(mut a: App, v: std.json.Value) -> std.json.Value needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    fields(v)?
+    let req = patch(runner(v)?, obj([("replay", json(flag(v, "replay")?))]))
+    let job = reserve(mut a, .Learn, req)?
+    run_learn(mut a, job, req)
+    job_id(job)
+}

@@ -1,0 +1,158 @@
+namespace yarpod.generate
+
+pub struct StillsOptions { pub codex: str = "codex", pub codex_home: Option<str> = .None,
+    pub deadline_ms: u64 = 600000 }
+priv struct Run { program: str, home: str, tmp: str, ms: u64, env: Option<Vec<str>>, mask: Option<Redactor> }
+priv fn masked(run: Run, s: str) -> str { if run.mask is .Some(m) { m.redact(s) } else { s.clone() } }
+priv fn thread_id(events: str) -> Option<str> {
+    for line in events.split("\n") {
+        let .Ok(event) = try std.json.Value.parse(line) else { continue }
+        if text(event, "type") == "thread.started" &&
+            event.get_view("thread_id") is .Some(.Str(s)) { return .Some(s.clone()) }
+    }
+    .None
+}
+priv fn newest(dir: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        _ => ?
+    }
+    files.sort_by { a, b => a.name.cmp(b.name) }
+    let path: Option<str> = .None
+    let latest = std.i64.MIN
+    for entry in files {
+        let file = std.path.join(dir, entry.name)
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))?
+        if stat.kind == .File && (path.is_none() || stat.modified.ns > latest) {
+            path = .Some(file);
+            latest = stat.modified.ns
+        }
+    }
+    path
+}
+priv fn suffix(path: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close(move fd)?
+    let data = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 8, mut data)?
+    let hex = std.enc.hex_str(data.view_of())
+    if hex == "89504e470d0a1a0a" { return ".png" }
+    if hex.starts_with("ffd8ff") { return ".jpg" }
+    if hex.starts_with("52494646") { return ".webp" }
+    fail problem("Codex's output is not an image: $path")
+}
+priv struct Pending { index: u64, instructions: str, target: str }
+// Publish the whole picture with a link, never replacing an earlier candidate.
+// A killed run can leave a part, so each attempt owns a fresh name.
+priv fn place_whole(source: str, file: str) needs { std.sys.Fs, std.sys.Random } fails { Failure, std.sys.IoError } {
+    let salt = try { std.sys.Random.bytes(6)? } catch {
+        e => fail problem(e.message())
+    }
+    let part = "$file.${std.enc.hex_str(salt)}.part"
+    let _ = std.sys.Fs.copy_file_with(source, part, overwrite: .FailIfExists)?
+    defer std.sys.Fs.remove(part)?
+    try { std.sys.Fs.link_os(std.path.OsPath.from_str(part), std.path.OsPath.from_str(file))? } catch {
+        e => fail problem("${file_error(e.kind,"link",part)} -> '$file'")
+    }
+}
+priv fn generate_one(run: Run, task: Pending) -> Alternate needs { std.sys.Fs, std.sys.Process, std.sys.Random }
+    fails { Failure, std.sys.IoError } {
+    let scratch = std.r#test.TempDir.new_in(run.tmp, "yarpod-still-")?
+    defer std.r#test.TempDir.close(move scratch)?
+    let last = scratch.join("last.md")?
+    let ended = run_program(run.program, codex_arguments(task.instructions, scratch.path(), last), "", run.env, run.ms)?
+    let message: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(last)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        _ => ?
+    }
+    let reply = if message is .Some(bytes) { masked(run, std.text.from_utf8_lossy(bytes).trim()) } else { "" }
+    if ended.code != .Some(0) {
+        let said = if reply == "" { masked(run, ended.stderr) } else { reply }
+        return .Failed("codex exited with ${std.json.encode(ended.code)}: $said")
+    }
+    let .Some(thread) = thread_id(ended.stdout) else { return .Failed("codex reported no thread id") }
+    if thread.contains("/") || thread == ".." || thread == "." { return .Failed("codex reported an invalid thread id") }
+    let .Some(source) = newest("${run.home}/generated_images/$thread")? else {
+        if reply == UNAVAILABLE { return .Failed("Codex has no image generation tool in this session") }
+        if is_refusal(reply) { return .Refused(reply) }
+        return .Failed("Codex made no image. It said: ${if reply=="" { "(nothing)" } else { reply }}")
+    }
+    let file = "${task.target}${suffix(source)?}"
+    place_whole(source, file)?
+    .Image { file, reply, threadId: masked(run, thread) }
+}
+priv fn attempt(run: Run, task: Pending) -> Alternate needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    try { generate_one(run, task)? } catch {
+        Failure { message, .. } => .Failed(masked(run, message)),
+        std.sys.IoError { kind, path } => .Failed(masked(run, "${kind.message()}: $path")),
+    }
+}
+priv fn inputs_of(r: StillPrompt, root: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+    let refs: Vec<str> = []
+    if r.alters is .Some(path) { refs.push(path.clone()) }
+    refs.append_cloned(r.references)
+    if refs.len() > yarpod.core.STILL_REFERENCES_MAX
+        .to_u64() { fail problem("Codex takes at most ${yarpod.core.STILL_REFERENCES_MAX} reference images") }
+    for path in mut refs {
+        path = std.path.normalize(std.path.join(root, path))
+        let info = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch {
+            std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir,
+                .. } => fail problem("reference image not found: $path"),
+            e => fail problem(file_error(e.kind, "stat", path)),
+        }
+        if info.kind != .File { fail problem("reference image not found: $path") }
+    }
+    refs
+}
+pub enum StillNotice { Started, Settled { index: u64, alternate: Alternate } }
+pub fn generate_stills(r: StillsRequest, options: StillsOptions, watch: StillNotice -> ()) -> Vec<Alternate>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Failure,
+    std.sys.IoError } {
+    let count = r.count.to_u64()
+    if count < 1 || count > yarpod.core.STILLS_COUNT_MAX.to_u64() || r.count != count.to_f64() {
+        fail problem("a still has 1 to 6 alternates, not ${yarpod.js.number(r.count)}")
+    }
+    let places: Vec<u64> = []
+    if r.only is .Some(only) {
+        for i in only {
+            if i < 0.0 || i.floor() != i ||
+                i >= r.count { fail problem("a set of $count alternates has no such place") }
+            places.push(i.to_u64())
+        }
+    } else { for i in 0..count { places.push(i) } }
+    if r.prompt.prompt.trim() == "" { fail problem("the still prompt is empty") }
+    if !bare_stem(r.name) { fail problem("a name is letters, digits, _ and -: \"${r.name}\"") }
+    let root = std.sys.Fs.resolve(".")?
+    let refs = inputs_of(r.prompt, root)?
+    let mask: Option<Redactor> = if (try load_api_key()) is .Ok(key) { .Some(redactor_of(key)?) } else { .None }
+    let home = options.codex_home.clone() ?? std.sys.Env.var("CODEX_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.codex"
+    let run = Run { program: options.codex.clone(), home, tmp: std.sys.temp_dir(), ms: options.deadline_ms,
+        env: .Some(without_comfy_key()?), mask }
+    let dir = std.path.normalize(std.path.join(root, r.out_dir))
+    std.sys.Fs.make_dir_all(dir)?
+    let jobs: Vec<Pending> = []
+    for i in places {
+        let prompt = StillPrompt { direction: r.directions.get(i) ?? "", ..r.prompt.clone() }
+        let instructions = codex_instructions(scaffold(prompt)?, refs)
+        jobs.push(.{ index: i, instructions, target: "$dir/${r.name}_${i+1}" })
+    }
+    watch(.Started)
+    // Notify in completion order; return candidates in requested order.
+    let done = std.sync.Channel.unbounded<StillNotice>()
+    defer std.sync.Channel.release(move done)
+    scope {
+        let workers = fork {
+            std.tasks.par_map(jobs.view_of()) { job =>
+                let alternate = attempt(run, job)
+                let sent = done.send(.Settled { index: job.index, alternate: alternate.clone() })
+                assert sent.is_ok()
+                alternate
+            }
+        }
+        for _ in 0..jobs.len() {
+            let .Ok(event) = try done.recv() else { break }
+            watch(event)
+        }
+        std.tasks.Task.join_ok(move workers)
+    }
+}

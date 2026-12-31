@@ -1,0 +1,66 @@
+namespace yarpod.server
+
+priv fn place_event(v: std.json.Value) -> std.json.Value fails { Failure } {
+    fields(v)?
+    let n = 0u64
+    for k in ["decision", "marks", "view", "preference"] { if has(v, k) { n += 1 } }
+    if n != 1 { fail reject(400, "a place says one of decision, marks, view and preference") }
+    if has(v, "decision") {
+        if !field(v, "decision").is_str() { fail reject(400, "decision is not an id") }
+        return obj([("type", .Str("decision-selected")), ("decision", field(v, "decision"))])
+    }
+    if has(v, "marks") {
+        let .Some(marks) = yarpod.core.marks_of(field(v, "marks")) else { fail reject(400,
+                "marks are not a start and a later end") }
+        return obj([("type", .Str("marks-set")), ("marks", json(marks))])
+    }
+    if has(v, "view") {
+        let .Some(open) = yarpod.core.view_of(v) else { fail reject(400,
+                "a view is watch or review, with its script and its panel") }
+        return patch(obj([("type", .Str("view-opened"))]), json(open))
+    }
+    let name = text(v, "preference")
+    if yarpod.core.preference_of(name, field(v, "value")).is_none() { fail reject(400,
+            "there is no such preference, or it cannot have that value") }
+    obj([("type", .Str("preference-set")), ("name", .Str(name)), ("value", field(v, "value"))])
+}
+priv fn place_ids(a: App) -> Set<str> {
+    let ids = Set.new<str>()
+    for decision in a.decisions.items {
+        if !(decision is .Art(_) | .Notes(_)) { let _ = ids.insert(decision.id().to_owned()) }
+    }
+    ids
+}
+priv fn place(a: App) -> std.json.Value {
+    let ids = place_ids(a)
+    json(yarpod.core.project_place(a.store.events) { id => ids.contains(id) })
+}
+priv fn place_set(mut a: App, v: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { Failure, std.sys.IoError } {
+    fields(v)?
+    let steps: Vec<std.json.Value> = []
+    if has(v, "steps") {
+        let list = field(v, "steps")
+        if !list.is_array() || list.len() == 0 || list.len() > 20 { fail reject(400,
+                "steps are not a list of 1 to 20") }
+        if list is .List(items) { for i in 0..items.len() { steps.push(place_event(items.get(i))?) } }
+    } else { steps.push(place_event(v)?) }
+    let ids = place_ids(a)
+    let events = a.store.events.clone()
+    let added: Vec<std.json.Value> = []
+    let current = place(a)
+    for step in move steps {
+        let kind = text(step, "type")
+        if kind == "decision-selected" && !ids.contains(text(step, "decision")) { fail reject(404,
+                "no decision with id ${field(step,"decision").encode()}") }
+        let line = if events.is_empty() { 1u64 } else { events[events.len() - 1].line + 1 }
+        events.push(.{ kind, fields: step.clone(), line })
+        let next = json(yarpod.core.project_place(events) { id => ids.contains(id) })
+        if !yarpod.core.same(current, next) {
+            added.push(step);
+            current = next
+        }
+    }
+    if !added.is_empty() { a.store.record(added)? }
+    place(a)
+}

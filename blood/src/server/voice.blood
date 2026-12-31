@@ -1,0 +1,188 @@
+namespace yarpod.server
+
+priv struct Take { job: str, slot: str, raw: str, line: u64, until: u64, finishing: bool = false, expired: bool = false,
+    signalled: bool = false }
+priv fn changed_by(a: App, job: str) -> bool { a.store.events.any { e => e.kind == "change" && text(e.fields,
+            "job") == job } }
+priv fn voice_of(decision: yarpod.core.Decision) -> Option<yarpod.core.VoiceOver> {
+    decision.slot()?.voice_over.clone()
+}
+priv fn recording_name(stem: str) -> str { if stem.ends_with("_prepped") { "${stem}_take.wav" } else { "$stem.wav" } }
+priv fn voice_start(mut a: App, id: str, v: std.json.Value) -> std.json.Value needs { std.sys.Random, http.Client,
+    std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    fields(v)?
+    let device = optional(v, "device")?
+    if device is .Some(name) {
+        if name.starts_with("-") { fail reject(400, "device starts with a dash") }
+        if name.contains("\0") { fail reject(400, "device holds a NUL character") }
+    }
+    if a.take.is_some() { fail reject(409, "a voice-over is being recorded already") }
+    let stem = stem_of(slotted(a, id)?)
+    let job = job_name(mut a, "voice-over")
+    std.sys.Fs.make_dir_all("${a.options.dirs.generated}/voice-over")?
+    let dir = scratch(a.options, "voice-over/$stem")?
+    let raw = "$dir/${recording_name(stem)}"
+    let data = obj([("slot", json(id)), ("raw", json(in_log(a.store.dir, raw))), ("device", json(device))])
+    record_job(mut a, job, "voice-over-requested", data)?
+    let line = a.store.events[a.store.events.len() - 1].line
+    let limit = a.options.limit_ms
+    let args: Vec<std.json.Value> = [json(raw), json(device), json(job)]
+    if a.options.rpc.is_some() {
+        let _ = try { dep(a.options, "voice.record", move args)? } catch {
+            e => {
+                record_job(mut a, job, "voice-over-ended", obj([("error", json(e.message))]))?
+                fail e
+            }
+        }
+    } else {
+        args.push(json(limit));
+        schedule(mut a, job, "voice.record", move args, .Null)
+    }
+    running_job(mut a, .VoiceOver, job, .Some(id.clone()))
+    a.take = .Some(Take { job: job.clone(), slot: id.clone(), raw, line, until: std.sys.Clock.now() + limit * 1000000 })
+    job_id(job)
+}
+priv fn stop_take(mut a: App, take: Take, expired: bool) {
+    let next = take.clone()
+    next.finishing = true;
+    next.expired = expired
+    a.take = .Some(next)
+    if a.options.rpc.is_some() { schedule(mut a, take.job, "voice.stop", [json(take.job)], .Null) }
+}
+priv fn listen_take(mut a: App, stop: std.sync.Channel<str>) needs { std.sys.Clock } {
+    let .Some(take) = a.take.clone() else { return }
+    if !take.finishing && std.sys.Clock.now() >= take.until { stop_take(mut a, take, true) }
+    if a.options.rpc.is_none() && a.take is .Some(now) && now.finishing && !now.signalled {
+        let next = now.clone()
+        let _ = stop.try_send(next.job.clone())
+        next.signalled = true;
+        a.take = .Some(next)
+    }
+}
+priv fn voice_stop(mut a: App, id: str) -> Answer fails { Failure } {
+    let .Some(take) = a.take.clone() else { fail reject(409, "no voice-over is being recorded") }
+    if take.finishing { fail reject(409, "the recording is being stopped already") }
+    if !yarpod.core.slot_names(a.store.events, take.slot, take.line).contains(id) { fail reject(409,
+            "the recording under way is for ${take.slot}") }
+    stop_take(mut a, take, false)
+    .Later("recording/${take.job}")
+}
+priv fn unexpected_stop(mut a: App, job: str, error: std.json.Value) needs { std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } {
+    let .Some(take) = a.take.clone() else { return }
+    if take.job != job || take.finishing { return }
+    a.take = .None
+    let message = if error is .Str(s) { s
+            .clone() } else { "podio stopped recording before it was told to; see ${take.raw}" }
+    record_end(mut a, job, "voice-over", .Err(problem(message)))
+}
+@derive(std.Json) priv struct RecordingRequest { slot: str, raw: str, line: u64, restart: bool }
+priv fn measure_recording(mut app: App, job: str, slot: str, raw: str, line: u64, restart: bool) {
+    let request = RecordingRequest { slot: slot.clone(), raw: raw.clone(), line, restart }
+    schedule(mut app, job, "voice.measure", [json(raw)], json(request))
+}
+priv fn stopped(mut a: App, take: Take, result: Result<std.json.Value, Failure>) needs { std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    if take.finishing && a.options.rpc.is_none() && result.is_ok() && real_path(take.raw)?.is_none() {
+        fail problem("podio bumper ended well but wrote no ${take.raw}")
+    }
+    if take.expired {
+        let seconds = yarpod.js.number(a.options.limit_ms.to_f64() / 1000.0)
+        let kept = match result {
+            .Ok(_) => "what was recorded is at ${take.raw}",
+            .Err(e) => "podio did not end well: ${e.message}"
+        }
+        fail problem("the recording passed its limit of $seconds s and was stopped; it was not placed; $kept")
+    }
+    if result is .Err(e) { fail e.clone() }
+    if !take.finishing { fail problem("podio stopped recording before it was told to; see ${take.raw}") }
+    record_job(mut a, take.job, "voice-over-stopped", .Null)?
+    measure_recording(mut a, take.job, take.slot, take.raw, take.line, false)
+}
+priv fn place_recording(mut app: App, job: str, request: RecordingRequest, media: std.json.Value) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    if !changed_by(app, job) {
+        let slot = yarpod.core.slot_now(app.store.events, request.slot, request.line)
+        let decision = slotted(app, slot)?
+        if request.restart && yarpod.core.recording_changed(app.store.events, request.slot, request.line) {
+            fail problem(
+                "the slot got another recording meanwhile, or its recording was removed; this one is at ${request.raw}")
+        }
+        let _ = put_slot(mut app, decision, .Recording(media.clone()), job_id(job))?
+    }
+    obj([("media", media.clone())])
+}
+priv fn finish_recording(mut a: App, mut peers: Vec<Peer>, c: Call, result: Result<std.json.Value, Failure>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let job = text(c.data, "job")
+    let current: Option<Take> = if a.take is .Some(t) && t.job == job { .Some(t.clone()) } else { Option<Take>.None }
+    let end: Result<std.json.Value, Failure> = try {
+        if c.method != "voice.measure" {
+            let .Some(take) = current else { return }
+            stopped(mut a, take, result)?;
+            return
+        }
+        let v = match result {
+            .Ok(value) => value.clone(),
+            .Err(e) => fail e.clone()
+        }
+        .Ok(place_recording(mut a, job, decode(c.data)?, v)?)
+    } catch {
+        Failure { status, message, allow, quoted } => .Err(Failure { status, message, allow, quoted }),
+        std.sys.IoError { kind, path } => .Err(problem(io_message(.{ kind, path })))
+    }
+    if current is .Some(take) {
+        a.take = .None
+        if take.finishing && !take.expired && end is .Err(e) {
+            let path = std.path.parent(take.raw) ?? ""
+            end = .Err(contextual("the voice-over was not placed: ", e, "; what was recorded is in $path"))
+        }
+    }
+    record_end(mut a, job, "voice-over", end)
+    for i in 0..peers.len() {
+        if peers[i].waiting != .Some("recording/$job") { continue }
+        let reply = match end {
+            .Ok(_) => try { response(200, state(a)?) } catch {
+                e => error_reply(e)
+            },
+            .Err(e) => error_reply(e)
+        }
+        peers[i].waiting = .None
+        answer(mut peers[i], a, .Reply(reply), false)
+    }
+}
+priv fn trim_done(mut a: App, data: std.json.Value, speech: std.json.Value) -> std.json.Value needs { http.Client,
+    std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let id = text(data, "slot");
+    let name = json(id).encode()
+    if speech.is_null() { fail reject(409,
+            "podio found no speech in the voice-over of $name; its In and Out are as they were") }
+    let before = decode<yarpod.core.VoiceOver>(field(data, "asked"))?
+    let d = slotted(a, id)?
+    let changed = reject(409,
+        "the voice-over of $name is no longer the recording at ${before.recorded.path}; nothing was changed")
+    let .Some(held) = voice_of(d) else { fail changed }
+    if held.recorded.path != before.recorded.path { fail changed }
+    if !yarpod.core.same_timing(held, before) { fail reject(409,
+            "the In, Out or position of the voice-over of $name was changed while podio looked for its speech; it is as that change left it. Press Trim to speech again to trim it") }
+    let range = yarpod.core.speech_range(before.recorded, decode(speech)?)
+    put_slot(mut a, d, .Trim(range), obj([("trimmed", speech.clone())]))?
+}
+priv fn voice_route(mut a: App, path: str, req: http.Request) -> Answer needs { std.sys.Random, http.Client, std.sys.Fs,
+    std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let p = path.split("/")
+    let id = named(p[3], "the path is not percent-encoded text")?
+    let action = if p.len() == 6 { p[5].clone() } else { "remove" }
+    if action == "stop" { return voice_stop(mut a, id)? }
+    if action == "start" { return .Reply(response(200, voice_start(mut a, id, body(req, true)?)?)) }
+    let d = slotted(a, id)?
+    let .Some(held) = voice_of(d) else { fail reject(404, "${json(id).encode()} has no voice-over") }
+    if action == "trim" {
+        a.serial += 1
+        let key = "trim/${a.serial}"
+        let data = obj([("slot", json(id)), ("asked", json(held))])
+        return wait_for(mut a, key, "voice.speech", [json(held.recorded.path)], data)?
+    }
+    if action == "finalize" { return .Reply(response(200, finalize(mut a, id, held)?)) }
+    .Reply(response(200, put_slot(mut a, d, .RemoveVoice, .Null)?))
+}

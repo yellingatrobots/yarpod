@@ -1,0 +1,143 @@
+namespace yarpod.server
+
+priv const USAGE: str =
+    "usage: yarpod <episode folder> [--port N] [--no-open] [--no-propose] [--no-prep] [--first FILE]"
+priv fn help() -> str {
+    std.text.join([USAGE, "", "Opens the editor for one episode of Yelling at Robots in the browser.", "",
+        "  <episode folder>  the downloaded recording: josh.mp4, josh.wav, ian.mp4,",
+        "                    ian.wav and any screenshare*.mp4, flat or in pt1, pt2, ...",
+        "  --port N          serve on port N, or the next free one (default 4930)",
+        "  --no-open         do not open a browser",
+        "  --no-propose      do not ask a model for a starting point",
+        "  --no-prep         do not run podio on takes that are not prepared; they",
+        "                    load raw, without words, and no edit can be proposed",
+        "  --first FILE      of a host's recording in two files, the one that came",
+        "                    first: its name, or the number at its end. Remembered",
+        "  --help            this text", "",
+        "Needs YELLING_AT_ROBOTS_LIBRARY (the folder with the show's assets) and, to",
+        "prepare a recording, podio on PATH."], "\n")
+}
+priv struct Arguments { folder: str = "", port: u16 = 4930, open: bool = true, prep: bool = true, propose: bool = true,
+    first: Option<str> = .None }
+priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.starts_with("/") { std.path.normalize(path) } else { std.path
+            .normalize("${std.sys.Fs.resolve(".")?}/$path") }
+}
+priv fn parse_command() -> Option<Arguments> needs { std.sys.Env, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let args = Arguments {}
+    let argv: Vec<str> = []
+    let i = 0u64
+    while std.sys.Env.arg(i) is .Some(arg) {
+        i += 1
+        if arg is "--help" | "-h" { return .None }
+        if arg == "--no-prep" { args.prep = false } else { argv.push(arg.clone()) }
+    }
+    i = 0
+    while i < argv.len() {
+        let arg = argv[i];
+        i += 1
+        match arg {
+            "--no-open" => args.open = false,
+            "--no-propose" => args.propose = false,
+            "--port" => {
+                let raw = if i < argv.len() { argv[i].clone() } else { "" };
+                i += 1
+                let port = std.text.parse_u64(raw) ?? 0
+                if raw.len() > 5 || !digits(raw) || port == 0 ||
+                    port > 65535 { fail problem("--port is not a port: $raw") }
+                args.port = port.to_u16()
+            },
+            "--first" => {
+                if i >= argv.len() ||
+                    argv[i]
+                    .starts_with("--") { fail problem("--first needs the name of a file, or the number in it\n$USAGE") }
+                args.first = .Some(argv[i].clone());
+                i += 1
+            },
+            _ => {
+                if arg.starts_with("--") { fail problem("unknown option $arg\n$USAGE") }
+                if args.folder != "" { fail problem("more than one episode folder\n$USAGE") }
+                args.folder = absolute(arg)?
+            },
+        }
+    }
+    if args.folder == "" { fail problem(USAGE) }
+    .Some(args)
+}
+priv fn config_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && dir.starts_with("/") { return std.path.join(dir, "yarpod") }
+    std.path.join(std.sys.Env.var("HOME") ?? "", ".config/yarpod")
+}
+priv fn state_dir(folder: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Env } fails { Failure,
+    std.sys.IoError } {
+    let local = std.path.join(folder, "yarpod")
+    // Check the actual mount and permissions, not just its Unix mode bits.
+    let nonce = try { std.sys.Random.bytes(12)? } catch {
+        e => fail problem(e.message())
+    }
+    let probe_path = "$local/.writable-${std.enc.hex_str(nonce.view_of())}"
+    let writable = try {
+        std.sys.Fs.make_dir_all(local)?
+        if !exclusive(probe_path, "")? { fail problem("$probe_path is already taken") }
+        true
+    } catch {
+        std.sys.IoError { kind: .Denied | .NotPermitted | .Other(30), .. } => false,
+        _ => ?
+    }
+    if writable {
+        std.sys.Fs.remove(probe_path)?;
+        return local
+    }
+    let home = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+    if home == "" { home = std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state") }
+    let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(folder)))
+    let name = std.path.file_name(folder) ?? ""
+    let dir = "$home/yarpod/$name-${hash[0..16]}"
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+priv fn base36(ms: u64) -> str {
+    let alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let n = ms;
+    let s = ""
+    while n > 0 {
+        let i = n % 36;
+        s = "${alphabet[i..i+1]}$s";
+        n /= 36
+    }
+    s
+}
+priv fn directory_options(args: Arguments) -> Options needs { std.sys.Env, std.sys.Random, std.sys.Process,
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { Failure, std.sys.IoError } {
+    let root = std.sys.Env.var("YELLING_AT_ROBOTS_LIBRARY") ?? ""
+    if root == "" { fail problem("no library: set YELLING_AT_ROBOTS_LIBRARY to the folder with the show's assets") }
+    let library = absolute(root)?
+    let episode = episode_of(args, library)?
+    let dir = state_dir(args.folder)?
+    let ui = std.path.normalize("${std.sys.Process.self_path()?}/../../ui")
+    let assets = if (std.path.parent(dir) ?? "") == args.folder { args.folder.clone() } else { "$dir/assets" }
+    // The initial event records the default decision as written, with id
+    // before kind. Parsed changes use their own field order (see parse).
+    let defaults = yarpod.core.default_decisions(episode).map { d => patch(obj([("id", json(d.id()))]), json(d)) }
+    let dirs = Dirs { ui, config: config_dir(), cache: "$dir/cache", final: "$dir/final", generated: "$dir/generated",
+        assets, library }
+    std.sys.Fs.make_dir_all(dirs.cache)?
+    let run = base36((std.sys.Clock.wall().ns / 1000000).to_u64())
+    Options { episode, dir, dirs, defaults, port: args.port, job_run: .Some(run), propose_on_first_open: args.propose,
+        instructions: yarpod.assist.proposer_path()? }
+}
+priv fn bind_port(first: u16) -> std.os.Fd needs { std.sys.Net } fails { Failure, std.sys.IoError } {
+    let last = std.num.min(first.to_u64() + 20, 65535u64)
+    for port in first.to_u64()..=last {
+        try { return std.sys.Net.listen(.localhost(port.to_u16()), .{})? } catch {
+            std.sys.IoError { kind: .Other(98) | .Other(48), .. } => continue,
+            _ => ?
+        }
+    }
+    fail problem("no free port from $first to $last")
+}
+priv fn size_line(size: Size) -> str {
+    let types = size.types.map { entry => "${entry.1} ${entry.0}" }
+    let suffix = if types.is_empty() { "" } else { " (${std.text.join(types,", ")})" }
+    "yarpod: event log: ${size.events} events, ${std.text.fmt_f64_fixed(size.bytes.to_f64()/1000.0,1)} KB$suffix"
+}

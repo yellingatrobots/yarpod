@@ -1,0 +1,58 @@
+namespace yarpod.server
+
+priv fn lasting_env() -> Vec<str> needs { std.sys.Env } fails { Failure } {
+    let env = try { yarpod.generate.without_comfy_key()? } catch {
+        e => fail problem(e.message)
+    }
+    let filtered: Vec<str> = []
+    for entry in env {
+        let .Ok(split) = try entry.find("=") else { continue }
+        let value = entry[split + 1..entry.len()]
+        if value.contains("/nix-shell.") {
+            let part = std.path.file_name(value) ?? ""
+            if part.starts_with("nix-shell.") && part.len() > 10 { continue }
+        }
+        filtered.push(entry.clone())
+    }
+    filtered
+}
+priv fn open_browser(url: str) needs { std.sys.Env, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let program = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
+    launch_browser(program, url)?
+}
+priv fn launch_browser(program: str, url: str) needs { std.sys.Env, std.sys.Process } fails { Failure,
+    std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = [url.clone()];
+    cmd.env = .Some(lasting_env()?);
+    cmd.timeout_ns = 11000000000
+    let child = try { std.sys.spawn_io(cmd, .{ stdin: .Null, stdout: .Null, stderr: .Null, own_group: false,
+            reset_sigpipe: true, detached: true })? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail problem("spawn $program ENOENT"),
+        _ => ?,
+    }
+    let done = try { child.wait_within(10000000000)? } catch {
+        e => {
+            std.sys.IoChild.abort(move child);
+            fail e
+        }
+    }
+    if done.is_some() {
+        let status = std.sys.IoChild.wait(move child)?
+        match status {
+            .Code(0) => return,
+            .Code(n) => fail problem("$program ended with $n"),
+            _ => fail problem("$program ended by signal")
+        }
+    }
+    // A long-lived opener owns the browser session. Do not reap or kill the
+    // browser when the editor closes.
+    let outcome = std.sys.IoChild.detach(move child)
+    match move outcome {
+        .Ok(_) => return,
+        .Err(std.sys.IoDetachError { child: owned, error }) => {
+            std.sys.IoChild.abort(move owned);
+            fail error
+        },
+    }
+}

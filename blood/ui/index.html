@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>yarpod · Yelling at Robots</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/ui/watch.css" />
+    <link rel="stylesheet" href="/ui/tools.css" />
+    <script type="module" src="/blood/host.js"></script>
+  </head>
+  <body>
+    <header>
+      <b class="logo"
+        ><svg width="31" height="30" viewBox="0 0 32 30" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M1 10h4v11H1zm6-6h4v22H7zm6 4h4v13h-4zm6-7h4v27h-4zm6 5h4v16h-4z"
+            transform="translate(3 0) skewX(-10)"
+          /></svg
+        >yarpod</b
+      >
+      <i></i><strong>Yelling at Robots</strong><small id="episode"></small>
+      <span class="grow"></span>
+      <nav aria-label="Workspace">
+        <button data-act="watch">Watch room</button><button data-act="review">Review board</button>
+      </nav>
+      <button class="step" data-act="undo" data-icon="undo" aria-label="Undo" disabled></button>
+      <button class="step" data-act="redo" data-icon="redo" aria-label="Redo" disabled></button>
+      <button data-act="script" data-icon="script">Script</button>
+      <button
+        data-act="help"
+        data-icon="keyboard"
+        title="Keyboard shortcuts (?)"
+        aria-label="Keyboard shortcuts"
+      ></button>
+      <i></i>
+      <button id="starting" aria-controls="proposals" aria-expanded="false" data-icon="magic">
+        <span>Starting point</span>
+      </button>
+      <button
+        id="art"
+        aria-controls="artwork"
+        aria-expanded="false"
+        title="The podcast cover and the video thumbnail"
+      >
+        Art
+      </button>
+      <button
+        id="notes"
+        aria-controls="shownotes"
+        aria-expanded="false"
+        title="The summary and the chapters that are published with the episode"
+      >
+        Notes
+      </button>
+      <button
+        id="learn"
+        aria-controls="lesson"
+        aria-expanded="false"
+        title="Learn from corrections and replay this episode"
+      >
+        Learn
+      </button>
+      <button id="jobs" aria-controls="tray" aria-expanded="false">
+        Jobs <span class="count">0</span>
+      </button>
+      <div id="ledger" title="Reserved against the episode ceiling"></div>
+      <button id="render" class="primary" title="Render the final and run podio master">
+        Render &amp; master
+      </button>
+      <button
+        id="save"
+        class="soft"
+        title="Copy what the finished episode uses to the library: bumpers, stills, cover, thumbnail and the master. It can be done again at any time."
+      >
+        Save episode
+      </button>
+    </header>
+    <div id="connection" hidden>
+      <div id="status" role="status"></div>
+      <button id="retry" class="primary" data-act="retry" aria-keyshortcuts="Y" hidden>
+        Try again <kbd>Y</kbd>
+      </button>
+    </div>
+    <section class="panel" id="proposals" hidden aria-label="Starting point">
+      <div class="heading">
+        <h2>Starting point</h2>
+        <span class="grow"></span
+        ><button data-act="dismiss" data-icon="close" aria-label="Close"></button>
+      </div>
+      <div class="panel-body">
+        <label for="note">Note for the proposer</label>
+        <textarea
+          id="note"
+          rows="2"
+          maxlength="20000"
+          placeholder="What should change this time?"
+        ></textarea>
+        <div class="row">
+          <small>Compare before applying.</small
+          ><button class="primary" id="propose">Run again</button>
+        </div>
+        <div id="runs"></div>
+        <div id="comparison"></div>
+      </div>
+    </section>
+    <section class="panel" id="artwork" aria-label="Art" hidden>
+      <div class="heading">
+        <h2>Art</h2>
+        <span class="grow"></span
+        ><button data-act="dismiss" data-icon="close" aria-label="Close"></button>
+      </div>
+      <div class="panel-body" id="art-parts"></div>
+    </section>
+    <section class="panel" id="shownotes" aria-label="Show notes" hidden>
+      <div class="heading">
+        <h2>Show notes</h2>
+        <span class="grow"></span
+        ><button data-act="dismiss" data-icon="close" aria-label="Close"></button>
+      </div>
+      <div class="panel-body">
+        <div class="row">
+          <button id="write-notes" class="primary"></button>
+          <button id="copy-notes" class="soft">Copy</button>
+          <span class="grow"></span><small>Save episode files them</small>
+        </div>
+        <p id="notes-stale" role="status" hidden>
+          What is said in the show has changed since these were written.
+          <button id="notes-fit">They still fit</button>
+        </p>
+        <p id="notes-message" role="status"></p>
+        <label for="notes-summary">Summary</label>
+        <textarea id="notes-summary" rows="9" maxlength="20000"></textarea>
+        <h3>Chapters</h3>
+        <ol id="notes-chapters"></ol>
+        <button id="add-chapter" class="soft">Add one at the playhead</button>
+      </div>
+    </section>
+    <section class="panel" id="lesson" aria-label="Learn" hidden>
+      <div class="heading">
+        <h2>Learn</h2>
+        <small id="draft"></small><span class="grow"></span>
+        <button data-act="dismiss" data-icon="close" aria-label="Close"></button>
+      </div>
+      <div class="panel-body" id="lesson-body"></div>
+      <div class="row">
+        <small id="lesson-status" role="status"></small>
+        <button id="dismiss-lesson">Dismiss</button>
+        <button class="primary" id="accept-lesson">Accept</button>
+      </div>
+    </section>
+    <section class="panel" id="tray" aria-label="Jobs" hidden>
+      <div class="heading">
+        <h2>Jobs</h2>
+        <span class="grow"></span
+        ><button data-act="dismiss" data-icon="close" aria-label="Close"></button>
+      </div>
+      <div id="job-list" class="panel-body"></div>
+    </section>
+    <section class="panel" id="picker" aria-label="Video models" hidden>
+      <div class="heading">
+        <h2>Video models</h2>
+        <span class="grow"></span>
+        <div id="length"></div>
+        <button data-act="dismiss" data-icon="close" aria-label="Close"></button>
+      </div>
+      <div id="models" class="panel-body"></div>
+      <div id="quote" class="row"></div>
+    </section>
+    <section class="panel" id="results" aria-label="Bake-off results" hidden>
+      <div class="heading">
+        <h2>Bake-off results</h2>
+        <span class="grow"></span
+        ><button id="replay" class="soft" data-icon="loop">Play together</button
+        ><button data-act="dismiss" data-icon="close" aria-label="Close"></button>
+      </div>
+      <div class="panel-body" id="comparisons"></div>
+    </section>
+    <div id="shelf">
+      <h1>Review board</h1>
+      <span class="count"></span><button data-act="add" data-icon="plus">Add</button
+      ><span class="grow"></span> <button data-act="previous" data-icon="left">Previous</button
+      ><button data-act="next" data-icon="right" class="soft">Next decision</button>
+    </div>
+    <section id="strip" aria-label="Decision filmstrip"></section>
+    <main>
+      <section id="program" aria-label="Preview">
+        <div class="stage">
+          <div id="monitor">
+            <video playsinline aria-label="Finished show" data-act="play"></video>
+            <div id="framing" hidden><img alt="" draggable="false" /></div>
+            <span id="bug">Loading…</span>
+            <button
+              id="adjust"
+              data-act="adjust"
+              title="Move and zoom the share in this clip, up to the edits beside it (P)"
+              hidden
+            >
+              <span>Adjust share</span> <kbd>P</kbd>
+            </button>
+            <span id="pass"></span><span id="problem" role="alert"></span>
+          </div>
+        </div>
+        <button id="captions" data-act="script" title="Open the script"></button>
+        <div class="transport">
+          <button
+            data-act="back"
+            data-icon="prev"
+            title="Previous frame (← or ,)"
+            aria-label="Previous frame"
+          ></button>
+          <button
+            data-act="play"
+            class="primary"
+            id="play"
+            title="Play or pause (Space)"
+            aria-label="Play or pause"
+          ></button>
+          <button
+            data-act="forward"
+            data-icon="next"
+            title="Next frame (→ or .)"
+            aria-label="Next frame"
+          ></button>
+          <div class="time"><span id="clock"></span> <small id="total"></small></div>
+          <span id="rate"></span><span class="grow"></span>
+          <button data-act="upcoming" class="upcoming" title="Inspect without seeking (N)"></button>
+          <button data-act="loop" class="primary" title="Loop this edit (R)"></button>
+          <button data-act="mute" title="Mute or unmute (M)" aria-label="Mute or unmute"></button>
+          <button
+            data-act="full"
+            data-icon="expand"
+            title="Full screen"
+            aria-label="Full screen"
+          ></button>
+        </div>
+        <div id="listening"></div>
+        <div id="timeline">
+          <div class="track-heads">
+            <details id="track-menu">
+              <summary>Tracks</summary>
+              <div>
+                <fieldset id="picture-tracks"><legend>Picture</legend></fieldset>
+                <fieldset id="sound-tracks"><legend>Sound</legend></fieldset>
+              </div>
+            </details>
+            <div id="track-labels"></div>
+          </div>
+          <div
+            id="scrub"
+            title="Scrub · Ctrl+wheel to zoom here · Shift+drag on Josh’s or Ian’s sound to mute it"
+          >
+            <div id="ruler">
+              <div id="ticks"></div>
+              <div id="flags"></div>
+            </div>
+            <div id="tracks"></div>
+            <div id="range" hidden></div>
+            <div id="edges"></div>
+            <div id="needle"></div>
+          </div>
+        </div>
+        <footer>
+          <button data-act="in" data-icon="markIn">In <kbd>I</kbd></button
+          ><button data-act="out" data-icon="markOut">Out <kbd>O</kbd></button>
+          <button data-act="cut" data-icon="cut" class="soft">Cut <kbd>X</kbd></button
+          ><button data-act="picture" data-icon="picture">Picture <kbd>P</kbd></button>
+          <button data-act="segment" data-icon="segment">Segment</button>
+          <span class="grow"></span>
+          <div class="zoom" role="group" aria-label="Timeline zoom">
+            <button data-act="zoom-out" title="Zoom out (-)" aria-label="Zoom out">−</button>
+            <button data-act="fit" title="Fit whole show (\)" aria-label="Fit whole show">
+              Fit
+            </button>
+            <button data-act="zoom-in" title="Zoom in (=)" aria-label="Zoom in">+</button>
+          </div>
+        </footer>
+      </section>
+      <aside id="rail">
+        <div class="heading">
+          <h2>Decisions</h2>
+          <span class="count"></span><span class="grow"></span
+          ><button data-act="add" data-icon="plus" class="soft">Add</button>
+        </div>
+        <div id="stack"></div>
+      </aside>
+      <aside id="script">
+        <div class="heading">
+          <h2>Script</h2>
+          <span class="grow"></span>
+          <button data-act="follow" data-icon="pin" class="on">Follow</button>
+          <button
+            data-act="script"
+            data-icon="close"
+            title="Close script (Esc)"
+            aria-label="Close script"
+          ></button>
+        </div>
+        <small
+          >Click a word to seek. Drag across words, then press X to cut.
+          <span id="bleep-help"></span
+        ></small>
+        <div id="words"></div>
+        <button data-act="upcoming" class="upcoming" title="Inspect without seeking (N)"></button>
+      </aside>
+    </main>
+    <button id="stop-take" hidden></button>
+    <div id="selection" hidden></div>
+    <div id="render-error" hidden>
+      <span role="alert"></span>
+      <button data-icon="close" aria-label="Dismiss render error"></button>
+    </div>
+    <div id="message" role="alert">Loading episode…</div>
+    <dialog id="help">
+      <div class="heading">
+        <h2>Keyboard shortcuts</h2>
+        <span class="grow"></span
+        ><button data-act="close" data-icon="close" aria-label="Close"></button>
+      </div>
+      <p>
+        The clock and waveforms follow the monitor. Marks, Stop and Start refer to the recording.
+        The show stops at Stop and resumes at Start. At a bumper the video plays between them. Move
+        both puts the segment at a new Start and takes its cut along. Each host’s audio is in frames
+        from Stop and Start: negative is earlier, positive is later. On a cut, move Start later
+        first to run on, or Stop earlier first to come in early. On a bumper, either can move on its
+        own. Position is how far into the slot the voice-over starts. All timings use 24 frames per
+        second. Use Tracks to show or hide picture and sound without changing playback. Click a
+        block to seek and inspect its decision.
+      </p>
+      <dl>
+        <dt>Space</dt>
+        <dd>Play / pause</dd>
+        <dt>J K L</dt>
+        <dd>Reverse scrub / pause / shuttle forward</dd>
+        <dt>← → , .</dt>
+        <dd>Step back / forward and hear one frame; hold to keep stepping</dd>
+        <dt>= - \</dt>
+        <dd>Zoom in / out / fit show. Ctrl+wheel zooms at the pointer.</dd>
+        <dt>I O</dt>
+        <dd>Mark in / out</dd>
+        <dt>X Delete Backspace</dt>
+        <dd>Cut the marked range with a cover</dd>
+        <dt>P</dt>
+        <dd>
+          Override the picture in the marked range. With nothing marked, on a screen share: adjust
+          it in this clip, up to the cut, bumper or segment on either side. Then drag it on the
+          monitor to move it, and zoom with the wheel.
+        </dd>
+        <dt>Q W</dt>
+        <dd>
+          Mute Josh / Ian in the marked range. Or hold Shift and drag over a breath or a noise on
+          his sound track. Nothing moves. Shift+click a muted stretch to unmute it; click it to set
+          its In and Out.
+        </dd>
+        <dt>N</dt>
+        <dd>Inspect up next without seeking</dd>
+        <dt>↑ ↓ [ ]</dt>
+        <dd>Previous / next decision</dd>
+        <dt>U C A Shift+K</dt>
+        <dd>
+          Uncut / cut only / around the join (A or Shift+K). On a bumper, U leaves out the whole
+          transition, C plays only what it removes and A previews it.
+        </dd>
+        <dt>1 2 Alt+1 Alt+2</dt>
+        <dd>Pick Stop / Start on a cut or bumper</dd>
+        <dt>3 4 Alt+3 Alt+4</dt>
+        <dd>Pick Josh audio · Stop / Start</dd>
+        <dt>5 6 Alt+5 Alt+6</dt>
+        <dd>Pick Ian audio · Stop / Start. For a later start, press 6 then Alt+→.</dd>
+        <dt>7 8 9 Alt+7 Alt+8 Alt+9</dt>
+        <dd>
+          Pick voice-over In / Out / Position. The highlighted row takes the arrows with Alt and E.
+        </dd>
+        <dt>T</dt>
+        <dd>
+          Switch within the picked Stop / Start pair or cycle through the three voice-over rows
+        </dd>
+        <dt>Alt+← Alt+→</dt>
+        <dd>
+          Move the picked edge or position one frame earlier / later; release to save. A move plays
+          nothing; a loop that runs goes on from the top.
+        </dd>
+        <dt>Alt+Shift+← Alt+Shift+→</dt>
+        <dd>Move the picked edge or position five frames earlier / later</dd>
+        <dt>E</dt>
+        <dd>Set the picked edge or position to the playhead</dd>
+        <dt>H</dt>
+        <dd>Put the sting here, in a bumper or while the selected segment’s music plays</dd>
+        <dt>R</dt>
+        <dd>Loop the current pass or selected edit</dd>
+        <dt>M</dt>
+        <dd>Mute / unmute</dd>
+        <dt>Ctrl+Z Ctrl+Shift+Z</dt>
+        <dd>Undo / redo your last edit (Cmd on a Mac)</dd>
+        <dt>V</dt>
+        <dd>Switch between the watch room and the review board</dd>
+        <dt>S</dt>
+        <dd>Toggle script</dd>
+        <dt>Y</dt>
+        <dd>Try the yarpod server again after automatic retries stop</dd>
+        <dt>Esc</dt>
+        <dd>Close Tracks, render error or panel, return to finished show or clear marks</dd>
+        <dt>?</dt>
+        <dd>Shortcuts</dd>
+      </dl>
+    </dialog>
+    <dialog id="large" aria-label="Large view">
+      <button aria-label="Close"><img alt="" /><video loop playsinline hidden></video></button>
+      <div>
+        <small></small><span class="style"></span
+        ><button class="like" title="Set Variety to what this still was made with">
+          More in this style</button
+        ><button
+          class="alter"
+          aria-expanded="false"
+          title="Say what to change in this still, or hide that again (A)"
+        >
+          Alter <kbd>A</kbd></button
+        ><button class="use primary"></button>
+        <form>
+          <textarea
+            rows="2"
+            maxlength="20000"
+            aria-label="What to change"
+            placeholder="What to change, such as: Add the title YELLING AT ROBOTS across the top"
+            required
+          ></textarea>
+          <label title="How many versions, each by its own agent"
+            >How many <input type="number" min="1" max="6" step="1" required
+          /></label>
+          <button class="soft" title="Make it with this changed; this still stays (Enter)">
+            Make it
+          </button>
+        </form>
+      </div>
+    </dialog>
+    <dialog id="add">
+      <div class="heading">
+        <h2>Add a decision</h2>
+        <span class="grow"></span
+        ><button data-act="close" data-icon="close" aria-label="Close"></button>
+      </div>
+      <button data-act="segment" data-icon="segment">Segment at playhead</button>
+      <button data-act="cut" data-icon="cut">Cut marked range</button>
+      <button data-act="picture" data-icon="picture">Picture override over marks</button>
+      <button data-act="coldOpen" data-icon="coldOpen">
+        Cold open over marks · start show at Out
+      </button>
+      <button data-act="opening" data-icon="opening">Opening credits</button>
+      <button data-act="closing" data-icon="closing">Closing slot</button>
+    </dialog>
+  </body>
+</html>

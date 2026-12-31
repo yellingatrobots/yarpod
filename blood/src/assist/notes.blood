@@ -1,0 +1,83 @@
+namespace yarpod.assist
+
+@derive(std.Json) pub struct WrittenNotes { pub summary: str, pub chapters: Vec<yarpod.core.Chapter>, pub heard: str,
+    pub log: Log }
+@derive(std.Json) priv struct Other { line: f64, title: str }
+@derive(std.Json) priv struct NotesAnswer { text: str, opening: str, segments: Vec<str>, others: Vec<Other> }
+priv struct Placed { out: i64, chapter: yarpod.core.Chapter }
+priv fn marked_segments(timeline: yarpod.core.Timeline, decisions: Vec<yarpod.core.Decision>) -> Vec<Placed>
+    fails { Failure } {
+    let segments: Vec<Placed> = []
+    for mark in timeline.markers {
+        if mark.kind != "segment" { continue }
+        let id = mark.decision
+        if decisions.find_index({ d => d.id() == id }) is .Some(i) && decisions[i] is .Segment(s) {
+            let chapter = yarpod.core.Chapter { title: s.title.clone(), segment: .Some(id.clone()), at: s.at }
+            segments.push(Placed { out: mark.out, chapter })
+        } else { fail problem("No segment $id") }
+    }
+    segments.sort_by_key { a => a.out }
+    segments
+}
+priv fn notes_prompt(frames: i64, segments: Vec<Placed>, turns: Vec<HeardTurn>) -> str fails { Failure } {
+    let lines: Vec<str> = ["Length: ${yarpod.core.chapter_clock(frames)}", "Segments (${segments.len()}):"]
+    for i in 0..segments.len() {
+        let segment = segments[i]
+        let name = line(segment.chapter.title)?
+        let label = if name.is_empty() { "(no title)" } else { name }
+        lines.push("${i+1} ${yarpod.core.chapter_clock(segment.out)} $label")
+    }
+    lines.push("")
+    lines.push("Transcript:")
+    for i in 0..turns.len() {
+        let said = turns[i]
+        lines.push("${i+1} ${yarpod.core.chapter_clock(said.at)} ${initial(said.turn.host)} ${spoken_text(said.turn)}")
+    }
+    std.text.join(lines, "\n")
+}
+priv fn chapters_of(answer: NotesAnswer, segments: Vec<Placed>, turns: Vec<HeardTurn>) -> Vec<yarpod.core.Chapter>
+    fails { Failure } {
+    if answer.segments.len() != segments.len() {
+        fail problem("The show notes name ${answer.segments.len()} segments, and there are ${segments.len()}")
+    }
+    let first = yarpod.core.Chapter { title: line(answer.opening)?, segment: .None, at: turns[0].turn.range.start }
+    let placed: Vec<Placed> = [Placed { out: 0, chapter: first }]
+    for i in 0..segments.len() {
+        let title = line(answer.segments[i])?
+        let item = segments[i].clone()
+        if !title.is_empty() { item.chapter.title = title }
+        placed.push(item)
+    }
+    // The owner's segment markers have priority; preserve the model's order
+    // when it proposes two other changes of subject less than 45 s apart.
+    for other in answer.others {
+        if other.line < 1.0 || other.line > turns.len().to_f64() { continue }
+        let turn = turns[other.line.to_u64() - 1]
+        let title = line(other.title)?
+        if title.is_empty() || placed.any({ p => (p.out - turn.at).abs() < 45 * 24 }) { continue }
+        let chapter = yarpod.core.Chapter { title, segment: .None, at: turn.turn.range.start }
+        placed.push(Placed { out: turn.at, chapter })
+    }
+    placed.sort_by_key { a => a.out }
+    let chapters: Vec<yarpod.core.Chapter> = []
+    for item in placed { chapters.push(item.chapter.clone()) }
+    chapters
+}
+pub fn write_notes(episode: yarpod.core.Episode, decisions: Vec<yarpod.core.Decision>,
+    choice: Option<str>) -> WrittenNotes
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock } fails { Failure,
+    std.sys.IoError } {
+    let runner = runner_for(.Notes, choice)?
+    let timeline = yarpod.core.derive(episode, decisions)
+    let turns = heard_turns(episode, timeline, yarpod.core.range(0, timeline.frames))
+    if turns.is_empty() { fail problem("No transcript to write show notes from") }
+    let segments = marked_segments(timeline, decisions)?
+    let prompt = Prompt { system: NOTES, user: notes_prompt(timeline.frames, segments, turns)? }
+    let other = schema([("line", integer_type()), ("title", string_type())])
+    let spec = schema([("text", string_type()), ("opening", string_type()), ("segments", array_of(string_type())),
+        ("others", array_of(other))])
+    let (answer, log) = ask<NotesAnswer>(.Notes, runner, prompt, spec)?
+    let summary = trim(answer.text)
+    if summary.is_empty() { fail problem("Empty summary in the show notes") }
+    .{ summary, chapters: chapters_of(answer, segments, turns)?, heard: said_key(turns), log }
+}

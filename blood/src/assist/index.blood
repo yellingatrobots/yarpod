@@ -1,0 +1,103 @@
+namespace yarpod.assist
+
+priv fn query(q: std.json.Value, op: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env,
+    std.sys.Random, std.tasks.Tasks, std.os.Libc } fails { Failure, std.sys.IoError } {
+    let value = field(q, "value")
+    let schema = field(q, "schema")
+    match op {
+        "assistPlain" => std.json.encode(plain_text(text(q, "text"))?),
+        "assistLine" => std.json.encode(line(text(q, "text"))?),
+        "assistField" => if value is .Str(v) { std.json.encode(model_field(text(q, "key"),
+                v)?) } else { value.encode() },
+        "assistObject" => object(value).encode(),
+        "assistSchema" => {
+            check_schema(schema)?;
+            "null"
+        },
+        "assistCheck" => {
+            check_answer(value, schema, field(q, "path").as_str() ?? "$")?;
+            "null"
+        },
+        "assistRun" => std.json.encode(run(decode(field(q, "name"))?, decode(field(q, "request"))?, field(q,
+            "still").as_str())?),
+        "assistProposalSchema" => proposal_schema().encode(),
+        "assistConversation" => std.json.encode(conversation(decode(field(q, "episode"))?)),
+        "assistCompact" => std.json.encode(compact(decode(field(q, "turns"))?)),
+        "assistSeconds" => std.json.encode(seconds(decode(field(q, "at"))?)),
+        "assistSnap" => std.json.encode(snap(decode(field(q, "talk"))?, decode(field(q, "at"))?)),
+        "assistBoundaries" => {
+            let talk = decode<Conversation>(field(q, "talk"))?
+            let points = decode<Vec<i64>>(field(q, "points"))?
+            let rows: Vec<Vec<f64>> = []
+            for at in points { rows.push([seconds(at), snap(talk, at).to_f64()]) }
+            std.json.encode(rows)
+        },
+        "assistRepair" => std.json.encode(repair(decode(field(q, "episode"))?, decode(field(q, "talk"))?,
+            decode(field(q, "draft"))?)?),
+        "assistHeard" => std.json.encode(heard_turns(decode(field(q, "episode"))?, decode(field(q, "timeline"))?,
+            decode(field(q, "span"))?)),
+        "assistKey" => std.json.encode(heard_key(decode(field(q, "episode"))?, decode(field(q, "timeline"))?)),
+        "assistSegment" => std.json.encode(segment_turns(decode(field(q, "episode"))?, decode(field(q, "decisions"))?,
+            text(q, "segmentId"))?),
+        _ => episode_query(q, op)?,
+    }
+}
+priv fn episode_query(q: std.json.Value, op: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs,
+    std.sys.Env, std.sys.Random, std.tasks.Tasks, std.os.Libc } fails { Failure, std.sys.IoError } {
+    let options = q.get("options") ?? record([])
+    let runner = field(options, "runner").as_str()
+    match op {
+        "assistInstructions" => std.json.encode(instructions(text(q, "name"))?),
+        "assistEdges" => std.json.encode(set_edges(std.sys.temp_dir(), decode(field(q, "talk"))?, decode(field(q,
+            "draft"))?, decode(field(q, "runner"))?)?),
+        "assistPropose" => std.json.encode(propose(decode(field(q, "episode"))?, decode(options)?, field(q,
+            "validate").as_bool() ?? false)?),
+        "assistNotes" => std.json.encode(write_notes(decode(field(q, "episode"))?, decode(field(q, "decisions"))?,
+            runner)?),
+        "assistSetup" => std.json.encode(setup_for(decode(field(q, "episode"))?, decode(field(q, "decisions"))?, text(q,
+            "segmentId"), runner)?),
+        "assistEnhance" => std.json.encode(enhance(text(q, "text"), text(q, "target"), decode(options)?)?),
+        "assistReadDecisions" => std.json.encode(read_decisions(text(q, "dir"), decode(field(q, "episode"))?)?),
+        "assistReadState" => std.json.encode(read_state(text(q, "dir"), decode(field(q, "episode"))?)?),
+        "assistApplied" => std.json.encode(applied_proposal(decode(field(q, "state"))?)?),
+        "assistNotesOf" => std.json.encode(notes_of(decode(field(q, "state"))?)),
+        "assistCorrections" => std.json.encode(corrections_of(decode(field(q, "state"))?, decode(field(q,
+            "episode"))?)?),
+        "assistDifferences" => std.json.encode(differences(decode(field(q, "from"))?, decode(field(q, "to"))?,
+            decode(field(q, "talk"))?)?),
+        "assistLineOps" => std.json.encode(line_ops(decode(field(q, "before"))?, decode(field(q, "after"))?)?),
+        "assistDiff" => std.json.encode(diff_of(text(q, "before"), text(q, "after"), field(q,
+            "name").as_str() ?? "proposer.md")?),
+        "assistScore" => std.json.encode(score_of(decode(field(q, "proposed"))?, decode(field(q, "accepted"))?)?),
+        "assistScoreLines" => std.json.encode(score_lines(decode(field(q, "score"))?)?),
+        "assistLesson" => std.json.encode(draft_lesson(decode(field(q, "corrections"))?, decode(field(q, "notes"))?,
+            text(q, "instructions"), runner)?),
+        "assistReplay" => std.json.encode(replay(decode(field(q, "episode"))?, decode(field(q, "accepted"))?, text(q,
+            "instructions"), runner, field(options, "standing").as_str())?),
+        "assistTable" => std.json.encode(table(decode(field(q, "decisions"))?)?),
+        "assistSaveProposal" => std.json.encode(save_proposal(text(q, "dir"), field(q, "proposal"))?),
+        "assistSaveDraft" => std.json.encode(save_draft(text(q, "dir"), decode(field(q, "review"))?)?),
+        "assistAcceptDraft" => {
+            accept_draft(text(q, "path"), text(q, "target"))?;
+            "null"
+        },
+        "assistFolders" => std.json.encode(folders(decode(field(q, "args"))?)?),
+        "assistMain" => {
+            let episodes: Vec<yarpod.core.Episode> = if q
+                .get_view("episodes") is .Some(items) { decode(items)? } else { [] }
+            std.json.encode(main(decode(field(q, "args"))?, episodes, field(q, "instructionsPath").as_str(), field(q,
+                "validate").as_bool() ?? true)?)
+        },
+        _ => fail problem("unknown assist operation $op"),
+    }
+}
+pub fn respond(q: std.json.Value, op: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env,
+    std.sys.Random, std.tasks.Tasks, std.os.Libc } {
+    try {
+        let result = query(q, op)?
+        "{\"ok\":$result}"
+    } catch {
+        Failure { error, message } => std.json.encode(Failure { error, message }),
+        std.sys.IoError { path, kind } => std.json.encode(io_problem(std.sys.io(kind, path), "open")),
+    }
+}

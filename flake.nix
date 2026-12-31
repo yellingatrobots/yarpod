@@ -12,33 +12,19 @@
         "aarch64-darwin"
       ];
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      toolchain = pkgs: rec {
+        compiler = pkgs.callPackage ./nix/blood.nix { };
+        cache = pkgs.callPackage ./nix/packages.nix { inherit compiler; };
+      };
     in
     {
-      # The command: Node runs the sources as they are, so the package is the
-      # sources and a launcher. Node and ffmpeg come from here; podio, the
-      # model runners and the browser opener come from the caller's PATH.
       packages = forEachSystem (pkgs: {
-        default = pkgs.writeShellApplication {
-          name = "yarpod";
-          runtimeInputs = with pkgs; [
-            nodejs_24
-            ffmpeg
-          ];
-          text =
-            let
-              source = nixpkgs.lib.fileset.toSource {
-                root = ./.;
-                fileset = nixpkgs.lib.fileset.unions [
-                  ./src
-                  ./package.json # "type": "module"
-                ];
-              };
-            in
-            ''
-              exec node ${source}/src/server/main.ts "$@"
-            '';
-          meta.description = "The editor for the Yelling at Robots podcast";
-        };
+        default = pkgs.callPackage ./nix/yarpod.nix (toolchain pkgs // { tests = false; });
+      });
+
+      checks = forEachSystem (pkgs: {
+        editor = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        blood = pkgs.callPackage ./nix/yarpod.nix (toolchain pkgs // { tests = true; });
       });
 
       apps = forEachSystem (pkgs: {
@@ -49,18 +35,29 @@
         };
       });
 
-      devShells = forEachSystem (pkgs: {
-        default = pkgs.mkShell {
-          packages = with pkgs; [
-            nodejs_24
-            pnpm
-            typescript # tsc, for the type check only: Node runs the sources as they are
-            oxlint
-            tsgolint # oxlint --type-aware needs it on PATH
-            prettier
-            ffmpeg # the render engine
-          ];
-        };
-      });
+      devShells = forEachSystem (
+        pkgs:
+        let
+          inherit (toolchain pkgs) compiler;
+        in
+        {
+          # Use Blood's clang, not the shell's host-only C hardening flags on Wasm.
+          default = pkgs.mkShellNoCC {
+            BLOOD = "blood"; # blood/ui/build
+            packages = with pkgs; [
+              compiler
+              llvmPackages_21.lld
+              ffmpeg
+              # The reference program and the differential judges only.
+              nodejs_24
+              pnpm
+              typescript
+              oxlint
+              tsgolint
+              prettier
+            ];
+          };
+        }
+      );
     };
 }

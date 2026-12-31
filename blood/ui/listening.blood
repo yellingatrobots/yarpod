@@ -1,0 +1,217 @@
+namespace editor
+
+// A pass uses a second projection, never a speculative edit to the show.
+// A late /without response cannot start after pause, selection or revision.
+@derive(std.Json) struct Restored { revision: i64, timeline: yarpod.core.Timeline }
+@derive(Copy) struct Pass { source: yarpod.core.Range, edges: Option<yarpod.core.Range>, span: yarpod.core.Range,
+    take: bool = false }
+fn Editor.screen(a: Editor) -> Option<view State> {
+    if a.restored is .Some(r) { return .Some(r) }
+    if a.state is .Some(s) { return .Some(s) }
+    .None
+}
+fn Editor.output(a: Editor, s: State,
+    at: i64) -> i64 { if a.restored is .Some(r) { r.output(at) } else { s.output(at) } }
+fn Editor.stop_wait(mut a: Editor) {
+    a.pass_id += 1;
+    a.waiting = ""
+}
+fn Editor.clear_pass(mut a: Editor, mut asks: Vec<web.Ask>) {
+    a.stop_wait()
+    if a.listening.is_some() {
+        a.player.pause(mut asks);
+        a.player.pass = .None;
+        a.player.looping = false
+    }
+    a.listening = .None;
+    a.mode = ""
+}
+// Restart only a running loop on the decision still selected. A paused loop
+// is left ready on the finished show; a one-shot pass ends with the edit.
+fn Editor.revise(mut a: Editor, old: State, next: State, p: yarpod.core.Place, kept: bool, mut asks: Vec<web.Ask>) {
+    let mode = a.mode.clone();
+    let running = a.player.rate != 0;
+    let repeat = kept && a.player.looping
+    a.clear_pass(mut asks)
+    if a.restored.take() is .Some(screen) {
+        a.player.replace(mut asks, screen, next);
+        a.player.without = ""
+    }
+    else { a.player.replace(mut asks, old, next) }
+    a.player.pass = .None;
+    a.player.looping = false
+    if !repeat { return }
+    let .Some(d) = next.decision(a.current) else { return }
+    if running && mode != "" {
+        let heard = slotted(d) is .Some(slot) && (slot.video.is_some() || slot.voice_over.is_some())
+        if (mode == "transition" && heard) || (mode != "transition" && join_of(d).is_some()) {
+            a.listen(next, p, mut asks, mode, true);
+            return
+        }
+    }
+    if span(next, d, p.preferences) is .Some(r) {
+        if running { a.player.audition(mut asks, r, next.timeline.frames, .Loop) }
+        else {
+            a.player.pass = .Some(r);
+            a.player.looping = true
+        }
+    }
+}
+fn Editor.hear(mut a: Editor, s: State, mut asks: Vec<web.Ask>, r: yarpod.core.Range) {
+    a.leave(s, mut asks);
+    a.player.audition(mut asks, r, s.timeline.frames, .Continue)
+}
+fn Editor.leave(mut a: Editor, s: State, mut asks: Vec<web.Ask>) {
+    if a.waiting == "" && a.listening.is_none() { return }
+    a.clear_pass(mut asks)
+    if a.restored.take() is .Some(old) {
+        a.player.replace(mut asks, old, s);
+        a.player.without = "";
+        a.reproject = true
+    }
+    if a.automatic { a.viewport = fit(s.timeline.frames) } else { a.viewport = a.viewport.reveal(s.timeline.frames,
+            a.player.out) }
+}
+fn Editor.seek(mut a: Editor, s: State, mut asks: Vec<web.Ask>, out: i64) {
+    a.stop_wait()
+    let frames = if a.restored is .Some(r) { r.timeline.frames } else { s.timeline.frames }
+    a.player.seek(mut asks, out, frames)
+    if a.listening is .Some(pass) && pass.span.contains(a.player.out) { a.player.pass = .Some(pass.span) }
+    else { a.leave(s, mut asks) }
+}
+fn Editor.listen(mut a: Editor, s: State, p: yarpod.core.Place, mut asks: Vec<web.Ask>, requested: str, repeat: bool) {
+    let .Some(d) = s.decision(a.current) else {
+        a.notify(mut asks, "Select a cut first.");
+        return
+    }
+    let transition = requested == "transition" || (requested == "around" && d is .Segment(slot) &&
+        slot.slot.video.is_some())
+    let mode = if transition { "transition" } else { requested.clone() }
+    if !transition && join_of(d).is_none() {
+        a.notify(mut asks, "Select a cut first.");
+        return
+    }
+    if mode == "only" && join_of(d) is .Some(cut) && cut.range.is_empty() {
+        a.notify(mut asks, "No frames removed.");
+        return
+    }
+    a.stop_wait();
+    a.player.pause(mut asks)
+    if mode is "uncut" | "only" && a.restored.is_none() {
+        a.waiting = mode;
+        a.repeat_pass = repeat
+        request(mut asks, "/api/without/${encoded(a.current)}", "restored:${a.pass_id}");
+        return
+    }
+    if mode is "around" | "transition" { a.leave(s, mut asks) }
+    a.start_pass(s, p, mut asks, mode, repeat)
+}
+fn Editor.restoration(mut a: Editor, mut asks: Vec<web.Ask>, move restored: Restored) {
+    let .Some(s) = a.state.take() else { return };
+    let .Some(p) = a.place.take() else {
+        assert false;
+        return
+    }
+    let mode = std.mem.take(mut a.waiting)
+    if restored.revision != s.revision { a.notify(mut asks, "The show changed. Play this cut again.") }
+    else {
+        let cuts = s.decisions.filter { d => d.id() != a.current }
+        let next = State { revision: s.revision, episode: s.episode.clone(), decisions: cuts,
+            timeline: restored.timeline, undo: s.undo.clone(), history: s.history.clone() }
+        a.player.replace(mut asks, s, next);
+        a.player.without = a.current.clone()
+        a.restored = .Some(move next)
+        a.start_pass(s, p, mut asks, mode, a.repeat_pass)
+    }
+    a.state = .Some(move s);
+    a.place = .Some(move p);
+    a.redraw(mut asks, true)
+}
+// On the show both sides meet. In the restored picture the two sides
+// surround only the removed frames, not a bumper exactly at Start.
+fn cut_edges(s: State, cut: yarpod.core.Cut, restored: bool) -> Option<yarpod.core.Range> {
+    if restored {
+        let start = s.output(cut.range.start)
+        return .Some(yarpod.core.range(start, start + cut.range.length()))
+    }
+    let join = s.marker(cut.base.id)?
+    .Some(yarpod.core.range(join, join))
+}
+fn cut_pass(edges: yarpod.core.Range, frames: i64, mode: str, roll: yarpod.core.Roll) -> yarpod.core.Range {
+    if mode == "only" { return edges }
+    yarpod.core.range(std.num.max(0, edges.start - (roll.before * 24.0).round().to_i64()), std.num.min(frames,
+        edges.end + (roll.after * 24.0).round().to_i64()))
+}
+fn Editor.start_pass(mut a: Editor, s: State, p: yarpod.core.Place, mut asks: Vec<web.Ask>, mode: str, repeat: bool) {
+    let .Some(d) = s.decision(a.current) else { return }
+    let frames = if a.restored is .Some(screen) { screen.timeline.frames } else { s.timeline.frames }
+    let pass: Pass = if mode == "transition" {
+        if d is .Segment(x) && x.slot.video.is_none() {
+            a.notify(mut asks, "Add a video to hear this voice-over in the show.");
+            return
+        }
+        let .Some(slot) = slotted(d) else { return }
+        let source = if slot.voice_over is .Some(take) { take.range } else if join_of(d) is .Some(c) { c.range } else {
+            return }
+        let .Some(r) = span(s, d, p.preferences) else {
+            a.notify(mut asks, "The slot has no frames in the show.");
+            return
+        }
+        .{ source, span: r, edges: .None, take: slot.voice_over.is_some() }
+    } else {
+        let .Some(cut) = join_of(d) else { return }
+        let roll = if d is .Cut(_) { p.preferences.cut_roll } else { p.preferences.transition_roll }
+        let pair = if a.restored is .Some(screen) { cut_edges(screen, cut, true) } else { cut_edges(s, cut, false) }
+        let .Some(edges) = pair else {
+            a.notify(mut asks, "This cut is not in the show.");
+            return
+        }
+        let r = cut_pass(edges, frames, mode, roll)
+        .{ source: cut.range, edges: .Some(edges), span: r }
+    }
+    if a.automatic { a.viewport = focus(pass.span, frames) }
+    else if a.viewport.span == s.timeline.frames.to_f64() { a.viewport = fit(frames) }
+    else { a.viewport = a.viewport.reveal(frames, pass.span.start) }
+    a.mode = mode.clone();
+    a.listening = .Some(pass);
+    a.player.audition(mut asks, pass.span, frames, if repeat { .Loop } else { .Stop })
+}
+fn edge_line(x: f64, label: str) -> str {
+    if x < 0.0 || x > 1.0 { return "" }
+    let flip = if x > 0.9 { "flip" } else { "" }
+    "<b style='left:${num(x*100.0)}%' class='$flip'><span>$label</span></b>"
+}
+fn edges(v: Viewport, r: yarpod.core.Range) -> str {
+    let start = v.position(r.start.to_f64());
+    let end = v.position(r.end.to_f64())
+    if start == end { return edge_line(start, "Stop · Start") }
+    let left = std.num.max(0.0, start);
+    let width = std.num.max(0.0, std.num.min(1.0, end) - left)
+    let shade = if width > 0.0 { "<i style='left:${num(left*100.0)}%;width:${num(width*100.0)}%'></i>" } else { "" }
+    "$shade${edge_line(start,"Stop")}${edge_line(end,"Start")}"
+}
+fn Editor.draw_pass(a: Editor, mut nodes: Vec<web.Node>) {
+    let body = "";
+    let title = "";
+    let band = ""
+    if a.listening is .Some(pass) {
+        let name = match a.mode {
+            "transition" => "Transition",
+            "uncut" => "Uncut",
+            "only" => "Cut only",
+            _ => "Around join"
+        }
+        let clock = if pass.take { "Take" } else { "Source" }
+        let from = if pass.take { "In" } else { "Stop" };
+        let to = if pass.take { "Out" } else { "Start" }
+        let timings = "$from ${tc(pass.source.start)} · $to ${tc(pass.source.end)}"
+        title = "$name · $timings"
+        body =
+            "<b>$name</b><span>$clock · $timings</span><button data-act='leave' title='Return to finished show (Esc)'>Show <kbd>Esc</kbd>${icon("close")}</button>"
+        if pass.edges is .Some(r) { band = edges(a.viewport, r) }
+    }
+    nodes.push(text("#pass", title));
+    nodes.push(html("#listening", body));
+    nodes.push(html("#edges", band))
+    nodes.push(attr("#monitor video", "aria-label", if title == "" { "Finished show" } else { title }))
+}

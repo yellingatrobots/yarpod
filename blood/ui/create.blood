@@ -1,0 +1,202 @@
+namespace editor
+
+// UUID allocation is a browser effect. The intended source ranges are fixed
+// when the action begins, not when allocation or an earlier save completes.
+struct Creation { kind: str, ranges: Vec<yarpod.core.Range> = [], ids: Vec<str> = [], count: u64 = 1 }
+fn Editor.enqueue(mut a: Editor, mut asks: Vec<web.Ask>, move c: Creation) {
+    a.creating.push(move c)
+    if a.creating.len() == 1 { ask(mut asks, "uuid", "null", "allocated") }
+}
+fn Editor.mute(mut a: Editor, mut asks: Vec<web.Ask>, h: yarpod.core.Host, move ranges: Vec<yarpod.core.Range>) {
+    if ranges.is_empty() {
+        a.notify(mut asks, "${host(h)} is not heard there.");
+        return
+    }
+    let count = ranges.len()
+    a.enqueue(mut asks, Creation { kind: "mute-${label(h)}", ranges, count })
+}
+fn Editor.mute_marked(mut editor: Editor, mut place: yarpod.core.Place, mut asks: Vec<web.Ask>,
+    speaker: yarpod.core.Host) {
+    let .Some(range) = marked(place) else {
+        editor.notify(mut asks, "Mark a range with I and O, or hold Shift and drag over ${host(speaker)}’s sound.")
+        return
+    }
+    editor.mark(mut place, mut asks, .None)
+    editor.mute(mut asks, speaker, [range])
+}
+fn Editor.create(mut a: Editor, s: State, mut p: yarpod.core.Place, mut asks: Vec<web.Ask>, kind: str) {
+    if kind is "mute-josh" | "mute-ian" {
+        a.mute_marked(mut p, mut asks, if kind == "mute-josh" { .Josh } else { .Ian })
+        return
+    }
+    if kind is "opening" | "closing" {
+        if s.decisions.find({ d => d.kind() == kind }) is .Some(d) {
+            a.select(s, mut p, mut asks, d.id().to_owned(), kind == "opening");
+            return
+        }
+        a.enqueue(mut asks, Creation { kind: kind.clone() });
+        return
+    }
+    if kind == "segment" || kind == "adjust" || (kind == "picture" && marked(p).is_none()) {
+        let .Some(at) = s.source(a.player.out) else {
+            a.notify(mut asks, "This frame is not part of the recording. Move to a host shot.");
+            return
+        }
+        if kind == "segment" {
+            a.enqueue(mut asks, Creation { kind: "segment", ranges: [yarpod.core.range(at, at)] });
+            return
+        }
+        let .Some(clip) = yarpod.core.clip_at(s.decisions, at) else {
+            a.notify(mut asks, "The show does not play this frame.");
+            return
+        }
+        let range = clip.cell
+        if s.decisions.find({ d => d is .Picture(x) && x.range.contains(at) }) is .Some(.Picture(x)) {
+            if !(x.layout is .Share(_)) || yarpod.core.clips_in(s.decisions, x) < 2 {
+                a.select(s, mut p, mut asks, x.base.id, false);
+                return
+            }
+            range = yarpod.core.part_for_clip(s.decisions, x, at)
+        } else {
+            let .Some(share) = recording(s).find({ b => b.range.contains(at) && b.layout is .Share(_) }) else {
+                a.notify(mut asks, "Mark a range with I and O, or move the playhead onto a screen share.");
+                return
+            }
+            range = range.intersect(share.range) ?? range
+            for d in s.decisions { if d is .Picture(x) {
+                    if x.range.end <= at { range.start = std.num.max(range.start,
+                            x.range.end) } else { range.end = std.num.min(range.end, x.range.start) }
+                } }
+        }
+        a.player.pause(mut asks);
+        a.picture(mut asks, s, range);
+        return
+    }
+    let .Some(r) = marked(p) else {
+        a.notify(mut asks, "Mark a range with I and O, or drag across words in the script.");
+        return
+    }
+    if kind == "picture" { a.picture(mut asks, s, r) } else { a.enqueue(mut asks, Creation { kind: kind.clone(),
+            ranges: [r] }) }
+}
+fn Editor.picture(mut a: Editor, mut asks: Vec<web.Ask>, s: State, r: yarpod.core.Range) {
+    let splits = s.decisions.any({ d => d is .Picture(p) && p.range.start < r.start && p.range.end > r.end })
+    a.enqueue(mut asks, Creation { kind: "picture", count: if splits { 2u64 } else { 1u64 }, ranges: [r] })
+}
+struct ShareAt { layout: yarpod.core.ShareLayout, covers: Option<bool> }
+fn shown(s: State, at: i64) -> Option<ShareAt> {
+    for d in s.decisions {
+        if d is .Picture(p) && p.range.contains(at) {
+            if p.layout is .Share(x) { return .Some(.{ layout: x.clone(), covers: p.covers }) }
+            return .None
+        }
+    }
+    for b in recording(s) { if b.range.contains(at) && b.layout is .Share(x) { return .Some(.{ layout: x.clone(),
+                covers: .Some(true) }) } }
+    .None
+}
+fn Editor.allocated(mut a: Editor, mut asks: Vec<web.Ask>, id: str) {
+    if a.creating.is_empty() { return }
+    if id != "" { a.creating[0].ids.push(id.clone()) }
+    if a.creating[0].ids.len() < a.creating[0].count {
+        ask(mut asks, "uuid", "null", "allocated");
+        return
+    }
+    if a.saving { return }
+    let .Some(c) = a.creating.try_remove(0) else {
+        assert false;
+        return
+    }
+    let .Some(s) = a.state.take() else {
+        assert false;
+        return
+    }
+    a.make(s, c, mut asks)
+    a.state = .Some(move s)
+    if !a.creating.is_empty() { ask(mut asks, "uuid", "null", "allocated") }
+}
+fn mute_ops(ds: Vec<yarpod.core.Decision>, h: yarpod.core.Host, ranges: [yarpod.core.Range], ids: [str]) -> Vec<Op> {
+    let now = ds.clone();
+    let ops: Vec<Op> = []
+    for i in 0..ranges.len() {
+        let asked = yarpod.core.Mute { base: .{ id: ids[i].clone() }, range: ranges[i], host: h }
+        let change = yarpod.core.joined_mute(now, asked)
+        for id in change.gone {
+            ops.push(.Remove(id.clone()));
+            now.retain { x => x.id() != id }
+        }
+        now.push(change.mute.clone());
+        ops.push(.Put(change.mute))
+    }
+    ops
+}
+fn cold_open(state: State, move base: yarpod.core.Base, range: yarpod.core.Range,
+    mut ops: Vec<Op>) -> yarpod.core.Decision {
+    for decision in state.decisions {
+        if decision is .ColdOpen(existing) { base.id = existing.base.id.clone() }
+        if decision is .Show(current) {
+            let show = current.clone()
+            show.range.start = range.end
+            ops.push(.Put(.Show(show)))
+        }
+    }
+    .ColdOpen(.{ base, range })
+}
+fn Editor.make(mut a: Editor, s: State, c: Creation, mut asks: Vec<web.Ask>) {
+    let base = yarpod.core.Base { id: c.ids[0].clone() }
+    let ops: Vec<Op> = []
+    if c.kind.starts_with("mute-") {
+        let h: yarpod.core.Host = if c.kind == "mute-josh" { .Josh } else { .Ian }
+        ops = mute_ops(s.decisions, h, c.ranges, c.ids)
+        let frames = 0i64;
+        for r in c.ranges { frames += r.length() }
+        a.commit(s, mut asks, ops, "", "${host(h)} muted for ${seconds(frames,2)}s.", true);
+        return
+    }
+    let d: yarpod.core.Decision = match c.kind {
+        "opening" => yarpod.core.default_opening(base.id),
+        "closing" => .Closing(.{ base, slot: yarpod.core.empty_slot() }),
+        "segment" => {
+            let at = yarpod.core.out_of_cuts(s.decisions, c.ranges[0].start)
+            .Segment(.{ base, at, stop: at, title: "New segment", slot: yarpod.core.empty_slot(),
+                audio: yarpod.core.default_cut_audio() })
+        },
+        "coldOpen" => cold_open(s, move base, c.ranges[0], mut ops),
+        "cut" | "picture" => {
+            let range = c.ranges[0];
+            let .Some(turns) = a.turns else {
+                assert false;
+                return
+            }
+            let cover = cover_for(turns, range.start)
+            if c.kind == "cut" {
+                let cut = yarpod.core.Cut { base, range, cover: .Some(cover), certainty: .Certain,
+                    audio: yarpod.core.default_cut_audio() }
+                a.commit(s, mut asks, cut_ops(s, cut), cut.base.id);
+                return
+            }
+            let picture = yarpod.core.Picture { base, range, layout: .Single(cover.before.host) }
+            if shown(s, range.start) is .Some(first) && shown(s, range.end - 1) is .Some(last) &&
+                first.layout.share == last.layout.share && s.episode.parts.any({ p => p.offset <= range.start &&
+                    range.end <= p.offset + p.frames }) {
+                picture.layout = .Share(first.layout);
+                picture.covers = first.covers
+            }
+            let split = s.decisions.any({ d => d is .Picture(p) && p.range.start < range.start &&
+                    p.range.end > range.end })
+            if split && c.ids.len() < 2 {
+                a.notify(mut asks, "The show changed. Mark the picture again.");
+                return
+            }
+            ops = picture_ops(yarpod.core.picture_makes_way(s.decisions, picture, { => c.ids[1].clone() }))
+            .Picture(picture)
+        },
+        _ => {
+            assert false;
+            return
+        },
+    }
+    let id = d.id().to_owned();
+    ops.push(.Put(move d));
+    a.commit(s, mut asks, ops, id)
+}

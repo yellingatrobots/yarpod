@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# This is a Wasm import, not a linker flag for native tests.
+exec "${WASM_LD:-wasm-ld}" --allow-undefined-file="${0%/*}/imports" "$@"

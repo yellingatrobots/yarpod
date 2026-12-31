@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Build both editor targets and every test-only entry point in nix develop.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+B=${BLOOD:-blood}
+mkdir -p out
+"$B" check --offline
+"$B" test --offline
+"$B" lint
+native=(--offline --release)
+wasm=(--offline --release --target wasm32-unknown-unknown --emit cdylib)
+"$B" build yarpod.main "${native[@]}" -o out/yarpod
+"$B" build yarpod.generate.main "${native[@]}" -o out/generate-fixture
+"$B" build yarpod.server.main "${native[@]}" -o out/server-fixture
+"$B" build yarpod "${wasm[@]}" -o out/core.wasm
+BLOOD="$B" ui/build
+BLOOD_WASM_LD="$PWD/ui/wasm-ld" "$B" build stage "${wasm[@]}" -o out/stage.wasm

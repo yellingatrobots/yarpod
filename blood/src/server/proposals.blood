@@ -1,0 +1,171 @@
+namespace yarpod.server
+
+// A stored proposal need not fit this recording any more. Keep the unparsed
+// decisions only until the same validation and trimming as a saved edit.
+priv struct ProposalData { note: str, runner: str, created_at: str, raw: Vec<std.json.Value> }
+priv struct Proposal {
+    note: str, runner: str, created_at: str, cuts: u64, segments: u64,
+    decisions: Decisions, timeline: yarpod.core.Timeline,
+}
+priv fn proposal_numbers(app: App) -> Vec<i64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let numbers: Vec<i64> = []
+    for event in app.store.events {
+        if event.kind != "proposal-made" { continue }
+        if field(event.fields, "n").as_i64() is .Some(id) && !numbers.contains(id) { numbers.push(id) }
+    }
+    let files: Vec<std.sys.DirEntry> = try { std.sys.Fs.list("${app.store.dir}/proposals")? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => [],
+        _ => ?
+    }
+    for file in files {
+        if !file.name.ends_with(".json") || file.name.starts_with("0") { continue }
+        let base = file.name[0..file.name.len() - 5].clone()
+        if !digits(base) { continue }
+        let id = (std.text.parse_u64(base) ?? 0).to_i64()
+        if !numbers.contains(id) { numbers.push(id) }
+    }
+    numbers.sort()
+    numbers
+}
+priv fn proposal_data(app: App, id: i64) -> ProposalData needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    for event in app.store.events {
+        if event.kind != "proposal-made" || number(event.fields, "n") != id { continue }
+        for key in ["note", "runner", "createdAt"] {
+            if !field(event.fields, key).is_str() {
+                fail problem("the event log, line ${event.line}: a proposal without its note, runner or time")
+            }
+        }
+        return .{ note: text(event.fields, "note"), runner: text(event.fields, "runner"),
+            created_at: text(event.fields, "createdAt"), raw: decode(field(event.fields, "decisions"))? }
+    }
+    let path = "${app.store.dir}/proposals/$id.json"
+    let .Some(raw) = read_if_present(path)? else { fail reject(404, "there is no proposal $id") }
+    let file = try { std.json.Value.parse_bytes(raw)? } catch {
+        error => fail problem("$path is not JSON: ${error.format()}")
+    }
+    if !has(file, "decisions") { fail problem("$path holds no decisions") }
+    let runner = field(file, "runner").as_str() ?? field(field(file, "log"), "runner").as_str() ?? "unknown"
+    let created_at = field(file, "createdAt").as_str() ?? {
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        iso(stat.modified.ns / 1000000)
+    }
+    .{ note: text(file, "note"), runner, created_at, raw: decode(field(file, "decisions"))? }
+}
+priv fn proposal_of(mut app: App, id: i64) -> Proposal needs { http.Client, std.sys.Fs } fails { Failure,
+    std.sys.IoError } {
+    if (try app.proposals.get(id)) is .Ok(known) { return known }
+    let data = proposal_data(app, id)?
+    let decisions = try { parse(app.options, data.raw)? } catch {
+        error => {
+            let refusal = reject(422, "proposal $id does not fit the episode: ${error.message}")
+            let trimmed = trim_to_episode(data.raw, app.options.episode.frames)
+            if trimmed.trims.is_empty() { fail refusal }
+            try { parse(app.options, trimmed.decisions)? } catch {
+                Failure { .. } => fail refusal
+            }
+        }
+    }
+    let timeline = derive(app.options, decisions)?
+    let cuts = decisions.items.count { decision => decision is .Cut(_) }
+    let segments = decisions.items.count { decision => decision is .Segment(_) }
+    let proposal = Proposal { note: data.note, runner: data.runner, created_at: data.created_at,
+        decisions, timeline, cuts, segments }
+    app.proposals.insert(id, proposal.clone())
+    proposal
+}
+priv fn proposal_list(mut app: App) -> std.json.Value needs { http.Client, std.sys.Fs } fails { Failure,
+    std.sys.IoError } {
+    let list: Vec<std.json.Value> = []
+    for id in proposal_numbers(app)? {
+        let proposal = proposal_of(mut app, id)?
+        list.push(obj([("n", json(id)), ("note", json(proposal.note)), ("runner", json(proposal.runner)),
+            ("createdAt", json(proposal.created_at)), ("frames", json(proposal.timeline.frames)),
+            ("cuts", json(proposal.cuts)), ("segments", json(proposal.segments))]))
+    }
+    json(list)
+}
+priv fn apply_proposal(mut app: App, id: i64, revision: i64, automatic: bool) -> std.json.Value needs { http.Client,
+    std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let proposal = proposal_of(mut app, id)?
+    if automatic && revision != app.store.revision {
+        let previous = decisions_at(app, revision)?
+        if !same_except_owners(previous.items, app.decisions.items) { require_revision(app, revision)? }
+    } else { require_revision(app, revision)? }
+    let kept = carry(app.decisions.items, proposal.decisions.items, slots_used(app, 0)?)
+    let ops: Vec<yarpod.core.DecisionOp> = []
+    for decision in app.decisions.items { ops.push(.Remove(decision.id().to_owned())) }
+    for decision in kept.decisions { ops.push(.Put(decision_json(decision))) }
+    let by = obj([("proposal", json(id)), ("carried", json(kept.slots))])
+    let current = mutate(mut app, ops, by, false)?
+    let applied = obj([("type", .Str("proposal-applied")), ("proposal", json(id)), ("revision",
+            json(app.store.revision))])
+    app.store.record([applied])?
+    current
+}
+priv fn proposal_route(mut app: App, path: str, request: http.Request) -> std.json.Value needs { http.Client,
+    std.sys.Fs,
+    std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    if path == "/api/proposals" { return proposal_list(mut app)? }
+    let parts = path.split("/")
+    let id = (std.text.parse_u64(parts[3]) ?? 0).to_i64()
+    if parts.len() == 5 { return apply_proposal(mut app, id, revision_of(body(request, false)?)?, false)? }
+    let proposal = proposal_of(mut app, id)?
+    obj([("n", json(id)), ("note", json(proposal.note)), ("decisions", json(proposal.decisions.wire)),
+        ("timeline", json(proposal.timeline))])
+}
+priv fn run_proposer(mut app: App, job: str, request: std.json.Value) {
+    let options = obj([])
+    if text(request, "note") != "" { options = obj([("note", field(request, "note"))]) }
+    if has(request, "runner") { options = patch(options, obj([("runner", field(request, "runner"))])) }
+    let episode = json(app.options.episode)
+    schedule(mut app, job, "propose", [episode, options], request)
+}
+priv fn starting_point(mut app: App, request: std.json.Value, apply_over: Option<i64>) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    fields(request)?
+    let who = runner(request)?
+    let note = if !has(request, "note") || field(request, "note") == .Str("") { "" } else { required(request, "note")? }
+    let asked = patch(patch(obj([("note", .Str(note))]), who), obj([("applyOver", json(apply_over))]))
+    let job = reserve(mut app, .StartingPoint, asked)?
+    run_proposer(mut app, job, asked)
+    job_id(job)
+}
+priv fn proposed(mut app: App, job: str, data: std.json.Value, reply: std.json.Value) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let log = field(reply, "log")
+    let who = if field(log, "runner").is_str() { text(log, "runner") } else if has(data, "runner") {
+        text(data, "runner")
+    } else { "unknown" }
+    let now = if app.options.now is .Some(time) { time.clone() } else { iso(std.sys.Clock.wall().ns / 1000000) }
+    let decisions = parse(app.options, decode(field(reply, "decisions"))?)?
+    let about = obj([("note", field(data, "note")), ("runner", json(who)), ("createdAt", json(now)),
+        ("decisions", json(decisions.wire))])
+    let dir = "${app.store.dir}/proposals"
+    // The full conversation is for the owner alone, as are Learn's drafts.
+    if real_path(dir)?.is_none() { std.sys.Fs.create_dir_mode(dir, 0o700)? }
+    let id = 0i64
+    for _ in 0..3 {
+        let numbers = proposal_numbers(app)?
+        let next = if numbers.is_empty() { 1i64 } else { numbers[numbers.len() - 1] + 1 }
+        let file = patch(patch(obj([("n", json(next))]), about), obj([("log", log.clone())]))
+        if exclusive("$dir/$next.json", pretty(file))? {
+            id = next
+            break
+        }
+    }
+    if id == 0 { fail problem("could not keep the proposal in $dir: its numbers kept being taken") }
+    let line = patch(obj([("type", .Str("proposal-made")), ("job", json(job)), ("n", json(id))]), about)
+    app.store.record([line])?
+    let result = obj([("proposal", json(id))])
+    if field(data, "applyOver").as_i64() is .Some(revision) {
+        let applied = try {
+            let _ = apply_proposal(mut app, id, revision, true)?
+            true
+        } catch {
+            Failure { status: 409, .. } => false,
+            _ => ?
+        }
+        result = patch(result, obj([("applied", json(applied))]))
+    }
+    result
+}

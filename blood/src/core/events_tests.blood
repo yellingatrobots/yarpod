@@ -1,0 +1,30 @@
+namespace yarpod.core
+
+test "one put at each revision can be replayed at any earlier revision"(seed: u64, mut t: std.Tape) {
+    let n = 1 + t.pick(24)
+    let at = 1 + t.pick(n)
+    let text = ""
+    for i in 1..=n {
+        text
+            .push(
+            "{\"type\":\"change\",\"revision\":$i,\"ops\":[{\"op\":\"put\",\"decision\":{\"id\":\"x\",\"at\":$i}}]}\n")
+    }
+    let log = read_events(text)?
+    let .Some(p) = project_decisions_at(log.events, [], at.to_i64())? else {
+        assert false;
+        return
+    }
+    assert p.revision == at.to_i64()
+    assert p.decisions.len() == 1
+    assert field(p.decisions[0], "at").as_u64() == .Some(at)
+}
+
+test "a repeated revision in a legacy log replaces rather than extends the first" {
+    let log = read_events(
+        "{\"type\":\"change\",\"revision\":1,\"ops\":[{\"op\":\"put\",\"decision\":{\"id\":\"x\"}}]}\n{\"type\":\"change\",\"revision\":1,\"ops\":[]}\n")?
+    let .Some(p) = project_decisions(log.events, [])? else {
+        assert false;
+        return
+    }
+    assert p.decisions.is_empty()
+}

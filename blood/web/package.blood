@@ -1,0 +1,4 @@
+Package {
+    name: "web"
+    ffi: Ffi { symbols: ["web_answer", "page_*"] }
+}

@@ -1,0 +1,136 @@
+namespace yarpod.core
+
+// Individual calls for the JS boundary. A JSON argument that the TypeScript
+// API takes as unknown stays raw until its reader decides what it means.
+priv fn argument(args: std.json.Value, i: u64) -> std.json.Value {
+    if args.at_view(i) is .Some(v) { v.to_owned() } else { .Null }
+}
+priv fn arg<T: std.Json>(args: std.json.Value, i: u64) -> T fails { std.json.Bad } {
+    std.json.decode<T>(argument(args, i).encode())?
+}
+priv fn strings(args: std.json.Value, i: u64) -> Set<str> fails { std.json.Bad } {
+    let result = Set.new<str>()
+    for id in arg<Vec<str>>(args, i)? { let _ = result.insert(id.clone()) }
+    result
+}
+priv fn constants() -> str {
+    let values = Map.new<str, std.json.Value>()
+    values.insert("FRAME_RATE", as_json(FRAME_RATE))
+    let hosts: Vec<Host> = [h for h in HOSTS]
+    values.insert("HOSTS", as_json(hosts))
+    values.insert("CHAPTER_FRAMES_MIN", as_json(CHAPTER_FRAMES_MIN))
+    values.insert("PLAIN_VIEW", as_json(PLAIN_VIEW))
+    values.insert("VARIETY_OFF", as_json(all_variety(OFF)))
+    values.insert("PREFERENCES_DEFAULT", as_json(default_preferences()))
+    values.insert("STALLED_NEXT", as_json(STALLED_NEXT))
+    std.json.encode(values)
+}
+priv fn time_call(name: str, a: std.json.Value) -> str fails { std.json.Bad, AssertionError } {
+    if name == "range" {
+        let x = argument(a, 0)
+        let y = argument(a, 1)
+        if !is_frame(x) { fail assertion("range start is not a frame: ${x.encode()}") }
+        if !is_frame(y) { fail assertion("range end is not a frame: ${y.encode()}") }
+        let start = integer(x) ?? 0
+        let end = integer(y) ?? 0
+        if start > end { fail assertion("range ends before it starts: $start..$end") }
+        return std.json.encode(range(start, end))
+    }
+    if name == "timecode" {
+        let value = argument(a, 0)
+        if !is_frame(value) { fail assertion("not a frame: ${value.encode()}") }
+        return std.json.encode(timecode(integer(value) ?? 0))
+    }
+    if name == "frameToSeconds" { return std.json.encode(frame_to_seconds(arg<i64>(a, 0)?)) }
+    if name == "secondsToFrame" {
+        let n = arg<f64>(a, 0)?
+        if n < 0.0 { fail assertion("not a time: ${argument(a, 0).encode()}") }
+        return std.json.encode(seconds_to_frame(n))
+    }
+    let r = arg<Range>(a, 0)?
+    match name {
+        "lengthOf" => std.json.encode(r.length()),
+        "contains" => std.json.encode(r.contains(arg<i64>(a, 1)?)),
+        "containsMany" => std.json.encode(arg<Vec<i64>>(a, 1)?.map { at => r.contains(at) }),
+        "intersect" => std.json.encode(r.intersect(arg<Range>(a, 1)?)),
+        "overlaps" => std.json.encode(r.overlaps(arg<Range>(a, 1)?)),
+        _ => fail assertion("unknown time operation: $name"),
+    }
+}
+priv fn share_call(name: str, a: std.json.Value) -> str fails { std.json.Bad, AssertionError } {
+    if name == "plainShare" { return std.json.encode(plain_share(arg<str>(a, 0)?)) }
+    if name == "withView" {
+        let .Share(l) = arg<Layout>(a, 0)? else { fail assertion("not a share") }
+        return std.json.encode(with_view(l, arg<ShareView>(a, 1)?))
+    }
+    if name == "shareArea" { return std.json.encode(share_area(arg<Preset>(a, 0)?)) }
+    let size = arg<Size>(a, 0)?
+    let preset = arg<Preset>(a, 1)?
+    if size.width <= 0.0 || size.height <= 0.0 { fail assertion("a share has a size") }
+    if name == "zoomsOf" { return std.json.encode(zooms_of(size, preset)) }
+    let v = arg<ShareView>(a, 2)?
+    match name {
+        "placeShare" => std.json.encode(place_share(size, preset, v)),
+        "movedView" => std.json.encode(moved_view(size, preset, v, arg<Point>(a, 3)?)),
+        "zoomedView" => std.json.encode(zoomed_view(size, preset, v, arg<f64>(a, 3)?, arg<Option<Point>>(a, 4)?)),
+        _ => fail assertion("unknown share operation: $name"),
+    }
+}
+priv fn editing_call(name: str, a: std.json.Value) -> str fails { AssertionError, std.json.Bad } {
+    let ds = arg<Vec<Decision>>(a, 0)?
+    match name {
+        "setupContext" => std.json.encode(setup_context(ds, arg<Decision>(a, 1)?)),
+        "joinedCut" => std.json.encode(joined_cut(ds, arg<Cut>(a, 1)?)),
+        "outOfCuts" => std.json.encode(out_of_cuts(ds, arg<i64>(a, 1)?)),
+        "segmentsAround" => std.json.encode(segments_around(ds, arg<Cut>(a, 1)?, arg<Option<Range>>(a, 2)?)),
+        "mutedRanges" => std.json.encode(muted_ranges(ds, arg<Host>(a, 1)?)),
+        "joinedMute" => std.json.encode(joined_mute(ds, arg<Mute>(a, 1)?)),
+        "clipAt" => std.json.encode(clip_at(ds, arg<i64>(a, 1)?)),
+        "clipsOf" => std.json.encode(clips_of(ds)),
+        "clipsIn" => std.json.encode(clips_in(ds, arg<Picture>(a, 1)?)),
+        "partForClip" => std.json.encode(part_for_clip(ds, arg<Picture>(a, 1)?, arg<i64>(a, 2)?)),
+        "splitCount" | "pictureMakesWay" => {
+            let picture = arg<Picture>(a, 1)?
+            // Valid pictures are disjoint, so at most one new id is needed.
+            let ids: Vec<str> = if name == "splitCount" { [] } else { arg<Vec<str>>(a, 2)? }
+            let n = 0u64
+            let result = picture_makes_way(ds, picture) { =>
+                n += 1
+                ids.get_cloned(n - 1) ?? ""
+            }
+            if name == "splitCount" { return std.json.encode(n) }
+            if n != ids.len() { fail assertion("wrong number of picture ids") }
+            std.json.encode(result)
+        },
+        _ => fail assertion("unknown editing operation: $name"),
+    }
+}
+priv fn api_call(name: str, a: std.json.Value) -> str fails { std.json.Bad, EventError, EpisodeError, DecisionError,
+    AssertionError, ClockError } {
+    match name {
+        "constants" => constants(),
+        "range" | "lengthOf" | "contains" | "containsMany" | "intersect" | "overlaps" | "timecode" | "frameToSeconds" |
+            "secondsToFrame" => time_call(name, a)?,
+        "defaultDecisions" => std.json.encode(default_decisions(arg<Episode>(a, 0)?)),
+        "defaultCutAudio" => std.json.encode(default_cut_audio()),
+        "emptyNotes" => std.json.encode(empty_notes()),
+        "parseEpisode" => std.json.encode(parse_episode(argument(a, 0))?),
+        "parseDecisions" => std.json.encode(parse_decisions(argument(a, 0), arg<Episode>(a, 1)?)?),
+        "plainShare" | "shareArea" | "withView" | "placeShare" | "zoomsOf" | "movedView" | "zoomedView" => share_call(
+            name, a)?,
+        "setupContext" | "joinedCut" | "segmentsAround" | "outOfCuts" | "joinedMute" | "mutedRanges" |
+            "clipAt" | "clipsOf" | "clipsIn" | "partForClip" | "splitCount" | "pictureMakesWay" => editing_call(name,
+            a)?,
+        "shareClip" => std.json.encode(share_clip(arg<Episode>(a, 0)?, arg<Vec<Decision>>(a, 1)?, arg<i64>(a, 2)?)),
+        "picturesAlong" => std.json.encode(pictures_along(arg<Episode>(a, 0)?, arg<Vec<Decision>>(a, 1)?,
+            arg<Vec<Decision>>(a, 2)?)),
+        "audibleRanges" => std.json.encode(audible_ranges(arg<Sound>(a, 0)?, arg<Range>(a, 1)?)),
+        "chapterClock" => std.json.encode(chapter_clock(arg<i64>(a, 0)?)),
+        "chaptersNow" => std.json.encode(chapters_now(arg<Vec<Part>>(a, 0)?, arg<Timeline>(a, 1)?, arg<Vec<Chapter>>(a,
+            2)?)?),
+        "notesText" => std.json.encode(notes_text(arg<str>(a, 0)?, arg<Vec<PlacedChapter>>(a, 1)?)),
+        "characterName" => std.json.encode(character_name(arg<str>(a, 0)?)),
+        "calledName" => std.json.encode(called_name(arg<str>(a, 0)?)),
+        _ => projection_call(name, a)?,
+    }
+}

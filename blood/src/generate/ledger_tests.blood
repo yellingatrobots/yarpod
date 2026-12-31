@@ -1,0 +1,63 @@
+namespace yarpod.generate
+
+// Compare against integer hundredths and rebuild from the durable entries,
+// never from a copy of the running ledger.
+test "reserve and release stay under the ceiling and replay recovers the same credit"(seed: u64, mut t: std.Tape) {
+    let ceiling = 1 + t.pick(1000)
+    let ledger = Ledger.new(ceiling.to_f64() / 100.0, [])?
+    let log: Vec<LedgerEntry> = []
+    let standing: Vec<(str, u64)> = []
+    let sum = 0u64
+    for _step in 0..t.pick(61) {
+        let before = log.len()
+        if t.bool() || standing.is_empty() {
+            let amount = 1 + t.pick(400)
+            let result = try ledger.reserve("model", amount.to_f64() / 100.0) {
+                e => log.push(e.clone());
+                .Ok(())
+            }
+            if sum + amount <= ceiling {
+                let .Ok(id) = move result else {
+                    assert false;
+                    return
+                }
+                standing.push((id, amount))
+                sum += amount
+                assert log.len() == before + 1
+            } else {
+                let .Err(e) = move result else {
+                    assert false;
+                    return
+                }
+                assert e.error == "CeilingError" && log.len() == before
+            }
+        } else {
+            let entry = standing.remove(t.pick(standing.len()))?
+            ledger.release(entry.0, "cost nothing") {
+                e => log.push(e.clone());
+                .Ok(())
+            }?
+            sum -= entry.1
+            assert log.len() == before + 1
+        }
+        assert ledger.total_credits() == sum.to_f64() / 100.0
+        assert ledger.remaining_credits() == (ceiling - sum).to_f64() / 100.0
+        assert ledger.total_credits() <= ledger.ceiling_credits()
+    }
+    let replayed = Ledger.new(ledger.ceiling_credits(), log)?
+    assert replayed.total_credits() == ledger.total_credits()
+    assert replayed.remaining_credits() == ledger.remaining_credits()
+}
+
+test "an unwritten reservation or release changes neither the balance nor the next number" {
+    let ledger = Ledger.new(1.0, [])?
+    let failed = try ledger.reserve("one", 0.991) { _e => .Err(problem("disk full")) }
+    assert failed.is_err() && ledger.total_credits() == 0.0
+    let id = ledger.reserve("two", 0.991) { _e => .Ok(()) }?
+    assert id == "1:two" && ledger.total_credits() == 1.0
+    let kept = try ledger.release(id, "refused") { _e => .Err(problem("disk full")) }
+    assert kept.is_err() && ledger.remaining_credits() == 0.0
+    ledger.release(id, "refused") { _e => .Ok(()) }?
+    assert ledger.reserve("three", 0.001) { _e => .Ok(()) }? == "2:three"
+    assert ledger.total_credits() == 0.01
+}

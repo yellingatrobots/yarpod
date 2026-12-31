@@ -1,0 +1,82 @@
+namespace editor
+
+// One terminal step of each kind, ordered by when he last made it.
+struct Step { key: str, json: str }
+const STEP_MS: u64 = 300
+struct Places { queue: Vec<Step> = [], batches: Vec<str> = [], timer: u64 = 0, saving: bool = false,
+    selections: u64 = 0 }
+fn Places.step(mut at: Places, mut asks: Vec<web.Ask>, key: str, body: str) {
+    at.queue.retain { x => x.key != key }
+    at.queue.push(.{ key: key.clone(), json: body.clone() })
+    at.timer += 1;
+    asks.push(.After { ms: STEP_MS, then: "flush:${at.timer}" })
+}
+fn Places.flush(mut at: Places, mut asks: Vec<web.Ask>, leaving: bool = false) {
+    if at.queue.is_empty() { return }
+    let steps = std.text.join(at.queue.map { x => x.json.clone() }, ",")
+    at.queue = []
+    let body = "{\"steps\":[$steps]}"
+    if at.saving && !leaving {
+        at.batches.push(move body);
+        return
+    }
+    at.saving = true;
+    request(mut asks, "/api/place", "kept", body, true)
+}
+fn Places.sent(mut at: Places, mut asks: Vec<web.Ask>) {
+    if at.batches.try_remove(0) is .Some(body) { request(mut asks, "/api/place", "kept", body, true) }
+    else { at.saving = false }
+}
+fn Places.choose(mut at: Places, mut p: yarpod.core.Place, mut asks: Vec<web.Ask>, id: str) {
+    if p.decision == .Some(id.clone()) { return }
+    p.decision = .Some(id.clone());
+    at.selected(mut asks, id)
+}
+fn Places.changed(mut at: Places, mut p: yarpod.core.Place, mut asks: Vec<web.Ask>, before: u64, last: str,
+    current: str, restore: bool = false) {
+    if at.selections != before || restore {
+        at.step(mut asks, "decision", "{\"decision\":${quoted(current)}}");
+        return
+    }
+    p.decision = .Some(last.clone());
+    at.queue.retain { x => x.key != "decision" }
+}
+fn Places.look(mut at: Places, mut asks: Vec<web.Ask>, before: yarpod.core.OpenView, next: yarpod.core.OpenView) {
+    if std.json.encode(before) != std.json.encode(next) { at.step(mut asks, "view", std.json.encode(next)) }
+}
+fn Places.prefer(mut at: Places, mut asks: Vec<web.Ask>, key: str, value: str) {
+    at.step(mut asks, key, "{\"preference\":\"$key\",\"value\":$value}")
+}
+fn Places.selected(mut at: Places, mut asks: Vec<web.Ask>, id: str) {
+    at.selections += 1;
+    at.step(mut asks, "decision", "{\"decision\":${quoted(id)}}")
+}
+fn Editor.mark(mut a: Editor, mut p: yarpod.core.Place, mut asks: Vec<web.Ask>, marks: Option<yarpod.core.Marks>) {
+    if std.json.encode(marks) == std.json.encode(p.marks) { return }
+    p.marks = marks
+    if marks.is_some() { a.last_marks = marks }
+    a.at.step(mut asks, "marks", "{\"marks\":${std.json.encode(marks)}}")
+}
+fn Editor.selection(a: Editor, p: yarpod.core.Place, mut nodes: Vec<web.Node>) {
+    let .Some(m) = a.last_marks else { return }
+    let lo = a.range_left;
+    let hi = a.range_right
+    let left = std.num.max(0.0, lo);
+    let width = std.num.max(0.0, std.num.min(1.0, hi) - left)
+    let hidden = p.marks.is_none() || lo >= 1.0 || hi < 0.0
+    nodes.push(.El(bind("#range").prop("hidden", "$hidden").prop("style.left",
+        "${num(left*100.0)}%").prop("style.width", "${num(width*100.0)}%")))
+    let body = "<span>Source ${tc(m.start)} "
+    if m.end is .Some(end) {
+        body
+            .push(
+            "– ${tc(end)} · ${seconds(end-m.start,2)}s</span><button data-act='cut' class='primary'>Cut</button><button data-act='picture'>Picture</button><button data-act='mute-josh' title='Mute Josh here (Q)'>Mute Josh</button><button data-act='mute-ian' title='Mute Ian here (W)'>Mute Ian</button>")
+    } else { body.push("· Mark out with O</span>") }
+    body.push("<button data-act='clear' title='Clear marks' aria-label='Clear marks'>${icon("close")}</button>")
+    nodes.push(.El(bind("#selection").prop("hidden", "${p.marks.is_none()}").prop("innerHTML", body)))
+}
+fn Editor.notify(mut a: Editor, mut asks: Vec<web.Ask>, message: str) {
+    a.message = message.clone();
+    a.notice += 1
+    asks.push(.After { ms: 5500, then: "clear:${a.notice}" })
+}

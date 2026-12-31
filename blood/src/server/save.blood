@@ -1,0 +1,246 @@
+namespace yarpod.server
+
+@derive(std.Json) priv struct Asset { kind: str, source: str, target: str }
+@derive(std.Json) priv struct Save {
+    revision: i64, assets: Vec<Asset> = [], notes: Vec<str> = [], saved: Map<str, str>, keep: Vec<str> = [],
+    library: str,
+}
+priv fn archive(path: str) -> std.json.Value needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let folder = std.path.parent(path) ?? ""
+    let into = "$folder/archive"
+    std.sys.Fs.make_dir_all(into)?
+    let taken = Set.new<str>()
+    for entry in entries(into)? { let _ = taken.insert(file_stem(entry.name)) }
+    for i in 1..1001 {
+        let stem = "${file_stem(path)}_$i"
+        if taken.contains(stem) { continue }
+        let suffix = if (try std.path.extension(path)) is .Ok(s) { ".${std.text.lower(s)}" } else { "" }
+        let to = "$into/$stem$suffix"
+        std.sys.Fs.rename(path, to)?
+        return obj([("from", json(path)), ("to", json(to))])
+    }
+    fail problem("no free name for $path in $into within 1000 tries")
+}
+priv fn hash_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close(move fd)?
+    let digest = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(1048576)
+    let offset = 0u64
+    while true {
+        buf.clear()
+        let n = std.sys.Fs.read_at(fd, offset, 1048576, mut buf)?
+        if n == 0 { break }
+        digest.update(buf.view_of())
+        offset += n
+    }
+    std.enc.hex_32(digest.finish())
+}
+priv fn put_asset(asset: Asset, saved: Map<str, str>, mut archived: Vec<std.json.Value>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Random } fails { Failure, std.sys.IoError } {
+    let source = asset.source
+    let target = asset.target
+    let kind = asset.kind
+    let hash = hash_of(source)?
+    let entry = obj([("kind", json(kind)), ("file", json(target)), ("sha256", json(hash))])
+    if real_path(source)? == real_path(target)? || (existing(target)? && size_of(target)? == size_of(source)? &&
+        hash_of(target)? == hash) {
+        return patch(entry, obj([("was", .Str("there"))]))
+    }
+    let dir = std.path.parent(target) ?? ""
+    let name = std.path.file_name(target) ?? ""
+    std.sys.Fs.make_dir_all(dir)?
+    let nonce = try { std.sys.Random.bytes(6)? } catch {
+        e => fail problem(e.message())
+    }
+    let partial = "$dir/.$name.${std.enc.hex_str(nonce.view_of())}"
+    let _ = std.sys.Fs.copy_file_with(source, partial, overwrite: .FailIfExists)?
+    errdefer { std.sys.Fs.remove(partial) ?? () }
+    if hash_of(partial)? != hash { fail problem("$source did not arrive whole in $dir") }
+    for file in entries(dir)? {
+        let matches = if kind is "cover" | "thumbnail" { !file.name.starts_with(".") &&
+                file_stem(file.name) == file_stem(target) } else { file.name == name }
+        if !matches { continue }
+        let path = "$dir/${file.name}"
+        if (kind is "notes" | "final") && (saved.get(path) ?? "") == hash_of(path)? { continue }
+        archived.push(archive(path)?)
+    }
+    std.sys.Fs.rename(partial, target)?
+    patch(entry, obj([("was", .Str("copied"))]))
+}
+priv fn save_assets(input: Save) -> std.json.Value needs { std.sys.Fs, std.sys.Random } fails { Failure,
+    std.sys.IoError } {
+    let missing: Vec<str> = []
+    let targets = Set.new<str>()
+    for asset in input.assets {
+        if !existing(asset.source)? { missing.push(asset.source.clone()) }
+        if targets.contains(asset.target) { fail problem("assertion failed: each has a target") }
+        let _ = targets.insert(asset.target.clone())
+    }
+    if !missing
+        .is_empty() { fail problem(
+            "nothing was saved: the episode uses files that are gone: ${std.text.join(missing,", ")}") }
+    let files: Vec<std.json.Value> = []
+    let archived: Vec<std.json.Value> = []
+    for asset in input.assets { files.push(put_asset(asset, input.saved, mut archived)?) }
+    for path in input.saved.keys() {
+        if targets.contains(path) || input.keep.contains(path) || !existing(path)? { continue }
+        let .Some(real) = real_path(path)? else { continue }
+        if !inside(real, input.library)? { continue }
+        if hash_of(path)? == (input.saved.get(path) ?? "") { archived.push(archive(path)?) }
+    }
+    let result = obj([("revision", json(input.revision)), ("files", json(files)), ("archived", json(archived))])
+    if !input.notes.is_empty() { result = patch(result, obj([("note", json(std.text.join(input.notes, " ")))])) }
+    result
+}
+priv fn previously_saved(mut saved: Map<str, str>, v: std.json.Value) {
+    if v.get_view("archived") is .Some(.List(items)) {
+        for item in items.view_of() { let _ = saved.remove(text(item, "from")) }
+    }
+    if v.get_view("files") is .Some(.List(items)) {
+        for item in items.view_of() {
+            if text(item, "was") == "copied" && field(item, "file").is_str() && field(item, "sha256").is_str() {
+                saved.insert(text(item, "file"), text(item, "sha256"))
+            }
+        }
+    }
+}
+priv fn wanted(mut input: Save, sources: Vec<str>, folder: str, kind: str) {
+    let taken = Set.new<str>()
+    for source in sources { if (std.path.parent(source) ?? "") == folder { let _ = taken.insert(file_stem(source)) } }
+    for source in sources {
+        let target = source.clone()
+        if (std.path.parent(source) ?? "") != folder {
+            let base = file_stem(source)
+            let stem = base.clone()
+            let n = 1u64
+            while taken.contains(stem) {
+                n += 1;
+                stem = "${base}_$n"
+            }
+            target = "$folder/$stem.${ext(source)}"
+            let _ = taken.insert(stem)
+        }
+        input.assets.push(.{ kind: kind.clone(), source: source.clone(), target })
+    }
+}
+priv fn seed_of(a: App, videos: Vec<yarpod.core.VideoWork>, video: str) -> Option<str> {
+    let still: Option<str> = .None
+    for e in a.store.events {
+        if e.kind == "take-filed" && from_log(a.store.dir, text(e.fields,
+            "file")) == video { still = .Some(text(e.fields, "still")) }
+    }
+    for w in videos { if w.filed is .Some(path) && from_log(a.store.dir,
+            path) == video { still = .Some(w.still.clone()) } }
+    let path = from_log(a.store.dir, still?)
+    for e in a.store.events {
+        if e.kind == "still-filed" && field(e.fields, "file").is_str() && from_log(a.store.dir, text(e.fields,
+            "still")) == path {
+            return .Some(from_log(a.store.dir, text(e.fields, "file")))
+        }
+    }
+    .Some(path)
+}
+priv struct Master { revision: i64, path: str, final: Option<str> }
+priv fn latest_master(app: App, last: Option<Master>, mut notes: Vec<str>) -> Option<str> needs { std.sys.Fs,
+    http.Client } fails { Failure, std.sys.IoError } {
+    let .Some(master) = last else {
+        notes.push("There is no master yet. Render & master, then save again.")
+        return .None
+    }
+    let revision = master.revision
+    if !yarpod.core.same(json(timeline_at(app, revision)?), json(app.timeline)) {
+        notes.push(
+            "The master is of revision $revision, and the show has changed since. It was not saved. Render & master, then save again.")
+        return .None
+    }
+    if master.final is .Some(file) && existing(file)? { return .Some(file.clone()) }
+    let path = master.path
+    if !existing(path)? {
+        notes.push("The master is no longer at $path. Render & master, then save again.");
+        return .None
+    }
+    .Some(publish_master(app.options, path)?)
+}
+priv fn notes_for(mut a: App, mut save: Save, master: bool, dir: str) needs { std.sys.Fs, http.Client } fails { Failure,
+    std.sys.IoError } {
+    let .Some(notes) = notes_of(a.decisions) else { return }
+    let placed = try { yarpod.core.chapters_now(a.options.episode.parts, a.timeline, notes.chapters)? } catch {
+        e => fail problem(e.message)
+    }
+    let content = yarpod.core.notes_text(notes.summary, placed)
+    if content == "" { return }
+    if !master {
+        save.notes.push("The show notes were not saved: their times go with a master of the show as it is.");
+        return
+    }
+    let source = "${a.store.dir}/show_notes.md"
+    std.sys.Fs.write_atomic(source, std.bytes.of_str("$content\n"))?
+    if notes.heard is .Some(previous) && previous != heard(mut a)? {
+        save.notes.push("What is said in the show changed since the show notes were written: read them again.")
+    }
+    save.assets.push(.{ kind: "notes", source, target: "$dir/show_notes.md" })
+}
+priv fn prepare_save(mut a: App) -> Save needs { std.sys.Fs, http.Client } fails { Failure, std.sys.IoError } {
+    let jobs = try { yarpod.core.project_jobs(a.store.events)? } catch {
+        e => fail problem(e.message)
+    }
+    let save = Save { revision: a.store.revision, saved: Map.new<str, str>(), library: a.options.dirs.library.clone() }
+    let last: Option<Master> = .None
+    for work in jobs.work {
+        if work.state != .Done { continue }
+        let .Some(result) = work.result else { continue }
+        if work.kind == .Render && field(result, "mastered") is .Str(path) {
+            last = .Some(.{ revision: number(result, "revision"), path: path.clone(), final: field(result,
+                    "final").as_str() })
+        }
+        if work.kind == .Save { previously_saved(mut save.saved, result) }
+    }
+    let final = latest_master(a, last, mut save.notes)?
+    let dir = library_assets(a.options)
+    let videos: Vec<str> = []
+    let stills: Vec<str> = []
+    for decision in a.decisions.items {
+        let .Some(slot) = decision.slot() else { continue }
+        let .Some(video) = slot.video else { continue }
+        let path = video.path
+        if path == "" || videos.contains(path) { continue }
+        videos.push(path.clone())
+        if seed_of(a, jobs.videos, path) is .Some(still) {
+            if !existing(still)? { save.notes.push("The still at $still is gone and was not saved.") }
+            else if !stills.contains(still) { stills.push(still) }
+        }
+    }
+    wanted(mut save, videos, "$dir/BUMPERS", "bumper")
+    wanted(mut save, stills, "$dir/GFX", "still")
+    for kind in ["cover", "thumbnail"] {
+        let name = art_name(kind)
+        let source = "${a.options.dirs.assets}/$name"
+        if existing(source)? { save.assets.push(.{ kind: kind.clone(), source, target: "$dir/$name" }) }
+    }
+    notes_for(mut a, mut save, final.is_some(), dir)?
+    let target = "${a.options.dirs.library}/FINAL_CUTS/${final_name(a.options)}"
+    save.keep.push(target.clone())
+    if final is .Some(source) { save.assets.push(.{ kind: "final", source: source.clone(), target }) }
+    else { save.keep.push("$dir/show_notes.md") }
+    save
+}
+priv fn run_save(mut a: App, job: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.Client } {
+    let error = try {
+        let snapshot = prepare_save(mut a)?
+        schedule(mut a, job, "saveAssets", [json(snapshot)], .Null)
+        return
+    } catch {
+        Failure { message, .. } => message,
+        std.sys.IoError { kind, path } => io_message(.{ kind, path })
+    }
+    record_end(mut a, job, "save", .Err(problem(error)))
+}
+priv fn save(mut a: App) -> std.json.Value needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.Client }
+    fails { Failure, std.sys.IoError } {
+    if running(a, .Render) is .Some(id) { fail reject(409, "$id is still running: save when it is done") }
+    if running(a, .Notes).is_some() { fail reject(409, "the show notes are being written: save when they are there") }
+    let job = reserve(mut a, .Save, .Null)?
+    run_save(mut a, job)
+    job_id(job)
+}

@@ -1,0 +1,89 @@
+namespace yarpod.ingest
+
+// One queue for the entire episode, not one pool per part. A long share can
+// decode alongside any other share, even when both belong to the same part.
+priv enum Pass {
+    Stock { path: str, picture: bool },
+    Camera { path: str },
+    Board { path: str },
+    Share { path: str, id: str },
+    Steady { path: str },
+}
+priv enum Reading {
+    Stock { media: yarpod.core.Media },
+    Camera { media: yarpod.core.Media },
+    Board { claps: Vec<i64> },
+    Share { share: yarpod.core.ScreenShare },
+    Steady,
+}
+priv struct Measurements {
+    stock: Vec<yarpod.core.Media> = [],
+    cameras: Vec<yarpod.core.Media> = [],
+    boards: Vec<Vec<i64>> = [],
+    shares: Vec<yarpod.core.ScreenShare> = [],
+}
+priv fn read_pass(pass: Pass, stop: Option<Stop>) -> Reading needs { std.sys.Process, std.sys.Clock }
+    fails { Failure } {
+    match pass {
+        .Stock { path, picture } => .Stock(probe(path, .Asset, picture, stop)?),
+        .Camera(path) => {
+            let media = probe(path, .Take, true, stop)?
+            if !media.has_video { fail problem("$path: a take needs a picture") }
+            .Camera(media)
+        },
+        .Board(path) => .Board(claps_of(path, stop)?),
+        .Share { path, id } => {
+            let media = probe(path, .Share, false, stop)?
+            if !media.has_video { fail problem("$path: a screen share needs a picture") }
+            let active = active_ranges_of_share(media, stop)?
+            .Share(yarpod.core.ScreenShare { id: id.clone(), media, active })
+        },
+        .Steady(path) => {
+            require_steady_picture(path, stop)?;
+            .Steady
+        },
+    }
+}
+priv fn passes_of(folder: str, parts: Vec<ScannedPart>, library: str, coding: bool) -> Vec<Pass> fails { Failure } {
+    let passes: Vec<Pass> = []
+    for index in 0..4u64 {
+        if index != 1 || coding { passes.push(.Stock { path: join(library, ASSETS[index]), picture: index != 3 }) }
+    }
+    for part in parts {
+        for host in yarpod.core.HOSTS {
+            let files = part.takes.of(host)
+            let path = files.prepped.clone() ?? files.camera
+                .clone() ?? fail problem("assertion failed: ${part.id}: scan passed a take without a picture")
+            passes.push(.Camera(join(folder, path)))
+        }
+        for share in part.shares { passes.push(.Share { path: join(folder, share.path), id: share.id.clone() }) }
+        // Josh's raw microphone hears the board even if podio removed it.
+        let files = part.takes.josh
+        let sound = files.sound.clone() ?? files.camera.clone() ?? files.prepped
+            .clone() ?? fail problem("assertion failed: ${part.id}: scan passed Josh without a file")
+        passes.push(.Board(join(folder, sound)))
+    }
+    for part in parts {
+        for share in part.shares { passes.push(.Steady(join(folder, share.path))) }
+    }
+    passes
+}
+priv fn measure(passes: Vec<Pass>) -> Measurements needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks,
+    std.os.Libc } fails { Failure } {
+    let first_failure = std.sync.Mutex.new(passes.len())
+    let results = std.tasks.for_n_bounded(passes.len(), max_decoders()) { index =>
+        measure_one(first_failure, index) { stop => try read_pass(passes[index], stop) }
+    }
+    let readings = measured(move first_failure, move results)?
+    let data = Measurements {}
+    for reading in move readings {
+        match move reading {
+            .Stock(media) => data.stock.push(media),
+            .Camera(media) => data.cameras.push(media),
+            .Board(claps) => data.boards.push(claps),
+            .Share(share) => data.shares.push(share),
+            .Steady => (),
+        }
+    }
+    data
+}

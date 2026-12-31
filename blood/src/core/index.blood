@@ -1,0 +1,152 @@
+namespace yarpod.core
+
+// A single request and response, shared by the native and browser adapters.
+@derive(std.Json) priv struct ErrorReply { error: str, message: str }
+@derive(std.Json) priv struct Replay {
+    started: bool,
+    counts: Vec<Vec<std.json.Value>>,
+    projection: Option<DecisionsProjection>,
+}
+
+@derive(std.Json) priv struct Parsed { episode: Episode, decisions: Vec<Decision> }
+@derive(std.Json) priv struct Edit { revision: i64, decisions: Vec<Decision> }
+@derive(std.Json) priv struct Defaults { decisions: Vec<Decision>, art: Decision, notes: Decision, opening: Decision,
+    slot: Slot, audio: Audios }
+@derive(std.Json) priv struct BasicRequest { r: Range, other: Range, seconds: f64, voice: VoiceOver, speech: Speech,
+    audio: CutAudio, n: i64 }
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct Basics {
+    length: i64, empty: bool, contains: bool, overlaps: bool, intersection: Option<Range>,
+    timecode: str, frame: i64, seconds: f64, video_seconds: Option<i64>, speech: Range,
+    whole: VoiceOver, same: bool, file: Media, audio: CutAudio,
+}
+priv fn basics(b: BasicRequest) -> Basics {
+    let r = b.r
+    let whole = whole_voice_over(b.voice.recorded)
+    let same = same_timing(b.voice, whole)
+    Basics {
+        length: r.length(), empty: r.is_empty(), contains: r.contains(b.other.start), overlaps: r.overlaps(b.other),
+        intersection: r.intersect(b.other), timecode: timecode(r.start), frame: seconds_to_frame(b.seconds),
+        seconds: frame_to_seconds(r.start),
+        video_seconds: video_seconds_of(std.json.Value.from_i64(b.n)), speech: speech_range(b.voice.recorded, b.speech),
+        whole, same, file: voice_over_file(b.voice).to_owned(), audio: cut_audio_inside(b.audio, b.n),
+    }
+}
+priv fn replay(episode: Episode, text: str) -> Option<Edit> fails { EventError, DecisionError, std.json.Bad } {
+    let read = read_events(text)?
+    let defaults = std.json.decode<Vec<std.json.Value>>(std.json.encode(default_decisions(episode)))?
+    let .Some(raw) = project_decisions(read.events, defaults)? else { return .None }
+    let decisions = parse_decisions(std.json.Value.parse(std.json.encode(raw.decisions))?, episode)?
+    .Some(Edit { revision: raw.revision, decisions })
+}
+@derive(std.Json) priv struct Derived { revision: i64, decisions: Vec<Decision>, timeline: Timeline }
+@derive(std.Json) priv struct Ranges {
+    joined: JoinedMute, muted: Vec<Range>, audible: Vec<Vec<Range>>, layouts: Vec<Span>, cuts: Vec<Decision>,
+}
+priv fn timeline_query(op: str, q: std.json.Value, e: Episode) -> str fails { EventError, AssertionError, DecisionError,
+    std.json.Bad } {
+    if op == "timeline" {
+        let .Some(edit) = replay(e, string_field(q, "text") ?? "")? else { return "null" }
+        let timeline = derive(e, edit.decisions)
+        return std.json.encode(Derived { revision: edit.revision, decisions: edit.decisions, timeline })
+    }
+    let decisions = try { parse_decisions(field(q, "decisions"), e)? } catch {
+        DecisionError { message } => fail assertion("derive needs valid decisions: $message")
+    }
+    let timeline = derive(e, decisions)
+    if op == "derive" { return std.json.encode(timeline) }
+    let mute = std.json.decode<Mute>(field(q, "mute").encode())?
+    let window = std.json.decode<Range>(field(q, "window").encode())?
+    return std.json.encode(Ranges {
+        joined: joined_mute(decisions, mute), muted: muted_ranges(decisions, .Josh),
+        audible: timeline.sounds.map { sound => audible_ranges(sound, window) },
+        layouts: recorded_layouts(e), cuts: segment_cuts(decisions).map { cut => Decision.Cut(cut.clone()) },
+    })
+}
+priv fn query(q: std.json.Value) -> str fails { EventError, EpisodeError, DecisionError, AssertionError, ClockError,
+    std.json.Bad } {
+    let op = string_field(q, "op") ?? ""
+    if op == "call" { return api_call(string_field(q, "name") ?? "", field(q, "args"))? }
+    if op == "basics" { return std.json.encode(basics(std.json.decode<BasicRequest>(q.encode())?)) }
+    if op == "derive" || op == "ranges" || op == "timeline" {
+        return timeline_query(op, q, parse_episode(field(q, "episode"))?)?
+    }
+    if op == "parse" || op == "defaults" || op == "replay" {
+        let episode = parse_episode(field(q, "episode"))?
+        if op == "defaults" {
+            return std.json.encode(Defaults { decisions: default_decisions(episode), art: empty_art(),
+                notes: empty_notes(), opening: default_opening("opening"), slot: empty_slot(),
+                audio: default_cut_audio() })
+        }
+        if op == "replay" { return std.json.encode(replay(episode, string_field(q, "text") ?? "")?) }
+        let decisions = parse_decisions(field(q, "decisions"), episode)?
+        return std.json.encode(Parsed { episode, decisions })
+    }
+    if op == "share" { return std.json.encode(share_query(std.json.decode<ShareRequest>(q.encode())?)?) }
+    if op == "edit" || op == "commands" {
+        let episode = parse_episode(field(q, "episode"))?
+        if op == "commands" {
+            let requests = std.json.decode<Vec<Vec<std.json.Value>>>(field(q, "commands").encode())?
+            return std.json.encode(commands(episode, requests)?)
+        }
+        let ds = parse_decisions(field(q, "decisions"), episode)?
+        return std.json.encode(edit_query(episode, ds, std.json.decode<EditRequest>(q.encode())?)?)
+    }
+    if op == "characters" { return std.json.encode(character_matches(q)?) }
+    if op == "variety" { return std.json.encode(picker()) }
+    if op == "varietyIn" {
+        return std.json.encode(VarietyMatch { variety: variety_of(field(q, "value")), found: variety_in(string_field(q,
+                "entry") ?? "") })
+    }
+    if op == "contexts" {
+        let episode = parse_episode(field(q, "episode"))?
+        let ds = parse_decisions(field(q, "decisions"), episode)?
+        let contexts: Vec<Option<SetupContext>> = [setup_context(ds, d) for d in ds if d is .Segment(_) | .Closing(_)]
+        return std.json.encode(contexts)
+    }
+    log_query(q, op)?
+}
+priv fn log_query(q: std.json.Value, op: str) -> str fails { EventError, std.json.Bad } {
+    if op == "decodeLog" {
+        return std.json.encode(decode_log(std.json.decode<Vec<u8>>(field(q, "bytes").encode())?)?)
+    }
+    let read = read_events(string_field(q, "text") ?? "")?
+    if op == "readEvents" { return std.json.encode(read) }
+    if op == "editor" { return std.json.encode(editor_projection(read.events, q)?) }
+    if op == "projectHistory" { return std.json.encode(project_history(read.events)?) }
+    if op == "projectWork" { return std.json.encode(project_work(read.events)?) }
+    if op == "work" { return std.json.encode(work_projection(read.events, string_field(q, "present"))?) }
+    let defaults = std.json.decode<Vec<std.json.Value>>(field(q, "defaults").encode())?
+    if op == "projectDecisions" {
+        return std.json.encode(Replay {
+            started: has_start(read.events),
+            counts: count_events(read.events).map { pair =>
+                [std.json.Value.Str(pair.0.clone()), std.json.Value.from_u64(pair.1)]
+            },
+            projection: project_decisions(read.events, defaults)?,
+        })
+    }
+    if op == "projectDecisionsAt" {
+        let at = std.json.decode<i64>(field(q, "at").encode())?
+        return std.json.encode(project_decisions_at(read.events, defaults, at)?)
+    }
+    fail EventError { message: "unknown operation: $op" }
+}
+
+pub fn respond(bytes: [u8]) -> str {
+    try { respond_value(std.json.Value.parse_bytes(bytes)?) } catch {
+        bad => std.json.encode(ErrorReply { error: "BadRequest", message: bad.format() }),
+    }
+}
+pub fn respond_value(value: std.json.Value) -> str {
+    try {
+        let output = query(value)?
+        "{\"ok\":$output}"
+    } catch {
+        EventError { message } => std.json.encode(ErrorReply { error: "EventError", message }),
+        ClockError { message } => std.json.encode(ErrorReply { error: "Error", message }),
+        AssertionError { message } => std.json.encode(ErrorReply { error: "Error", message }),
+        EpisodeError { message } => std.json.encode(ErrorReply { error: "Error", message }),
+        DecisionError { message } => std.json.encode(ErrorReply { error: "DecisionError", message }),
+        bad => std.json.encode(ErrorReply { error: "BadRequest", message: bad.format() }),
+    }
+}

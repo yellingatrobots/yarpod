@@ -1,0 +1,124 @@
+namespace yarpod.core
+
+@derive(std.Json) @std.Json(tag: "op", rename_all: "camelCase")
+pub enum CreditEntry { Reserve { id: str, credits: f64 }, Release { id: str, reason: str } }
+priv fn credit_entry(v: std.json.Value, op: str) -> CreditEntry fails { EventError } {
+    if string_field(v, "id") is .Some(id) {
+        if op == "reserve" { return .Reserve { id: id.clone(), credits: credits_of(v)? } }
+        if op == "release" { return .Release { id: id.clone(), reason: event_text(v, "reason")? } }
+    }
+    fail EventError { message: "a credit entry is of no known kind" }
+}
+priv fn apply_credit(mut entries: Vec<CreditEntry>, e: StoredEvent) fails { EventError } {
+    match e.kind {
+        "credits-imported" => {
+            let .Some(.List(items)) = e.fields
+                .get_view("entries") else { fail EventError { message: "its entries are not a list" } }
+            for v in items.view_of() { entries.push(credit_entry(v, string_field(v, "op") ?? "")?) }
+        },
+        "credits-reserved" => entries.push(credit_entry(e.fields, "reserve")?),
+        "credits-released" => entries.push(credit_entry(e.fields, "release")?),
+        _ => (),
+    }
+}
+pub fn project_credits(events: [StoredEvent]) -> Vec<CreditEntry> fails { EventError } {
+    let entries: Vec<CreditEntry> = []
+    replay_events(events) { e => try apply_credit(mut entries, e) }?
+    entries
+}
+pub fn filed_still(events: [StoredEvent], stills: Set<str>) -> Option<str> {
+    let result: Option<str> = .None
+    for e in events {
+        if e.kind == "still-filed" && string_field(e.fields, "still") is .Some(s) && stills.contains(s) {
+            if string_field(e.fields, "file") is .Some(path) { result = .Some(path.clone()) }
+        }
+    }
+    result
+}
+
+// A later proposal may reuse an old id. Only follow the moves made *after*
+// this particular request, not the moves earlier in the episode.
+priv fn moves_of(e: StoredEvent) -> Option<view std.json.Value> {
+    if e.kind != CHANGE { return .None }
+    let moves = e.fields.get_view("carried")?
+    if moves.is_object() { .Some(moves) } else { .None }
+}
+priv fn moved_slot(e: StoredEvent, slot: str) -> Option<str> { string_field(moves_of(e)?, slot) }
+pub fn slot_names(events: [StoredEvent], slot: str, line: u64) -> Vec<str> {
+    let names: Vec<str> = [slot.clone()]
+    for e in events {
+        if e.line > line && moved_slot(e, names[names.len() - 1]) is .Some(next) { names.push(next.clone()) }
+    }
+    names
+}
+pub fn slot_now(events: [StoredEvent], slot: str, line: u64) -> str {
+    let now = slot.clone()
+    for e in events { if e.line > line && moved_slot(e, now) is .Some(next) { now = next.clone() } }
+    now
+}
+pub fn slot_carried(events: [StoredEvent], slot: str, line: u64) -> Option<str> {
+    let now = slot.clone()
+    for e in events { if e.line > line && moves_of(e) is .Some(m) { now = string_field(m, now)? } }
+    .Some(now)
+}
+priv fn each_put(e: StoredEvent, see: std.json.Value -> ()) {
+    if e.kind == START && e.fields.get_view("decisions") is .Some(.List(items)) {
+        for item in items.view_of() { see(item) }
+    }
+    if e.kind == CHANGE && e.fields.get_view("ops") is .Some(.List(ops)) {
+        for op in ops.view_of() {
+            if string_field(op, "op") == .Some("put") && op.get_view("decision") is .Some(d) { see(d) }
+        }
+    }
+}
+priv fn paths_in(e: StoredEvent, slot: str, recording: bool) -> Vec<Option<str>> {
+    let paths: Vec<Option<str>> = []
+    each_put(e) { d =>
+        if string_field(d, "id") == .Some(slot.clone()) && d.get_view("slot") is .Some(s) && s.is_object() {
+            let media = if recording { field(field(s, "voiceOver"), "recorded") } else { field(s, "video") }
+            paths.push(string_field(media, "path"))
+        }
+    }
+    paths
+}
+pub fn recording_changed(events: [StoredEvent], asked: str, line: u64) -> bool {
+    let held: Option<str> = .None
+    let slot = asked.clone()
+    for e in events {
+        if e.line >= line && moved_slot(e, slot) is .Some(to) { slot = to.clone() }
+        for path in paths_in(e, slot, true) {
+            if e.line < line { held = path.clone() } else if path != held { return true }
+        }
+    }
+    false
+}
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "camelCase") pub enum Availability { Free, Placed, Taken }
+priv fn asked_at(events: [StoredEvent], job: std.json.Value) -> i64 {
+    for i in 0..events.len {
+        if events[i].kind == "video-requested" && field(events[i].fields, "job") == job { return i.to_i64() }
+    }
+    -1
+}
+pub fn place_of(events: [StoredEvent], job: str, present: Option<str>) -> Availability fails { EventError } {
+    let asked = asked_at(events, .Str(job.clone()))
+    if asked < 0 { return .Free }
+    for e in events {
+        if e.kind == CHANGE && string_field(e.fields, "job") == .Some(job.clone()) { return .Placed }
+    }
+    let slot = event_text(events[asked.to_u64()].fields, "slot")?
+    let path: Option<str> = .None
+    let result: Availability = .Free
+    for i in 0..events.len {
+        let e = events[i]
+        if i >= asked.to_u64() && moved_slot(e, slot) is .Some(to) { slot = to.clone() }
+        for found in paths_in(e, slot, false) {
+            if i >= asked.to_u64() && found != path {
+                // A prompt edit next to the file is not a new choice of video.
+                let earlier = e.fields.get_view("job") is .Some(by) && asked_at(events, by) < asked
+                result = if earlier { .Free } else { .Taken }
+            }
+            path = found.clone()
+        }
+    }
+    if present.is_none() { .Free } else { result }
+}

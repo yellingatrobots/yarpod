@@ -1,0 +1,51 @@
+namespace yarpod.core
+
+pub const CHAPTER_FRAMES_MIN: i64 = 10 * FRAME_RATE
+@derive(std.Json) pub struct PlacedChapter { pub index: u64, pub out: i64, pub title: str }
+pub fn notes_of(ds: Vec<Decision>) -> Option<Decision> { ds.find { d => d is .Notes(_) } }
+
+pub fn chapters_now(parts: [Part], timeline: Timeline, chapters: Vec<Chapter>) -> Vec<PlacedChapter>
+    fails { ClockError } {
+    chapters_with(timeline, chapters, { name => offset_of(parts, name) })?
+}
+// The browser projection has offsets but not the source media or takes.
+pub fn chapters_with(timeline: Timeline, chapters: Vec<Chapter>, offset: str -> Option<i64>) -> Vec<PlacedChapter>
+    fails { ClockError } {
+    let segments = Map.new<str, i64>()
+    for mark in timeline.markers { if mark.kind == "segment" { segments.insert(mark.decision.clone(), mark.out) } }
+    let placed: Vec<PlacedChapter> = []
+    for i in 0..chapters.len() {
+        let chapter = chapters[i]
+        let marked: Option<i64> = if chapter.segment is .Some(id) { segments.lookup(id) } else { .None }
+        let out = marked ?? out_with(timeline, chapter.at, offset)?
+        let title = trimmed(chapter.title)
+        if !title.is_empty() { placed.push(PlacedChapter { index: i, out, title }) }
+    }
+    placed.sort_by_key { p => p.out }
+    if !placed.is_empty() { placed[0].out = 0 }
+    // Test the duration against the next original chapter, not the next
+    // survivor. The first published chapter must still start at zero.
+    let kept: Vec<PlacedChapter> = []
+    for i in 0..placed.len() {
+        let end = if i + 1 == placed.len() { timeline.frames } else { placed[i + 1].out }
+        if end - placed[i].out >= CHAPTER_FRAMES_MIN { kept.push(placed[i].clone()) }
+    }
+    if !kept.is_empty() { kept[0].out = 0 }
+    kept
+}
+pub fn chapter_clock(out: i64) -> str {
+    let seconds = out / FRAME_RATE
+    let hours = seconds / 3600
+    let minutes = seconds / 60 % 60
+    let rest = two(seconds % 60)
+    if hours > 0 { "$hours:${two(minutes)}:$rest" } else { "$minutes:$rest" }
+}
+pub fn notes_text(summary: str, chapters: Vec<PlacedChapter>) -> str {
+    let text = trimmed(summary)
+    if !text.is_empty() && !chapters.is_empty() { text.push("\n\n") }
+    for i in 0..chapters.len() {
+        if i != 0 { text.push("\n") }
+        text.push("${chapter_clock(chapters[i].out)} ${chapters[i].title}")
+    }
+    text
+}

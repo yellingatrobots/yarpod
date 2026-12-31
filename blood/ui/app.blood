@@ -1,0 +1,396 @@
+namespace editor
+
+struct Editor {
+    state: Option<State> = .None, turns: Option<Vec<yarpod.core.Turn>> = .None,
+    peaks: Option<yarpod.core.Peaks> = .None, place: Option<yarpod.core.Place> = .None,
+    player: Player = Player {}, current: str = "", message: str = "", width: f64 = 0.0,
+    viewport: Viewport = Viewport { span: 1.0 }, automatic: bool = true,
+    follow: bool = true, dialog: str = "", started: bool = false, notice: u64 = 0,
+    keys: Map<str, str> = key_map(),
+    at: Places = Places {}, last_marks: Option<yarpod.core.Marks> = .None, held: Vec<Step> = [], before_mute: str = "",
+    jobs: Book = Book {}, work: Work = Work {}, notes: Notebook = Notebook {}, voice: Voice = Voice {},
+    ledger: Option<Ledger> = .None, learn: Option<LessonJob> = .None,
+    balance: Option<f64> = .None, balance_error: str = "It is being read.",
+    seen_lesson: str = "", art: str = "", saving: bool = false, announced: i64 = 0,
+    slots: Slots = Slots {}, gallery: Gallery = Gallery {}, cinema: Cinema = Cinema {}, proposals: Runs = Runs {},
+    sting: Sting = Sting {}, draft: Option<Draft> = .None, edge: u64 = 0, burst: Burst = Burst {}, mode: str = "",
+    drag: Option<Drag> = .None, reader: Reader = Reader {}, range_left: f64 = 0.0, range_right: f64 = 0.0,
+    connection: Connection = Connection {}, framing: Framing = Framing {},
+    restored: Option<State> = .None, listening: Option<Pass> = .None, waiting: str = "", pass_id: u64 = 0,
+    repeat_pass: bool = false, reproject: bool = false,
+    history_wait: str = "", pending: Pending = Pending {}, creating: Vec<Creation> = [],
+    transcript: Option<Script> = .None, bleeps: Vec<Tone> = [], tracks: Option<Tracks> = .None,
+}
+fn Editor.redraw(mut a: Editor, mut asks: Vec<web.Ask>, changed: bool = false) {
+    let .Some(s) = a.restored.take() else {
+        a.draw_tracks(mut asks, changed);
+        return
+    }
+    let show = a.state.take();
+    a.state = .Some(move s)
+    a.draw_tracks(mut asks, changed)
+    a.restored = a.state.take();
+    a.state = show
+}
+fn Editor.draw_tracks(mut a: Editor, mut asks: Vec<web.Ask>, changed: bool) {
+    let .Some(s) = a.state else { return };
+    let .Some(p) = a.place else { return }
+    let .Some(turns) = a.turns else { return };
+    let .Some(peaks) = a.peaks else { return }
+    if changed {
+        a.reader.rebuild = true;
+        a.bleeps = tones(s);
+        a.transcript = .Some(script(s, turns, a.bleeps))
+    }
+    let tracks = a.tracks.take() ?? Tracks {}
+    tracks.render(s, a.viewport, p.preferences, a.bleeps, mut asks)
+    tracks.mic_bars(s, a.viewport, p.preferences, peaks, mut asks)
+    a.tracks = .Some(move tracks)
+}
+fn Editor.wave(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    let .Some(t) = a.tracks.take() else { return }
+    if e.msg == "fine" {
+        let current = t.reading.take() == .Some(t.generation)
+        if e.ok {
+            t.tiles.push(decode<yarpod.ingest.FinePeaks>(e.value)?)
+            if t.tiles.len() > 12 { let _ = t.tiles.try_remove(0) }
+            if a.screen() is .Some(s) && a.place is .Some(p) && a.peaks is .Some(peaks) { t.mic_bars(s, a.viewport,
+                    p.preferences, peaks, mut asks, true) }
+        } else {
+            a.notify(mut asks, "Detailed sound: ${e.value}")
+            if !current { t.read_next(mut asks) }
+        }
+    } else if e.msg.starts_with("file:") {
+        let ticket = std.num.parse_u64(e.msg[5..e.msg.len()]) ?? 0
+        let data: Option<yarpod.ingest.FilePeaks> = if e.ok { .Some(decode<yarpod.ingest.FilePeaks>(e.value)?) } else {
+            .None }
+        if t.files.finish(ticket, move data) is .Some(path) {
+            if !e.ok { a.notify(mut asks, "File sound: ${e.value}") }
+            else { for i in 0..t.waves.len() { if t.waves[i].path == path { t.file_bars(i, mut asks) } } }
+        }
+    } else {
+        let parts = e.msg.split(":")
+        if parts[1] == "${t.generation}" {
+            let i = std.num.parse_u64(parts[2]) ?? {
+                assert false;
+                return
+            }
+            t.waves[i].width = std.num.max(1.0, e.x).to_u64();
+            t.file_bars(i, mut asks)
+        }
+    }
+    a.tracks = .Some(move t)
+}
+fn Editor.begin(mut a: Editor, mut asks: Vec<web.Ask>) {
+    if a.started || a.turns.is_none() || a.peaks.is_none() { return }
+    let .Some(s) = a.state else { return }
+    let .Some(place) = a.place else { return }
+    a.started = true
+    let prefs = place.preferences.clone();
+    a.gallery.initial_count = prefs.stills_count
+    a.current = place.decision.clone() ?? ""
+    if !s.decisions.any({ d => d.id() == a.current &&
+            !(d is .Notes(_) | .Art(_)) }) { a.current = s.decisions[ordered(s)[0]].id().to_owned() }
+    a.viewport = automatic_view(s, a.current, prefs)
+    a.before_mute = a.current.clone();
+    a.last_marks = place.marks
+    if (place.open.page == .Review || place.decision.is_some()) && s.decision(a.current) is .Some(d) {
+        a.player.out = if place.open.page == .Review || d is .Cut(_) { if span(s, d,
+                place.preferences) is .Some(r) { r.start } else { 0i64 } } else { std.num.min(s.timeline.frames - 1,
+                s.marker(a.current) ?? 0) }
+    }
+    if place.open.panel is .Some(panel) { request_panel(mut asks, panel, mut a.proposals, a.gallery.filings) }
+    let variety = variety_form(prefs);
+    a.art = art_form(prefs, variety, s, a.gallery);
+    a.slots.variety = move variety
+    a.redraw(mut asks, true)
+    icons(mut asks)
+    for key in ["ledger", "balance", "settings", "characters", "models", "setups"] { get(mut asks, key) }
+    a.refresh_lists(mut asks);
+    a.connection.begin(mut asks);
+    open_player(mut asks)
+    asks.push(.ObserveSize { selector: "#scrub", then: "width" })
+}
+// Replies that have their own failure handling consume the event even when
+// their request has since been superseded. Only ordinary replies start the page.
+fn Editor.media_reply(mut editor: Editor, event: web.Event, mut asks: Vec<web.Ask>) -> bool fails { Problem } {
+    let message = event.msg
+    if message is "mouseover" | "mouseout" { hover(event, mut asks) }
+    else if message == "hovered" { return true }
+    else if message.starts_with("canplay:") { editor.can_play(event, mut asks) }
+    else if message.starts_with("film:") || message.starts_with("together:") {
+        let current = message == "together:${editor.cinema.serial}" || message == "film:${editor.cinema.film_id}"
+        if !event.ok && current { editor.notify(mut asks, event.value) }
+    } else if message is "stills" | "videos" || message.starts_with("retry:") || message.starts_with("poll:") {
+        editor.read_list(event, mut asks)?
+    } else if message == "times" { update_times(event, mut asks)? }
+    else if message == "heard" {
+        if !event.ok { editor.player.frame_error = "Frame sound: ${event.value}" }
+        else if event.value == "true" { editor.player.frame_error = "" }
+    } else if message == "fine" || message.starts_with("wave:") || message.starts_with("file:") {
+        editor.wave(event, mut asks)?
+    } else if message.starts_with("voice:") { editor.voice_reply(mut asks, event)? }
+    else if message.starts_with("restored:") {
+        if message != "restored:${editor.pass_id}" || editor.waiting == "" { return true }
+        if event.ok { editor.restoration(mut asks, decode<Restored>(event.value)?) }
+        else {
+            editor.stop_wait()
+            editor.notify(mut asks, event.value)
+        }
+    } else { return false }
+    true
+}
+fn Editor.work_reply(mut editor: Editor, event: web.Event, mut asks: Vec<web.Ask>) -> bool fails { Problem } {
+    let message = event.msg
+    if message.starts_with("art-fields:") { editor.art_fields(event, mut asks)? }
+    else if message.starts_with("slot-count:") {
+        if message == "slot-count:${editor.current}" { editor.generate_count(mut asks,
+                decode<std.json.Value>(event.value)?) }
+    } else if message.starts_with("notes:") || message == "copied" { editor.notes_reply(event, mut asks)? }
+    else if message.starts_with("submission:") { editor.submitted(event, mut asks)? }
+    else if message.starts_with("proposal:") { editor.proposal_reply(event, mut asks)? }
+    else if message.starts_with("stamp:") {
+        if !event.ok { fail problem(event.value) }
+        editor.gallery.stamps.insert(message[6..message.len()].clone(), decode<str>(event.value)?)
+        if editor.place is .Some(place) && editor.state is .Some(state) {
+            editor.art = art_form(place.preferences, editor.slots.variety, state, editor.gallery)
+        }
+    } else if message.starts_with("art:") || message.starts_with("filed:") { editor.art_reply(event, mut asks)? }
+    else if message == "ledger:${editor.jobs.charge}" { get(mut asks, "ledger") }
+    else if message == "balance:${editor.jobs.charge}" { get(mut asks, "balance") }
+    else { return false }
+    true
+}
+fn Editor.edit_reply(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    if a.cinema.saving.take() is .Some(i) { if e.ok { a.cinema.stop() } else { enable_take(mut asks, i, true) } }
+    let trimmed = a.burst.sent.is_some();
+    let moved = a.voice.sent.is_some();
+    let music = a.sting.sent.is_some();
+    let placed = a.framing.sent.is_some()
+    let result: TrimResult = if e.ok { .Accepted } else { .Refused }
+    a.accept(e, mut asks)?;
+    a.sting_accepted(mut asks, e.ok)
+    a.trim_saved(mut asks, result);
+    a.voice_saved(mut asks, result);
+    a.sting_saved(mut asks, result);
+    a.share_saved(mut asks, result)
+    a.resume_work(e.ok, mut asks)
+    if !trimmed { a.drain(mut asks) }
+    if !moved || a.voice.draft.is_none() { a.drain_voice(mut asks) }
+    if !music || a.sting.draft.is_none() { a.drain_sting(mut asks) }
+    if !placed { a.save_share(mut asks) }
+}
+fn Editor.state_reply(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) -> bool fails { Problem } {
+    let msg = e.msg
+    if msg == "frame-save:${a.framing.serial}" { a.save_share(mut asks) }
+    else if msg == "blur" {
+        a.release_trim("", mut asks)
+        a.framing.pan = .None
+        a.framing.release(mut asks)
+    } else if msg == "trim:${a.burst.serial}" { a.drain(mut asks) }
+    else if msg == "sting:${a.sting.serial}" { a.drain_sting(mut asks) }
+    else if msg is "saved" | "undo" | "redo" { a.edit_reply(e, mut asks)? }
+    else if msg == "kept" {
+        a.at.sent(mut asks);
+        if !e.ok { a.notify(mut asks, "Where you are could not be kept: ${e.value}") }
+    } else if msg.starts_with("snapshot:") {
+        if e.ok { a.apply(decode<State>(e.value)?, mut asks, "", false) }
+        else { a.notify(mut asks, e.value) }
+        let revision = if a.state is .Some(s) { s.revision } else { -1i64 }
+        if a.connection.read(msg, revision) is .Some(next) { a.announced_revision(mut asks, next) }
+    } else if msg.starts_with("connection:") {
+        if msg == "connection:open" { a.refresh_lists(mut asks) }
+        a.connection.update(e, mut asks)
+    } else if msg == "clear:${a.notice}" { a.message = "" }
+    else if msg == "flush:${a.at.timer}" || msg == "pagehide" { a.at.flush(mut asks, msg == "pagehide") }
+    else { return false }
+    true
+}
+fn Editor.failed_reply(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    let msg = e.msg
+    if msg == "characters" {
+        a.notify(mut asks, "The characters' pictures: ${e.value}");
+        return
+    }
+    if msg == "settings" {
+        a.slots.settings_ready = true;
+        a.notify(mut asks, "Cannot read microphone setting: ${e.value}");
+        return
+    }
+    if msg == "devices" {
+        a.slots.device_error = e.value.clone();
+        return
+    }
+    if msg == "models" {
+        a.slots.error = e.value.clone();
+        return
+    }
+    if msg == "balance" {
+        a.balance = .None;
+        a.balance_error = e.value.clone();
+        return
+    }
+    if msg.starts_with("loaded:") || msg is "opened" | "playing" | "removed" {
+        a.player.failed = e.value.clone();
+        a.player.pause(mut asks);
+        return
+    }
+    fail problem(e.value)
+}
+fn Editor.receive(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    if a.media_reply(e, mut asks)? || a.work_reply(e, mut asks)? || a.state_reply(e, mut asks)? { return }
+    if !e.ok {
+        a.failed_reply(e, mut asks)?;
+        return
+    }
+    let msg = e.msg
+    match msg {
+        "turns" => a.turns = .Some(decode<Vec<yarpod.core.Turn>>(e.value)?),
+        "place" => a.place = .Some(decode<yarpod.core.Place>(e.value)?),
+        "peaks" => a.peaks = .Some(decode<yarpod.core.Peaks>(e.value)?),
+        "state" => a.apply(decode<State>(e.value)?, mut asks, "", false),
+        "event" => {
+            let event = decode<std.json.Value>(e.value)?
+            if string(event, "type") == "job" { a.job_event(mut asks, decode<Job>(e.value)?, false) }
+            else { a.live(mut asks, event) }
+        },
+        "allocated" => a.allocated(mut asks, decode<str>(e.value)?),
+        "history-wait" => { if a.state.take() is .Some(s) {
+                let direction = std.mem.take(mut a.history_wait);
+                a.history(s, mut asks, direction);
+                a.state = .Some(move s)
+            } },
+        "width" => { if a.width != e.x {
+                a.width = e.x;
+                a.redraw(mut asks)
+            } },
+        "click" | "keydown" | "keyup" | "wheel" | "change" | "submit" | "input" | "pointerover" | "pointerdown" |
+            "pointermove" | "pointerup" | "pointercancel" | "lostpointercapture" => { if a.started { a.input(e,
+                    mut asks) } },
+        "tracks-menu" => a.work.tracks_open = e.checked,
+        "opened" => a.player.ready = true,
+        "removed" => a.player.removing = false,
+        "tick" => {
+            if a.screen() is .Some(s) {
+                let frames = s.timeline.frames
+                a.player.tick(mut asks, decode<Tick>(e.value)?, frames)
+                let next = a.viewport.reveal(frames, a.player.out)
+                if next != a.viewport {
+                    a.viewport = next;
+                    a.redraw(mut asks)
+                }
+            }
+        },
+        _ => a.resources(e, mut asks)?,
+    }
+    a.begin(mut asks)
+}
+fn Editor.resources(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    let msg = e.msg
+    match msg {
+        "characters" => {
+            a.gallery.casts = decode<Casts>(e.value)?
+            if a.place is .Some(p) && a.state is .Some(s) { a.art = art_form(p.preferences, a.slots.variety, s,
+                    a.gallery) }
+        },
+        "models" => a.slots.models = decode<Vec<Model>>(e.value)?,
+        "settings" => {
+            a.slots.settings_ready = true;
+            a.slots.microphone = string(decode<std.json.Value>(e.value)?, "microphone");
+            a.voice.selected = a.slots.microphone.clone()
+        },
+        "devices" => {
+            let devices = decode<Vec<Microphone>>(e.value)?
+            if devices.is_empty() { a.slots.device_error = "No microphones found." }
+            if missing_mic(devices, a.voice.selected) is .Some(why) { a.notify(mut asks, why) }
+            a.slots.devices = .Some(move devices)
+        },
+        "setups" => a.slots.setups = decode<Map<str,
+        yarpod.core.Setup>>(e.value)?,
+        "picked-movie" => a.apply(decode<State>(e.value)?, mut asks, "", false),
+        "ledger" => a.ledger = read_ledger(decode<std.json.Value>(e.value)?),
+        "jobs" => {
+            for j in decode<Vec<Job>>(e.value)? { a.job_event(mut asks, j, true) };
+            if a.seen_lesson == "" {
+                get(mut asks, "learn");
+                a.seen_lesson = "loading"
+            }
+        },
+        "learn" => a.learn = decode<WaitingLesson>(e.value)?.job,
+        "balance" => a.balance = field(decode<std.json.Value>(e.value)?, "credits").as_f64(),
+        _ => { if msg.starts_with("loaded:") { a.player.complete(msg[7..msg.len()]) } },
+    }
+}
+impl web.App for Editor {
+    fn draw(a: Editor) -> Vec<web.Node> {
+        let body = bind("body").when("click", "click").when("keydown", "keydown").when("keyup", "keyup").when("change",
+            "change").when("wheel", "wheel")
+        for name in ["input", "submit", "pointerdown", "pointermove", "pointerup", "pointercancel",
+            "lostpointercapture"] { body = body.when(name, name) }
+        if a.place is .Some(p) { body = body.prop("class.board", "${p.open.page==.Review}").prop("class.script",
+                "${p.open.script}") }
+        let nodes: Vec<web.Node> = [.El(move body), text("#message", a.message)]
+        if !a.started { return nodes }
+        let .Some(s) = a.state else {
+            assert false;
+            return nodes
+        }
+        if a.place is .Some(p) && a.screen() is .Some(screen) {
+            a.framing.draw(screen, a.current, a.player.out, a.restored.is_some(), mut nodes)
+            nodes.push(a.voice.stop_control());
+            a.panels(s, p, mut nodes);
+            a.picker(mut nodes);
+            a.watch(screen, p, mut nodes);
+            a.selection(p, mut nodes);
+            a.draw_pass(mut nodes)
+        }
+        nodes.push(.El(bind("#track-menu").when("toggle", "tracks-menu")))
+        a.connection.draw(num(s.episode.number), mut nodes)
+        a.cinema.draw(a.connection.origin, mut nodes)
+        a.gallery.dialog(a.connection.origin, mut nodes)
+        nodes.push(text("#episode", "/　Episode ${num(s.episode.number)}"))
+        nodes.push(text("#clock", tc(a.player.out)))
+        nodes.push(text("#problem", a.player.problem()))
+        nodes.push(html("#ticks", ticks(a.viewport, a.width)))
+        nodes
+    }
+    fn on(mut a: Editor, e: web.Event) -> Vec<web.Ask> {
+        let asks: Vec<web.Ask> = []
+        let art_busy = a.work.art_pending()
+        try { a.receive(e, mut asks)? } catch {
+            p => a.message = "${e.msg}: ${p.message}"
+        }
+        if a.started {
+            if !(e.msg is "tick" | "times") && a.state is .Some(show) { a.gallery.draw(show, a.current, mut asks) }
+            if !(e.msg is "tick" | "times") && (a.gallery.stills.running || a.gallery.videos.running) { ask(mut asks,
+                    "times", "null", "times") }
+            if e.msg != "tick" && (art_busy || a.work.art_pending()) { a.art_buttons(mut asks) }
+            if a.reproject {
+                a.reproject = false;
+                a.redraw(mut asks, true)
+            }
+            if a.place is .Some(place) && place.marks is .Some(m) && a.screen() is .Some(s) {
+                let left = a.viewport.position(s.output(m.start).to_f64());
+                let right = a.viewport.position(s.output(m.end ?? m.start).to_f64())
+                a.range_left = left;
+                a.range_right = right
+            }
+            a.read_along(mut asks)
+            if a.state is .Some(s) {
+                a.voice.sync(s, a.current, mut asks)
+                if a.place is .Some(p) {
+                    a.voice.track_owner(s, p, a.current)
+                    a.notes.sync(s, p.open.panel == .Some(.Shownotes), mut asks)
+                }
+                if !a.saving { a.framing.track(s, a.current, a.player.out, a.player.rate == 0 && a.restored.is_none()) }
+            }
+            if !a.slots.asked && a.state is .Some(s) && s.decision(a.current) is .Some(d) &&
+                slotted(d).is_some() { a.slots.ensure_devices(mut asks) }
+            if a.restored is .Some(screen) { a.player.pump(screen,
+                    mut asks) } else if a.state is .Some(s) { a.player.pump(s, mut asks) }
+        }
+        asks
+    }
+}
+@export("page_start") pub fn page_start() -> u64 needs { web.Browser } { web.start(Editor {}, initial()) }
+@export("page_event") pub fn page_event(id: u64, json: [u8]) needs { web.Browser } { web.event<Editor>(id, json) }

@@ -1,0 +1,91 @@
+namespace yarpod.assist
+
+@derive(Copy) priv struct Piece { out: yarpod.core.Range, source: yarpod.core.Range }
+@derive(std.Json) pub struct HeardTurn { pub at: i64, pub turn: yarpod.core.Turn }
+priv fn heard_by(episode: yarpod.core.Episode, timeline: yarpod.core.Timeline, host: yarpod.core.Host,
+    span: yarpod.core.Range) -> Vec<Piece> {
+    let sounds: Vec<Piece> = []
+    for sound in timeline.sounds {
+        let .Host { part, host: who, start } = sound.source else { continue }
+        if who != host { continue }
+        let .Some(i) = episode.parts.find_index({ p => p.id == part }) else {
+            assert false;
+            continue
+        }
+        let offset = episode.parts[i].offset + start - sound.out.start
+        for out in yarpod.core.audible_ranges(sound, span) {
+            sounds.push(Piece { out, source: yarpod.core.range(offset + out.start, offset + out.end) })
+        }
+    }
+    sounds.sort_by_key { a => a.out.start }
+    let pieces: Vec<Piece> = []
+    for piece in sounds {
+        let n = pieces.len()
+        if n > 0 && pieces[n - 1].out.end == piece.out.start && pieces[n - 1].source.end == piece.source.start {
+            pieces[n - 1].out.end = piece.out.end
+            pieces[n - 1].source.end = piece.source.end
+        } else { pieces.push(piece) }
+    }
+    pieces
+}
+// Do not return words that are cut in half, muted or timed past a part.
+pub fn heard_turns(episode: yarpod.core.Episode, timeline: yarpod.core.Timeline,
+    span: yarpod.core.Range) -> Vec<HeardTurn> {
+    let josh = heard_by(episode, timeline, .Josh, span)
+    let ian = heard_by(episode, timeline, .Ian, span)
+    let kept: Vec<HeardTurn> = []
+    for turn in yarpod.ingest.turns_of(episode, .LeftOut) {
+        let pieces = if turn.host == .Josh { josh } else { ian }
+        for piece in pieces {
+            if !turn.range.overlaps(piece.source) { continue }
+            let words: Vec<yarpod.core.TurnWord> = []
+            let end = 0i64
+            for word in turn.words {
+                if !word.range.inside(piece.source) { continue }
+                words.push(word.clone())
+                end = std.num.max(end, word.range.end)
+            }
+            if words.is_empty() { continue }
+            let first = words[0].range.start
+            let at = piece.out.start + first - piece.source.start
+            let heard = yarpod.core.Turn { host: turn.host, range: yarpod.core.range(first, end), words }
+            kept.push(HeardTurn { at, turn: heard })
+        }
+    }
+    kept.sort_by_key { item => item.at }
+    kept
+}
+priv fn said_key(turns: Vec<HeardTurn>) -> str {
+    let said: Vec<Vec<str>> = []
+    for host in yarpod.core.HOSTS {
+        let words: Vec<str> = []
+        for item in turns {
+            if item.turn.host != host { continue }
+            for w in item.turn.words { words.push(w.text.clone()) }
+        }
+        said.push(words)
+    }
+    let id = std.enc.hex_32(std.crypto.sha256(yarpod.js.stringify(said)))
+    id[0..16].clone()
+}
+pub fn heard_key(episode: yarpod.core.Episode, timeline: yarpod.core.Timeline) -> str {
+    said_key(heard_turns(episode, timeline, yarpod.core.range(0, timeline.frames)))
+}
+pub fn segment_turns(episode: yarpod.core.Episode, decisions: Vec<yarpod.core.Decision>,
+    id: str) -> Vec<yarpod.core.Turn> fails { Failure } {
+    if !decisions.any({ d => d is .Show(_) }) { fail problem("Cannot set up a segment without a show") }
+    if !decisions.any({ d => d is .Segment(s) && s.base.id == id }) { fail problem("Unknown segment: $id") }
+    let timeline = yarpod.core.derive(episode, decisions)
+    let .Some(i) = timeline.markers.find_index({ m => m.kind == "segment" && m.decision == id }) else {
+        fail problem("assertion failed: segment $id is marked on the timeline")
+    }
+    let start = timeline.markers[i].out
+    let end = timeline.frames
+    for mark in timeline.markers { if mark.kind == "segment" && mark.out > start {
+            end = mark.out;
+            break
+        } }
+    let result: Vec<yarpod.core.Turn> = []
+    for item in heard_turns(episode, timeline, yarpod.core.range(start, end)) { result.push(item.turn.clone()) }
+    result
+}

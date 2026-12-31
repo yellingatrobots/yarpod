@@ -1,0 +1,93 @@
+namespace yarpod.server
+
+// A fresh projection for each transaction. Only the single HTTP owner may
+// change it, and workers cannot outlive or commit a speculative reservation.
+priv fn credit_entries(a: App) -> Vec<yarpod.generate.LedgerEntry> fails { Failure } {
+    let credit = try { yarpod.core.project_credits(a.store.events)? } catch {
+        e => fail problem(e.message)
+    }
+    decode(json(credit))?
+}
+priv fn ledger(a: App) -> yarpod.generate.Ledger fails { Failure } {
+    let entries = credit_entries(a)?
+    let ceiling = a.options.ceiling_usd * yarpod.generate.CREDITS_PER_USD
+    try { yarpod.generate.Ledger.new(ceiling, entries)? } catch {
+        e => fail problem(e.message)
+    }
+}
+priv fn ledger_view(a: App) -> std.json.Value needs { http.Client } fails { Failure } {
+    if a.options.rpc.is_some() { return dep(a.options, "generate.ledger", [])? }
+    let l = ledger(a)?
+    obj([("creditsPerUsd", json(yarpod.generate.CREDITS_PER_USD)), ("ceilingCredits", json(l.ceiling_credits())),
+        ("reservedCredits", json(l.total_credits()))])
+}
+priv fn open_credits(mut a: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    if !a.store.events.any({ e => e.kind == "credits-imported" }) {
+        let entries = try { yarpod.generate.read_entries("${a.store.dir}/ledger.jsonl")? } catch {
+            yarpod.generate.Failure { message, .. } => fail problem(message),
+            _ => ?
+        }
+        if !entries.is_empty() { a.store.record([obj([("type", .Str("credits-imported")), ("entries",
+                        json(entries))])])? }
+    }
+    let _ = ledger(a)?
+}
+priv fn release_credit(mut a: App, id: str, reason: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    let l = ledger(a)?
+    try { l.release(id, reason) { _ => .Ok(()) }? } catch {
+        e => fail problem(e.message)
+    }
+    a.store.record([obj([("type", .Str("credits-released")), ("id", json(id)), ("reason", json(reason))])])?
+}
+priv fn release_unsent(mut a: App, model: str, job: str) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    if a.options.rpc.is_some() {
+        let _ = dep(a.options, "generate.releaseUnsent", [json(model), json(job)])?;
+        return
+    }
+    let held = Set.new<str>()
+    for e in credit_entries(a)? {
+        match e {
+            .Reserve { id, .. } => { if id.ends_with(":$model/$job") { let _ = held.insert(id.clone()) } },
+            .Release { id, .. } => { let _ = held.remove(id) },
+        }
+    }
+    for id in held.items() { release_credit(mut a, id, "nothing was sent before the server stopped")? }
+}
+@derive(std.Json) priv struct Hold { id: str, credits: f64, request: yarpod.generate.VideoRequest }
+priv fn release_batch(mut a: App, holds: Vec<Hold>, why: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    for h in holds { release_credit(mut a, h.id, why)? }
+}
+priv fn reserve_batch(mut a: App, requests: Vec<yarpod.generate.VideoRequest>) -> Vec<Hold> needs { std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let .Some(provider) = a.provider.clone() else { fail problem("no video catalogue") }
+    ensure_account(mut a)?
+    for r in requests { let _ = try { yarpod.generate.check_video_request(provider.catalogue, r)? } catch {
+            e => fail problem(e.message)
+        } }
+    let projected = ledger(a)?
+    let holds: Vec<Hold> = []
+    for r in requests {
+        let reserved = try {
+            let m = yarpod.generate.model_of(provider.catalogue, r.model_id)?
+            yarpod.generate.reserve_video(provider.catalogue, m, r, mut projected) { _ => .Ok(()) }?
+        } catch {
+            e => {
+                release_batch(mut a, holds, "the bake-off did not fit under the ceiling")?
+                fail problem(e.message)
+            }
+        }
+        let h = Hold { id: reserved.reservation, credits: reserved.credits, request: r.clone() }
+        let event = obj([("type", .Str("credits-reserved")), ("id", json(h.id)), ("credits", json(h.credits))])
+        try { a.store.record([event])? } catch {
+            e => {
+                release_batch(mut a, holds, "the bake-off did not fit under the ceiling")?;
+                fail e
+            }
+        }
+        holds.push(h)
+    }
+    holds
+}

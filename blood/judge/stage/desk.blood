@@ -1,0 +1,196 @@
+namespace stage
+
+// The component tests provide only the handles named in their stand-ins.
+// Return the same browser effects as the page, without building the rest
+// of the shell or starting preview playback.
+@derive(std.Json) struct Desk {
+    op: str, key: str = "", n: u64 = 0, json: str = "", event: Option<web.Event> = .None,
+    place: Option<yarpod.core.Place> = .None, state: Option<editor.State> = .None,
+}
+@derive(std.Json) struct Recorder { phase: str, owner: str, since: Option<f64>, session: u64, html: str, applied: bool,
+    ready: bool }
+@derive(std.Json) struct Result {
+    recorder: Option<Recorder> = .None, edit: Option<yarpod.core.Decision> = .None,
+    voice: Option<editor.Move> = .None, part: str = "",
+    asks: Vec<web.Ask> = [], note: Option<str> = .None, status: Option<str> = .None,
+    revision: Option<i64> = .None, job: Option<std.json.Value> = .None,
+    place: Option<yarpod.core.Place> = .None, selections: u64 = 0, dismissed: bool = false,
+}
+fn reflect(nodes: Vec<web.Node>, mut asks: Vec<web.Ask>) {
+    for node in nodes { if node is .El(el) {
+            for attr in el.attrs { asks.push(.Reflect { selector: el.key.clone(), name: attr.name.clone(),
+                    value: attr.value.clone() }) }
+        } }
+}
+fn desk(mut a: editor.Editor, c: Desk) -> str fails { editor.Problem } {
+    let notice = a.notice;
+    let status = a.connection.status.clone()
+    let reply = Result {};
+    let asks: Vec<web.Ask> = [];
+    let nodes: Vec<web.Node> = []
+    let e = c.event.clone() ?? web.Event { msg: "" }
+    if c.state is .Some(s) { a.state = .Some(s.clone()) }
+    if c.place is .Some(p) { a.place = .Some(p.clone()) }
+    match c.op {
+        "place" => desk_place(mut a, c, e, mut reply, mut asks)?,
+        "start" | "retry" | "stream" | "banner" => desk_connection(mut a, c, e, mut reply, mut nodes, mut asks)?,
+        "voice-trim" => desk_voice_trim(mut a, c, e, mut reply, mut asks)?,
+        "trim" => desk_trim(mut a, c, e, mut reply, mut nodes, mut asks),
+        "slots" => slots(mut a, c, e, mut nodes, mut asks)?,
+        "mic" | "recorder" => desk_recorder(mut a, c, e, mut reply, mut asks)?,
+        "jobs" => {
+            if c.key == "dismiss" {
+                a.work.tracks_open = e.checked
+                reply.dismissed = a.work.dismiss(mut asks)
+            } else if c.key == "reply" { a.receive(e, mut asks)? }
+            else if c.key == "receive" { a.job_event(mut asks, editor.decode<editor.Job>(c.json)?, false) }
+            else if c.key != "" { a.submit(e, c.key, mut asks) }
+            if a.state is .Some(s) && a.place is .Some(p) { a.panels(s, p, mut nodes) }
+        },
+        _ => fail editor.problem("Unknown desk action ${c.op}"),
+    }
+    if notice != a.notice { reply.note = .Some(a.message.clone()) }
+    if status != a.connection.status { reply.status = .Some(a.connection.status.clone()) }
+    reflect(nodes, mut asks)
+    reply.asks = move asks
+    std.json.encode(reply)
+}
+fn desk_place(mut a: editor.Editor, c: Desk, e: web.Event, mut reply: Result, mut asks: Vec<web.Ask>)
+    fails { editor.Problem } {
+    let .Some(p) = a.place.take() else {
+        assert false;
+        return
+    }
+    match c.key {
+        "initial" => (),
+        "select" => a.at.choose(mut p, mut asks, e.value),
+        "changed" => {
+            let current = p.decision.clone() ?? "";
+            a.at.changed(mut p, mut asks, c.n, e.value, current)
+        },
+        "mark" => a.mark(mut p, mut asks, editor.decode<Option<yarpod.core.Marks>>(c.json)?),
+        "look" => {
+            let before = p.open;
+            p.open = editor.decode<yarpod.core.OpenView>(c.json)?;
+            a.at.look(mut asks, before, p.open)
+        },
+        "prefer" => {
+            p.preferences = editor.decode<yarpod.core.Preferences>(c.json)?;
+            a.at.prefer(mut asks, e.key, e.value)
+        },
+        "flush" => a.at.flush(mut asks),
+        "reply" => a.receive(e, mut asks)?,
+        _ => fail editor.problem("Unknown place action ${c.key}"),
+    }
+    reply.selections = a.at.selections;
+    reply.place = .Some(p.clone());
+    a.place = .Some(move p)
+}
+fn desk_connection(mut a: editor.Editor, c: Desk, e: web.Event, mut reply: Result, mut nodes: Vec<web.Node>,
+    mut asks: Vec<web.Ask>) fails { editor.Problem } {
+    match c.op {
+        "start" => a.connection.begin(mut asks),
+        "retry" => a.connection.retry(mut asks),
+        "stream" => {
+            if e.msg == "event" {
+                let message = editor.decode<std.json.Value>(e.value)?
+                if editor.string(message, "type") == "job" { reply.job = .Some(move message) }
+                else { reply.revision = a.connection.revision(editor.integer(message, "revision")) }
+            } else if e.msg.starts_with("snapshot:") { reply.revision = a.connection.read(e.msg,
+                    editor.decode<i64>(e.value)?) }
+            else { a.connection.update(e, mut asks) }
+        },
+        "banner" => {
+            if c.key != "" {
+                a.connection.origin = e.value.clone();
+                a.connection.report(c.key, mut asks)
+            }
+            else { a.connection.update(e, mut asks) }
+            a.connection.draw("${c.n}", mut nodes)
+        },
+        _ => fail editor.problem("Unknown desk action ${c.op}"),
+    }
+}
+fn desk_voice_trim(mut a: editor.Editor, c: Desk, e: web.Event, mut reply: Result, mut asks: Vec<web.Ask>)
+    fails { editor.Problem } {
+    a.current = c.json.clone();
+    a.player.out = c.n.to_i64()
+    let .Some(s) = a.state.take() else { fail editor.problem("No state for voice trim") }
+    if e.msg == "select" { a.voice.sync(s, a.current, mut asks) }
+    else if e.msg == "keyup" { a.release_trim(e.key, mut asks) }
+    else if e.msg == "voice:move:${a.voice.serial}" { reply.edit = a.voice_edit(s, mut asks) }
+    else if e.msg == "saved" { a.voice_saved(mut asks,
+            if e.checked { .Busy } else if e.ok { .Accepted } else { .Refused }) }
+    else if c.key != "" && s.decision(a.current) is .Some(d) {
+        if e.key != "" { let _ = a.key_down(e.key, c.key, false) }
+        a.move_voice(s, d, e, c.key, mut asks)
+    }
+    reply.voice = a.voice.draft.clone();
+    reply.part = editor.PARTS[a.voice.part].clone();
+    a.state = .Some(move s)
+}
+fn desk_trim(mut a: editor.Editor, c: Desk, e: web.Event, mut reply: Result, mut nodes: Vec<web.Node>,
+    mut asks: Vec<web.Ask>) {
+    a.current = c.json.clone();
+    a.player.out = c.n.to_i64()
+    if e.msg.starts_with("trim:") {
+        // trimming() hands a cut to the injected put(), which owns
+        // merging, validation against the episode, and the revision.
+        if e.msg == "trim:${a.burst.serial}" && a.state.take() is .Some(s) {
+            reply.edit = a.take_trim(s, mut asks);
+            a.state = .Some(move s)
+        }
+    } else if e.msg == "saved" { a.trim_saved(mut asks, if e.ok { .Accepted } else { .Refused }) }
+    else if e.msg == "keyup" { a.release_trim(std.text.lower(e.key), mut asks) }
+    else if c.key != "" {
+        if e.key != "" { let _ = a.key_down(std.text.lower(e.key), c.key, false) }
+        let .Some(s) = a.state.take() else {
+            assert false;
+            return
+        }
+        let .Some(p) = a.place.take() else {
+            assert false;
+            return
+        }
+        a.act(s, mut p, e, c.key, mut asks)
+        a.state = .Some(move s);
+        a.place = .Some(move p)
+    }
+    for i in 0..editor.EDGES.len() {
+        nodes.push(editor.attr(".trim-controls [data-field=\"${editor.EDGES[i]}\"] .pick-edge", "aria-pressed",
+            "${a.edge==i}"))
+    }
+}
+fn desk_recorder(mut a: editor.Editor, c: Desk, e: web.Event, mut reply: Result, mut asks: Vec<web.Ask>)
+    fails { editor.Problem } {
+    let picker = c.op == "mic"
+    let applied = false;
+    let html = ""
+    match c.key {
+        "open" => editor.get(mut asks, "settings"),
+        "draw" => a.slots.microphone = a.voice.selected.clone(),
+        "pick" => a.voice.pick(mut asks, e.value),
+        "start" => {
+            let name = if picker { a.voice.selected.clone() } else { e.value.clone() };
+            a.start_recording(mut asks, e.key, name)
+        },
+        "stop" => a.voice.stop(mut asks),
+        "remove" => a.voice.remove(mut asks, e.key),
+        "adopt" => if a.voice.phase == "" { a.voice.recording(e.key, e.value, mut asks, "adopted") },
+        "ended" => a.voice.ended(c.n),
+        "reply" => {
+            a.receive(e, mut asks)?
+            if !picker { applied = a.state.take().is_some() }
+        },
+        _ => fail editor.problem("Unknown recorder action ${c.key}"),
+    }
+    if picker {
+        a.slots.ensure_devices(mut asks)
+        if a.state is .Some(s) && !s.decisions.is_empty() &&
+            editor.slotted(s.decisions[0]) is .Some(slot) { html = a.microphone(s.decisions[0], slot) }
+    }
+    let v = a.voice
+    reply.recorder = .Some(Recorder { phase: v.phase.clone(), owner: v.owner.clone(), since: v.since,
+        session: v.session, html, applied, ready: a.slots.devices.is_some() ||
+            a.slots.device_error != "" })
+}

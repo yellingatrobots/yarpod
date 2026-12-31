@@ -1,0 +1,27 @@
+namespace yarpod.core
+
+test "a stationary segment divides the played recording into adjacent cells"(seed: u64, mut t: std.Tape) {
+    let at = 1 + t.pick(998).to_i64()
+    let ds: Vec<Decision> = [
+        .Show(Container { base: Base { id: "show" }, range: range(0, 1000) }),
+        .Segment(Segment { base: Base { id: "s" }, at, stop: at, title: "", slot: empty_slot(),
+            audio: default_cut_audio() }),
+    ]
+    let clips = clips_of(ds)
+    assert clips.len() == 2 && clips[0].cell == range(0, at) && clips[1].cell == range(at, 1000)
+    assert !clips[0].played.contains(at) && clips[1].played.contains(at)
+}
+
+test "moving a share stays inside the visible area"(seed: u64, mut t: std.Tape) {
+    let size = Size { width: 10.0 + t.pick(3000).to_f64(), height: 10.0 + t.pick(2000).to_f64() }
+    let delta = Point { x: t.pick(5000).to_f64() - 2500.0, y: t.pick(3000).to_f64() - 1500.0 }
+    let v = moved_view(size, .Overlay, PLAIN_VIEW, delta)
+    assert v.x >= 0.0 && v.x <= 1.0 && v.y >= 0.0 && v.y <= 1.0 && v.zoom == 1.0
+}
+
+test "a picture placed inside another only needs a new id on the right" {
+    let original = Picture { base: Base { id: "old" }, range: range(0, 100), layout: .TwoUp }
+    let placed = Picture { base: Base { id: "new" }, range: range(20, 90), layout: .Single(.Josh) }
+    let changed = picture_makes_way([Decision.Picture(original)], placed, { => "right" }).changed
+    assert changed.len() == 2 && changed[0].id() == "old" && changed[1].id() == "right"
+}

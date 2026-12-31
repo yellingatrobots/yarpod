@@ -1,0 +1,79 @@
+namespace yarpod.generate
+
+pub struct Redactor { priv pattern: regex.Matcher }
+// JSON strings nested in JSON strings can have any number of backslashes.
+// Escape the literal as a scalar, but the JSON spelling as UTF-16 units.
+priv fn escaped(unit: u16) -> str {
+    let hex = std.text.fmt_hex_u64(unit.to_u64(), 4)
+    let upper = std.text.fmt_hex_u64_upper(unit.to_u64(), 4)
+    let out = r#"\\+u"#
+    for i in 0..4u64 { out.push("[${hex[i..i+1]}${upper[i..i+1]}]") }
+    out
+}
+pub fn redactor_of(secret: str) -> Redactor fails { Failure } {
+    if secret == "" || "<redacted>".contains(secret) { fail problem("the secret is too short to strike out of text") }
+    let pattern = ""
+    for c in secret.chars() {
+        pattern.push("(?:")
+        if c < 65536 { pattern.push(escaped(c.to_u16())) } else {
+            pattern.push(escaped((0xd800 + ((c - 65536) >> 10)).to_u16()))
+            pattern.push(escaped((0xdc00 + (c & 1023)).to_u16()))
+        }
+        pattern.push("|")
+        if c == 92 { pattern.push(r#"\\+"#) } else {
+            if c == 34 || c == 47 { pattern.push(r#"\\*"#) }
+            pattern.push("\\x{${std.text.fmt_hex_u64(c.to_u64(),1)}}")
+        }
+        let short = match c {
+            8 => "b",
+            12 => "f",
+            10 => "n",
+            13 => "r",
+            9 => "t",
+            _ => ""
+        }
+        if short != "" { pattern.push("|\\\\+$short") }
+        pattern.push(")")
+    }
+    let re = try { regex.Matcher.compile(pattern, .{})? } catch {
+        _ => fail problem("cannot compile the redaction pattern")
+    }
+    .{ pattern: re }
+}
+pub fn Redactor.redact(r: Redactor, s: str) -> str {
+    let out = ""
+    let at = 0u64
+    for hit in r.pattern.captures_all(s) {
+        let .Some(span) = hit.group(0) else {
+            assert false;
+            continue
+        }
+        out.push(s[at..span.0])
+        out.push("<redacted>")
+        at = span.1
+    }
+    out.push(s[at..s.len()])
+    out
+}
+pub fn Redactor.value(r: Redactor, v: std.json.Value) -> std.json.Value {
+    match v {
+        .Str(s) => .Str(r.redact(s)),
+        .List(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(r.value(items.get(i))) }
+            .List(out)
+        },
+        .Object { keys, values } => {
+            let result = Map.new<str, std.json.Value>()
+            for i in 0..keys.len() { result.insert(r.redact(keys.get(i)), r.value(values.get(i))) }
+            let names = std.buf.new<str>()
+            let out = std.buf.new<std.json.Value>()
+            result.for_each {
+                key, item => names.push(key.clone());
+                out.push(item.clone())
+            }
+            .Object { keys: names, values: out }
+        },
+        _ => v.clone(),
+    }
+}

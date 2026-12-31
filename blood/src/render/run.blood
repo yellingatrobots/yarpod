@@ -1,0 +1,134 @@
+namespace yarpod.render
+
+@derive(Show) pub struct RenderError { pub message: str }
+pub fn io_failure(e: std.sys.IoError) -> RenderError {
+    let what = match e.kind {
+        .NotFound => "no such file or directory",
+        .Denied | .NotPermitted => "permission denied",
+        .TimedOut => "timed out",
+        .NotDir => "not a directory",
+        .IsDir => "is a directory",
+        .Exists => "file exists",
+        _ => "I/O error",
+    }
+    RenderError { message: "$what: ${e.path}" }
+}
+priv fn execute(program: str, args: Vec<str>, timeout_ms: u64) -> std.sys.Output needs { std.sys.Process }
+    fails { RenderError } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.timeout(mut cmd, timeout_ms * 1000000)
+    try { std.sys.Process.run_status(cmd)? } catch {
+        e => fail io_failure(e)
+    }
+}
+priv fn command_failure(program: str, args: Vec<str>, stderr: str) -> str {
+    let command = std.text.join(args, " ")
+    "Command failed: $program $command\n$stderr"
+}
+priv fn digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+// -frames:v is only a ceiling. A short source can still exit zero.
+priv fn check_end(stdout: str, frames: i64) fails { RenderError } {
+    let end = "undefined"
+    let prefix = "out_time_us="
+    for raw in std.text.split_views(stdout, "\n") {
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.to_owned() }
+        if line.starts_with(prefix) && digits(line[prefix.len()..line.len()]) { end = line }
+    }
+    let expected = (yarpod.core.frame_to_seconds(frames) * 1000000.0).round().to_i64()
+    if end != "out_time_us=$expected" {
+        fail RenderError { message: "ffmpeg reported $end, expected $frames frames ($expected us)" }
+    }
+}
+priv fn short_track(stderr: str) -> Option<u64> {
+    let prefix = "[aost#0:"
+    for line in std.text.split_views(stderr, "\n") {
+        if !line.starts_with(prefix) { continue }
+        if !line.contains("Empty output stream") && !line.contains("Could not open encoder before EOF") { continue }
+        let stop = prefix.len()
+        while stop < line.len() && std.text.is_ascii_digit(line.byte(stop)) { stop += 1 }
+        if stop > prefix.len() && stop < line.len() && line.byte(stop) == 47 {
+            let index = std.text.parse_u64(line[prefix.len()..stop]) ?? std.u64.MAX
+            return .Some(index)
+        }
+    }
+    .None
+}
+priv fn encode_failure(checks: Vec<Check>, message: str, stderr: str) -> RenderError {
+    if checks.is_empty() { return RenderError { message: message.clone() } }
+    let ranges = checks.map { c => "${c.path} [${c.range.start}, ${c.range.end})" }
+    if short_track(stderr) is .Some(i) &&
+        i < ranges.len() { return RenderError { message: "short sound: ${ranges[i]}" } }
+    let names = std.text.join(ranges, ", ")
+    RenderError { message: "failed to render sound from $names: $message" }
+}
+pub fn ffmpeg(args: Vec<str>, frames: i64, timeout_ms: u64, checks: Vec<Check>) needs { std.sys.Process }
+    fails { RenderError } {
+    let argv: Vec<str> = ["-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output+empty_output_stream",
+        "-progress", "pipe:1", "-stats_period", "10"]
+    argv.append_cloned(args)
+    let result = try { execute("ffmpeg", argv, timeout_ms)? } catch {
+        e => fail encode_failure(checks, e.message, "")
+    }
+    if result.status != .Code(0) {
+        fail encode_failure(checks, command_failure("ffmpeg", argv, result.stderr), result.stderr)
+    }
+    try { check_end(result.stdout, frames)? } catch {
+        e => fail encode_failure(checks, e.message, "")
+    }
+}
+priv fn seekable(codec: str) -> bool {
+    let fields = std.text.split(std.text.trim(codec), ",")
+    if fields.len() != 2 || (fields[1] != "44100" && fields[1] != "48000") { return false }
+    let name = fields[0]
+    if !name.starts_with("pcm_") || name.len() == 4 { return false }
+    for i in 4..name.len() { if !std.text.is_ascii_alnum(name.byte(i)) && name.byte(i) != 95 { return false } }
+    true
+}
+priv fn seekable_pcm(plan: Plan) -> Vec<str> needs { std.sys.Process } fails { RenderError } {
+    let pcm: Vec<str> = []
+    let seen = Set.new<str>()
+    for c in plan.sounds {
+        if c.range.start < FIRST_PCM_SEEK_FRAME || !seen.insert(c.path.clone()) { continue }
+        let args: Vec<str> = ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name,sample_rate",
+            "-of", "csv=p=0", c.path.clone()]
+        let result = execute("ffprobe", args, 30000)?
+        if result.status != .Code(0) { fail RenderError { message: command_failure("ffprobe", args, result.stderr) } }
+        if seekable(result.stdout) { pcm.push(c.path.clone()) }
+    }
+    pcm
+}
+priv fn encode(plan: Plan, temp: str) needs { std.sys.Process } fails { RenderError } {
+    let args = plan.args.clone()
+    args.push(temp.clone())
+    ffmpeg(args, plan.frames, 90000, plan.sounds)?
+}
+// Always key by the full-decode command. Only a cache miss needs to probe
+// the actual source and seek past unused PCM in a long recording.
+pub fn render_chunk(e: yarpod.core.Episode, t: yarpod.core.Timeline, request: yarpod.core.ChunkRequest, dir: str,
+    limit: i64, font: str) -> Cached
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { RenderError } {
+    try {
+        let plan = plan_chunk(e, t, request, [], font)?
+        cached(plan, dir, limit) { temp =>
+            try {
+                let pcm = seekable_pcm(plan)?
+                if pcm.is_empty() { encode(plan, temp)? }
+                else {
+                    let fast = try { plan_chunk(e, t, request, pcm, font)? } catch {
+                        err => fail RenderError { message: err.message }
+                    }
+                    encode(fast, temp)?
+                }
+            }
+        }?
+    } catch {
+        std.sys.IoError { path, kind } => fail io_failure(std.sys.io(kind, path)),
+        yarpod.core.AssertionError { message } => fail RenderError { message },
+        other => fail other,
+    }
+}

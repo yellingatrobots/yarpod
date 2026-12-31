@@ -1,0 +1,142 @@
+namespace yarpod.generate
+
+@derive(Show, std.Json) pub struct Failure {
+    pub error: str = "Error", pub message: str,
+    @std.Json(omit_empty) pub status: Option<u16> = .None,
+    @std.Json(omit_empty) pub body: Option<str> = .None,
+    @std.Json(omit_empty) pub comfy_job: Option<str> = .None,
+    @std.Json(omit_empty) pub credits: Option<f64> = .None,
+}
+priv fn problem(message: str) -> Failure { .{ message: message.clone() } }
+priv fn field(v: std.json.Value, k: str) -> std.json.Value { v.get(k) ?? .Null }
+priv fn text(v: std.json.Value, k: str) -> str { field(v, k).as_str() ?? "" }
+priv fn js_string(v: std.json.Value) -> str {
+    match v {
+        .Str(s) => s.clone(),
+        .Object { .. } => "[object Object]",
+        .List(items) => {
+            let out: Vec<str> = []
+            for i in 0..items.len() {
+                let x = items.get(i);
+                out.push(if x.is_null() { "" } else { js_string(x) })
+            }
+            std.text.join(out, ",")
+        },
+        _ => yarpod.js.stringify(v),
+    }
+}
+priv fn string_of(v: std.json.Value,
+    k: str) -> str { if v.get_view(k) is .Some(x) { js_string(x) } else { "undefined" } }
+priv fn decode<T: std.Json>(v: std.json.Value) -> T fails { Failure } {
+    try { std.json.decode<T>(v.encode())? } catch {
+        e => fail problem(e.format())
+    }
+}
+priv fn query(q: std.json.Value, op: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks,
+    std.sys.Stdio, std.sys.Random } fails { Failure, std.sys.IoError } {
+    match op {
+        "generateJobs" => jobs_query(q)?,
+        "generateConstants" => {
+            let kinds: Vec<StillKind> = [.Bumper, .Closing, .Cover, .Thumbnail]
+            "{\"kinds\":${std.json.encode(kinds)},\"framing\":${std.json.encode(SATIRE_FRAMING)}}"
+        },
+        "generateInstructions" => std.json.encode(codex_instructions(text(q, "request"), decode(field(q, "refs"))?)),
+        "generateArguments" => std.json.encode(codex_arguments(text(q, "instructions"), text(q, "work"), text(q,
+            "last"))),
+        "generateDraw" => {
+            let chances = decode<Vec<f64>>(field(q, "chances"))?
+            let i = 0u64
+            let result = still_directions(decode(field(q, "request"))?) { =>
+                i += 1
+                chances.get(i - 1) ?? 0.0
+            }
+            if i != chances.len() { fail problem("expected $i draws, got ${chances.len()}") }
+            std.json.encode(result)
+        },
+        "generatePrompt" => {
+            let r = decode<StillPrompt>(field(q, "request"))?
+            let sent = scaffold(r)?
+            let instructions = codex_instructions(sent, r.references)
+            let args = codex_arguments(instructions, "/work", "/last.md")
+            "{\"sent\":${std.json.encode(sent)},\"instructions\":${std.json.encode(instructions)},\"args\":${std.json.encode(args)}}"
+        },
+        "generateRefusal" => std.json.encode(is_refusal(text(q, "words"))),
+        "generateDirections" => {
+            let seed = decode<u64>(field(q, "seed"))?
+            let result = still_directions(decode(field(q, "request"))?) { =>
+                seed = (seed * 1664525 + 1013904223) % 4294967296
+                (seed.to_f64() / 4294967296.0 * 100000.0).floor() / 100000.0
+            }
+            std.json.encode(result)
+        },
+        "generateStills" => {
+            let options = StillsOptions { codex: text(q, "codex"), codex_home: field(q, "codexHome").as_str(),
+                deadline_ms: decode(field(q, "deadlineMs"))? }
+            let stream = field(q, "stream").as_bool() ?? false
+            let failed: Option<std.sys.IoError> = .None
+            let result = generate_stills(decode(field(q, "request"))?, options) { event =>
+                if !stream || failed.is_some() { return }
+                let line = match event {
+                    .Started => "{\"started\":true}",
+                    .Settled { index, alternate } => "{\"index\":$index,\"alternate\":${std.json.encode(alternate)}}",
+                }
+                if (try std.sys.Stdio.write_out("$line\n")) is .Err(e) { failed = .Some(e) }
+            }?
+            if failed is .Some(e) { fail e }
+            std.json.encode(result)
+        },
+        _ => video_query(q, op)?,
+    }
+}
+priv fn video_query(q: std.json.Value, op: str) -> str needs { std.sys.Fs, std.sys.Process }
+    fails { Failure, std.sys.IoError } {
+    match op {
+        "generateDotenv" => std.json.encode(key_from_dotenv(text(q, "text"))),
+        "generateCatalogue" => yarpod.js.stringify(parse_catalogue(field(q, "data"))?),
+        "generateLoad" => yarpod.js.stringify(load_catalogue()?),
+        "generateModelOf" => yarpod.js.stringify(model_of(decode(field(q, "catalogue"))?, text(q, "id"))?),
+        "generateGraph" => yarpod.js.stringify(build_graph(decode(field(q, "model"))?, decode(field(q, "inputs"))?)?),
+        "generateDeadline" => std.json.encode(deadline_seconds_of(decode(field(q, "model"))?, decode(field(q,
+            "seconds"))?)),
+        "generatePrice" => yarpod.js.stringify(price_of(decode(field(q, "catalogue"))?, decode(field(q, "model"))?,
+            decode(field(q, "seconds"))?, text(q, "now"))?),
+        "generateModel" => {
+            let c = load_catalogue()?
+            let m = model_of(c, text(q, "id"))?
+            let inputs = decode<Inputs>(field(q, "inputs"))?
+            let cost = price_of(c, m, inputs.seconds, text(q, "now"))?
+            let graph = build_graph(m, inputs)?
+            "{\"cost\":${yarpod.js.stringify(cost)},\"deadline\":${deadline_seconds_of(m,inputs.seconds)},\"graph\":${yarpod.js.stringify(graph)}}"
+        },
+        "generateRedact" => redactor_of(text(q, "key"))?.value(field(q, "value")).encode(),
+        "generateEntries" => yarpod.js.stringify(read_entries(text(q, "path"))?),
+        "generateLedger" => {
+            let ledger = Ledger.new(decode(field(q, "ceiling"))?, decode(field(q, "entries"))?)?
+            let records: Vec<LedgerEntry> = []
+            let commands = decode<Vec<std.json.Value>>(field(q, "commands"))?
+            for cmd in commands {
+                if field(cmd, "id") is .Str(id) { ledger.release(id, field(cmd, "reason").as_str() ?? "unused") {
+                        e => records.push(e.clone());
+                        .Ok(())
+                    }? }
+                else { let _ = ledger.reserve(field(cmd, "label").as_str() ?? "model", decode(field(cmd, "credits"))?) {
+                        e => records.push(e.clone());
+                        .Ok(())
+                    }? }
+            }
+            "{\"records\":${yarpod.js.stringify(records)},\"total\":${ledger.total_credits()},\"remaining\":${ledger.remaining_credits()}}"
+        },
+        "generateStem" => std.json.encode(next_free_stem(decode(field(q, "files"))?, text(q, "stem"), decode(field(q,
+            "from"))?)?),
+        "generateFile" => std.json.encode(file_into(text(q, "folder"), text(q, "source"), text(q, "name"), if field(q,
+            "video").as_bool() == .Some(true) { .Video } else { .Still })?),
+        _ => fail problem("unknown operation: $op"),
+    }
+}
+pub fn respond(q: std.json.Value, op: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks,
+    std.sys.Stdio, std.sys.Random } {
+    try { "{\"ok\":${query(q,op)?}}" } catch {
+        Failure { error, message, .. } => std.json.encode(Failure { error, message }),
+        std.sys.IoError { kind, path } => std.json.encode(problem("${kind.message()}: $path")),
+    }
+}

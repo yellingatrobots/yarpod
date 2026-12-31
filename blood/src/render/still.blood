@@ -1,0 +1,20 @@
+namespace yarpod.render
+
+@derive(std.Json) pub struct Still { pub path: str }
+priv fn cache_still(plan: Plan, dir: str, limit: i64) -> Still
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { RenderError, std.sys.IoError,
+    yarpod.core.AssertionError } {
+    let result = cached(plan, dir, limit) { temp => try encode(plan, temp) }?
+    Still { path: result.path }
+}
+pub fn render_still(e: yarpod.core.Episode, t: yarpod.core.Timeline, out: i64, width: i64, dir: str, limit: i64,
+    font: str) -> Still
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { RenderError, std.sys.IoError,
+    yarpod.core.AssertionError } {
+    cache_still(plan_still(e, t, out, width, font)?, dir, limit)?
+}
+pub fn render_share(share: yarpod.core.Media, frame: i64, dir: str) -> Still
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { RenderError, std.sys.IoError,
+    yarpod.core.AssertionError } {
+    cache_still(plan_recorded(share, frame)?, dir, DEFAULT_LIMIT_BYTES)?
+}

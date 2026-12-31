@@ -1,0 +1,138 @@
+namespace editor
+
+// Pointer capture keeps move and release on a stable template node, not on
+// the word or sound block that an incoming edit can replace.
+struct Drag {
+    pointer: i64, x: f64, y: f64, from: i64 = 0, moved: bool = false, button: bool = false,
+    mute: Option<yarpod.core.Host> = .None, id: str = "", word: Option<u64> = .None,
+}
+fn capture(mut asks: Vec<web.Ask>, selector: str, pointer: i64) {
+    ask(mut asks, "capture", "{\"selector\":${quoted(selector)},\"pointer\":$pointer}")
+}
+fn Editor.down(mut a: Editor, s: State, e: web.Event, mut asks: Vec<web.Ask>) {
+    if !inside(e, "track-menu") { asks.push(.Reflect { selector: "#track-menu[open]", name: ".open", value: "false" }) }
+    if e.button != 0 { return }
+    let drag = Drag { pointer: e.pointer, x: e.x, y: e.y }
+    if inside(e, "words") && data(e, "word") != "" {
+        asks.push(.Prevent);
+        a.player.pause(mut asks)
+        drag.word = .Some(std.num.parse_u64(data(e, "word")) ?? { return })
+        capture(mut asks, "#words", e.pointer)
+    } else if inside(e, "scrub") {
+        drag.from = a.viewport.frame(fraction(e))
+        if e.shift {
+            for h in yarpod.core.HOSTS { if has_class(e, "track-${label(h)}") { drag.mute = .Some(h) } }
+        }
+        if drag.mute.is_some() {
+            if has_class(e, "muted") { drag.id = data(e, "id") }
+            capture(mut asks, "#scrub", e.pointer)
+        } else if e.path.any({ t => t.tag == "button" }) {
+            if !has_class(e, "block") && !has_class(e, "muted") { return }
+            drag.button = true
+        } else {
+            capture(mut asks, "#scrub", e.pointer)
+            a.seek(s, mut asks, drag.from)
+        }
+    } else { return }
+    a.drag = .Some(move drag)
+}
+fn Editor.words_drag(mut a: Editor, s: State, mut p: yarpod.core.Place, mut drag: Drag, first: u64, e: web.Event,
+    mut asks: Vec<web.Ask>) {
+    let .Some(script) = a.transcript else { return }
+    if first >= script.words.len() { return }
+    let r = script.words[first].range
+    let marks: Option<yarpod.core.Marks> = .None
+    if e.hit is .Some(hit) && hit.lookup("word") is .Some(value) {
+        let i = std.num.parse_u64(value) ?? first
+        if i < script.words.len() && (drag.moved || i != first) {
+            drag.moved = true
+            let other = script.words[i].range
+            marks = .Some(.{ start: std.num.min(r.start, other.start), end: .Some(std.num.max(r.end, other.end)) })
+        }
+    }
+    if marks.is_some() { a.mark(mut p, mut asks, marks) }
+    if e.msg == "pointerup" {
+        let at = if drag.moved && p.marks is .Some(m) { m.start } else { r.start }
+        a.seek(s, mut asks, a.output(s, at))
+    }
+}
+fn Editor.pointer(mut a: Editor, s: State, mut p: yarpod.core.Place, e: web.Event, mut asks: Vec<web.Ask>) {
+    if e.msg == "pointerdown" {
+        a.down(s, e, mut asks);
+        return
+    }
+    if !(a.drag is .Some(d) && d.pointer == e.pointer) { return }
+    let .Some(drag) = a.drag.take() else { return }
+    let moving = e.msg == "pointermove"
+    if drag.mute.is_some() { asks.push(.Clear { selector: "#tracks .muting" }) }
+    if !moving && e.msg != "pointerup" { return }
+    if drag.word is .Some(first) { a.words_drag(s, mut p, mut drag, first, e, mut asks) }
+    else if inside(e, "scrub") {
+        let to = a.viewport.frame(fraction(e))
+        let moved = (e.x - drag.x).abs() > 3.0
+        if drag.mute is .Some(h) {
+            drag.moved = drag.moved || moved
+            let range = yarpod.core.range(std.num.min(drag.from, to), std.num.max(drag.from, to) + 1)
+            if moving && drag.moved {
+                let left = std.num.max(0.0, a.viewport.position(range.start.to_f64()))
+                let width = std.num.min(1.0, a.viewport.position(range.end.to_f64())) - left
+                asks.push(.Prefix { selector: "#tracks .track-${label(h)}",
+                    html: "<span class='muting' style='left:${num(left*100.0)}%;width:${num(width*100.0)}%'>${seconds(range.length(),2)}s</span>" })
+            } else if !moving && drag.moved {
+                let ranges = if a.restored is .Some(screen) { heard_in(screen, h, range) } else { heard_in(s, h,
+                        range) }
+                a.mute(mut asks, h, move ranges)
+            } else if !moving && drag.id != "" {
+                let back = if a.current == drag.id { a.before_mute.clone() } else { "" }
+                a.commit(s, mut asks, [.Remove(drag.id.clone())], back, "Unmuted.")
+            }
+        } else if moving {
+            if drag.button && moved {
+                capture(mut asks, "#scrub", e.pointer);
+                drag.button = false
+            }
+            if !drag.button { a.seek(s, mut asks, to) }
+        }
+    }
+    if moving { a.drag = .Some(move drag) }
+}
+
+// A word transition only changes two classes. Avoid rebuilding or shipping
+// the complete transcript on a playback frame (or on a clock tick).
+@derive(Copy) struct Reader { index: Option<u64> = .None, lit: bool = false,
+    selected: Option<yarpod.core.Range> = .None, follow: bool = false, open: bool = false, rebuild: bool = true }
+fn Editor.read_along(mut a: Editor, mut asks: Vec<web.Ask>) {
+    let .Some(script) = a.transcript else { return };
+    let .Some(turns) = a.turns else { return }
+    let .Some(s) = a.screen() else { return };
+    let .Some(p) = a.place else { return }
+    let at = s.source(a.player.out);
+    let span = marked(p)
+    let index: Option<u64> = if at is .Some(n) && !script.words.is_empty() { .Some(script.context(n)) } else { .None }
+    let lit = if index is .Some(i) { script.words[i].range.contains(at ?? -1) } else { false }
+    let old = a.reader
+    if old.rebuild {
+        asks.push(.Reflect { selector: "#words", name: ".innerHTML", value: script.paper(turns, at, span) })
+    } else {
+        if old.selected != span {
+            for w in script.words {
+                let was = old.selected is .Some(before) && w.range.overlaps(before)
+                let now = span is .Some(after) && w.range.overlaps(after)
+                if was != now { asks.push(.Reflect { selector: "[data-word='${w.index}']", name: ".class.selected",
+                        value: "$now" }) }
+            }
+        }
+        if old.index != index || old.lit != lit {
+            if old.lit && old.index is .Some(i) { asks.push(.Reflect { selector: "[data-word='$i']",
+                    name: ".class.current", value: "false" }) }
+            if lit && index is .Some(i) { asks.push(.Reflect { selector: "[data-word='$i']", name: ".class.current",
+                    value: "true" }) }
+        }
+    }
+    let follow = a.follow && a.drag.is_none()
+    if follow && index is .Some(i) && (old.rebuild || old.index != index || !old.follow || old.open != p.open.script) {
+        asks.push(.Reveal { selector: "[data-word='$i']", area: "#words", top: 12.0, bottom: 30.0,
+            fraction: 1.0 / 3.0 })
+    }
+    a.reader = Reader { index, lit, selected: span, follow, open: p.open.script, rebuild: false }
+}

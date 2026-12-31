@@ -1,0 +1,97 @@
+namespace stage
+
+// A test-only binding for test/ui/stage.ts. No template: the tests provide
+// their own video, SourceBuffers, audio, fetch, selection and animation ticks.
+@derive(std.Json) struct Call {
+    op: str, state: Option<editor.State> = .None, selected: Option<str> = .None,
+    preferences: Option<yarpod.core.Preferences> = .None, event: Option<web.Event> = .None,
+    n: i64 = 0, span: Option<yarpod.core.Range> = .None, repeat: bool = false, stop: bool = false,
+}
+fn dispatch(mut a: editor.Editor, move c: Call) -> str fails { editor.Problem } {
+    let asks: Vec<web.Ask> = []
+    let old_notice = a.notice;
+    let old_error = a.player.problem()
+    let was = a.waiting != "" || a.listening.is_some()
+    if c.preferences is .Some(p) { a.place = .Some(.{ open: .{}, preferences: p.clone() }) }
+    if c.selected is .Some(id) { a.current = id.clone() }
+    if c.op == "open" {
+        a.state = c.state
+        editor.open_player(mut asks)
+    } else if c.event is .Some(e) { a.receive(e, mut asks)? }
+    else {
+        let .Some(s) = a.state.take() else {
+            assert false;
+            return ""
+        }
+        let .Some(p) = a.place.take() else {
+            assert false;
+            return ""
+        }
+        let frames = if a.restored is .Some(r) { r.timeline.frames } else { s.timeline.frames }
+        match c.op {
+            "seek" => {
+                a.player.seek(mut asks, c.n, frames);
+                a.player.pass = c.span
+            },
+            "pause" => {
+                a.stop_wait();
+                a.player.pause(mut asks)
+            },
+            "play" => a.player.play(mut asks, c.n, frames),
+            "toggle" => a.act(s, mut p, .{ msg: "click" }, "play", mut asks),
+            "audition" => if c.span is .Some(r) { a.player.audition(mut asks, r, frames,
+                    if c.repeat { .Loop } else if c.stop { .Stop } else { .Continue }) },
+            "stopRepeating" => a.player.looping = false,
+            "move" => a.seek(s, mut asks, c.n),
+            "step" => a.act(s, mut p, .{ msg: "click" }, if c.n < 0 { "back" } else { "forward" }, mut asks),
+            "leave" => a.leave(s, mut asks),
+            "reverse" => {
+                a.leave(s, mut asks);
+                a.player.play(mut asks, c.n, s.timeline.frames)
+            },
+            "hear" => if c.span is .Some(r) { a.hear(s, mut asks, r) },
+            "uncut" | "only" | "around" | "transition" => a.listen(s, p, mut asks, c.op, c.repeat),
+            "revise" => if c.state is .Some(next) {
+                a.revise(s, next, p, c.repeat, mut asks);
+                s = next.clone()
+            },
+            "bind" => (),
+            _ => fail editor.problem("Unknown call ${c.op}"),
+        }
+        a.state = .Some(move s);
+        a.place = .Some(move p)
+    }
+    stage_reply(mut a, mut asks, old_notice, old_error, was)
+}
+fn stage_reply(mut a: editor.Editor, mut asks: Vec<web.Ask>, old_notice: u64, old_error: str, was: bool) -> str {
+    let .Some(screen) = a.screen() else {
+        assert false;
+        return ""
+    }
+    let state = std.json.encode(screen);
+    let frames = screen.timeline.frames
+    if a.restored is .Some(r) { a.player.pump(r, mut asks) } else if a.state is .Some(s) { a.player.pump(s, mut asks) }
+    let mode = if a.waiting != "" { a.waiting.clone() } else { a.mode.clone() }
+    let pass = if a.listening is .Some(l) && l.edges is .Some(edges) && a.state is .Some(s) &&
+        s.decision(a.current) is .Some(d) {
+        "{\"mode\":${editor.quoted(a.mode)},\"span\":${std.json.encode(l.span)},\"edges\":${std.json.encode(edges)},\"cut\":${std.json.encode(d)}}"
+    } else { "null" }
+    let note = if a.notice != old_notice { editor.quoted(a.message) } else { "null" }
+    let error = if a.player.problem() != old_error { editor.quoted(a.player.problem()) } else { "null" }
+    let v = a.player
+    "{\"asks\":${std.json.encode(asks)},\"state\":$state,\"without\":${editor.quoted(v.without)},\"frames\":$frames,\"frame\":${v.out},\"rate\":${v.rate},\"looping\":${v.looping},\"pass\":$pass,\"mode\":${editor.quoted(mode)},\"was\":$was,\"note\":$note,\"problem\":$error}"
+}
+@export("stage_start") pub fn start() -> u64 { std.hot.box_new(editor.Editor { place: .Some(.{ open: .{},
+            preferences: yarpod.core.default_preferences() }) }) }
+@export("stage_event") pub fn event(id: u64, bytes: [u8]) needs { web.Browser } {
+    let reply = std.hot.with_box_mut<editor.Editor, str>(id) { mut a =>
+        try { dispatch(mut a, editor.decode<Call>(std.text.from_utf8_slice(bytes) ?? {
+                assert false;
+                return ""
+            })?)? }
+        catch {
+            e => "{\"error\":${editor.quoted(e.message)}}"
+        }
+    }
+    web.Browser.answer(std.bytes.of_str(reply))
+}

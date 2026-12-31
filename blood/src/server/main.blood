@@ -1,0 +1,379 @@
+namespace yarpod.server
+
+// One owner sequences commands, while a nonblocking socket for each tab
+// keeps slow readers and incomplete requests out of the command queue.
+priv const IO_IDLE_NS: u64 = 30000000000
+// Node advertises five seconds and allows another second for an in-flight reuse.
+priv const KEEP_IDLE_NS: u64 = 6000000000
+// Setup and Enhance have two minutes to run. The old page will wait up to
+// 130 s for their replies. A complete request waiting on a worker is not
+// an idle socket; bound that wait separately from receiving or sending.
+priv const WORK_WAIT_NS: u64 = 150000000000
+priv struct Peer {
+    token: std.sys.Token, rx: std.bytes.Bytes, tx: std.bytes.Bytes, scan: u64 = 0,
+    stream: bool = false, answered: bool = false, until: u64, drop: bool = false, waiting: Option<str> = .None,
+    keep: bool = false, ready: bool = false, writing: bool = false, range: str = "",
+    file: Option<std.os.Fd> = .None, offset: u64 = 0, length: u64 = 0,
+}
+priv fn close_peer(move p: Peer) needs { std.sys.Fs } {
+    if move p.file is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+}
+priv fn queue(mut p: Peer, s: Store, event: std.json.Value) {
+    if p.drop { return }
+    let data = std.bytes.Bytes.new()
+    http.write_sse_event(mut data, .None, .None, job_json(s, event, "message"), .None)
+    http.encode_chunk(mut p.tx, data.view_of())
+    if p.tx.len() > 1048576 { p.drop = true }
+}
+priv fn answer(mut p: Peer, a: App, move reply: Answer, head: bool) needs { std.sys.Clock, std.sys.Fs } {
+    let date = http.date_header(std.sys.Clock.wall())
+    p.answered = true
+    p.until = std.sys.Clock.now() + IO_IDLE_NS
+    match move reply {
+        .Later(key) => {
+            p.answered = false;
+            p.waiting = .Some(key)
+            p.until = std.sys.Clock.now() + WORK_WAIT_NS
+        },
+        .Events => {
+            p.stream = true
+            p.tx.push_str("HTTP/1.1 200 OK\r\n")
+            p.tx.push_bytes(date)
+            let connection = if p.keep { "keep-alive" } else { "close" }
+            p.tx
+                .push_str(
+                "Content-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: $connection\r\nTransfer-Encoding: chunked\r\n\r\n")
+            queue(mut p, a.store, notice(a))
+            for job in a.jobs.live { if job.state == .Running { queue(mut p, a.store, json(job)) } }
+        },
+        .Media { path, mime, render_ms } => {
+            // Frame just the header. The body follows as the peer drains.
+            match try media_head(mut p, path, mime, render_ms) {
+                .Ok(r) => http.write_response(mut p.tx, move r, date, !p.keep, .HeadOnly),
+                .Err(e) => http.write_response(mut p.tx, error_reply(problem(io_message(e))), date, !p.keep, .Full),
+            }
+        },
+        .Reply(r) => http.write_response(mut p.tx, move r, date, !p.keep, if head { .HeadOnly } else { .Full }),
+    }
+}
+// A read can end halfway through another request. Leave the suffix queued
+// until the entire preceding response has gone out, including worker replies.
+priv fn read_request(mut p: Peer, mut a: App, streams: u64) needs { std.tasks.Tasks, std.sys.Random, std.sys.Process,
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, http.Client } {
+    p.ready = false
+    p.until = std.sys.Clock.now() + IO_IDLE_NS
+    match http.next_request_with_limits(p.rx.view_of(), mut p.scan, .{ max_body: 2097152 }) {
+        .More => (),
+        .Refused { status, .. } => {
+            // pkg/http rejects malformed escapes before constructing a Request.
+            // Preserve the editor's two distinct path diagnostics in that case.
+            let raw = std.text.from_utf8_lossy(p.rx.view_of())
+            let parts = raw.split(" ")
+            let why = if status == 413 { "the body is larger than 1048576 bytes" }
+            else if parts.len() > 1 && parts[1].contains("%") {
+                if parts[1]
+                    .starts_with("/api/") { "the path is not percent-encoded text" } else {
+                    "the path is not valid percent-encoding" }
+            } else { "bad request" }
+            answer(mut p, a, .Reply(error_reply(reject(status, why))), false)
+        },
+        .Whole(wire) => {
+            let bytes = std.mem.replace(mut p.rx, std.bytes.Bytes.new())
+            p.scan = 0
+            p.keep = wire.head.keep_alive
+            let end = wire.wire_len()
+            if p.keep && bytes.len() > end {
+                p.rx.push_bytes(bytes.view_range(end, bytes.len()))
+                bytes.truncate(end)
+            }
+            let req = http.Request.from_wire(wire, move bytes)
+            // No validator on these responses can satisfy If-Range.
+            if req.method() == .Get && req.header("if-range").is_none() { p.range = req.header("range") ?? "" }
+            let reply = handle(mut a, req, streams)
+            answer(mut p, a, move reply, req.method() == .Head)
+        },
+    }
+}
+priv fn accept(mut poll: std.sys.Poller, listener: std.os.Fd, mut sockets: Vec<std.os.Fd>, mut peers: Vec<Peer>,
+    token: std.sys.Token) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept_nonblocking(listener)?
+    if peers.len() >= 256 {
+        std.sys.Net.close_quiet(move fd);
+        return
+    }
+    try { std.sys.Poll.register_fd(mut poll, fd.borrow(), token, .of(.Readable))? } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd);
+            fail e
+        }
+    }
+    sockets.push(move fd)
+    peers.push(.{ token, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(),
+        until: std.sys.Clock.now() + IO_IDLE_NS })
+}
+priv fn flush(mut p: Peer, fd: std.os.Fd, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Fs,
+    std.sys.Clock } fails { std.sys.IoError } {
+    if p.drop || !p.answered || (p.stream && p.tx.is_empty()) { return }
+    read_block(mut p)?
+    if !p.tx.is_empty() {
+        let n = try { std.sys.Net.send_from(fd, p.tx, 0)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0u64,
+            _ => ?
+        }
+        p.tx.consume(n)
+        if n > 0 { p.until = std.sys.Clock.now() + IO_IDLE_NS }
+    }
+    let writing = !p.tx.is_empty() || p.offset < p.length
+    if writing != p.writing {
+        std.sys.Poll.modify_fd(mut poll, fd.borrow(), p.token, if writing { .of(.Writable) } else { .of(.Readable) })?
+        p.writing = writing
+    }
+    if writing || p.stream { return }
+    if !p.keep {
+        p.drop = true;
+        return
+    }
+    if move std.mem.replace(mut p.file, .None) is .Some(file) { std.sys.Fs.close_quiet(move file) }
+    p.offset = 0;
+    p.length = 0;
+    p.range = "";
+    p.keep = false;
+    p.answered = false
+    p.ready = !p.rx.is_empty()
+    p.until = std.sys.Clock.now() + KEEP_IDLE_NS
+    // Don't retain a large JSON allocation for the rest of the session.
+    p.tx = std.bytes.Bytes.new()
+}
+priv fn read_ready(mut poll: std.sys.Poller, listener: std.os.Fd, mut sockets: Vec<std.os.Fd>, mut peers: Vec<Peer>,
+    events: Vec<std.sys.PollEvent>, mut serial: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError } {
+    for event in events {
+        if event.token.raw == 1 { continue } // Drain the signal watcher at the top of the loop.
+        if event.token.raw == 0 {
+            serial += 1
+            try { accept(mut poll, listener, mut sockets, mut peers, .{ raw: serial })? } catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => continue,
+                _ => ?
+            }
+            continue
+        }
+        let .Some(index) = peers.find_index({ peer => peer.token == event.token }) else { continue }
+        if event.error || event.hangup {
+            peers[index].drop = true
+            continue
+        }
+        if !event.readable { continue }
+        if peers[index].stream || peers[index].rx.len() >= 2162688 {
+            peers[index].drop = true
+            continue
+        }
+        let received = try { std.sys.Net.recv_upto(sockets[index], mut peers[index].rx, 65536)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            std.sys.IoError { .. } => 0u64,
+        }
+        if received == 0 { peers[index].drop = true } else { peers[index].ready = true }
+    }
+}
+priv fn publish(mut app: App, mut peers: Vec<Peer>) {
+    for event in app.notices {
+        for index in 0..peers.len() {
+            if peers[index].stream { queue(mut peers[index], app.store, event) }
+        }
+    }
+    app.notices.clear()
+}
+priv fn serve_ready(mut app: App, mut peers: Vec<Peer>) needs { std.tasks.Tasks, std.sys.Random, std.sys.Process,
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, http.Client } {
+    for index in 0..peers.len() {
+        if !peers[index].ready || peers[index].drop || peers[index].answered ||
+            peers[index].waiting.is_some() { continue }
+        let streams = peers.count { peer => peer.stream && !peer.drop }
+        read_request(mut peers[index], mut app, streams)
+        publish(mut app, mut peers)
+    }
+}
+priv fn collect_replies(mut app: App, mut peers: Vec<Peer>, mut tasks: Vec<std.tasks.Task<Done, std.tasks.NoError>>,
+    notices: std.sync.Channel<Callback>, acks: std.sync.Mutex<Map<str, str>>) needs { std.tasks.Tasks, std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio, http.Client } {
+    drain_notices(mut app, notices, acks)
+    let index = tasks.len()
+    while index > 0 {
+        index -= 1
+        if !std.tasks.Task.is_finished(tasks[index]) { continue }
+        if move tasks.try_remove(index) is .Some(task) {
+            let done = std.tasks.Task.join_ok(move task)
+            drain_notices(mut app, notices, acks)
+            finish(mut app, mut peers, move done)
+        }
+    }
+}
+priv fn flush_peers(app: App, mut peers: Vec<Peer>, mut sockets: Vec<std.os.Fd>, mut poll: std.sys.Poller)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    let index = peers.len()
+    while index > 0 {
+        index -= 1
+        if peers[index].waiting is .Some(key) && key.starts_with("handoff/") {
+            let job = key[8..key.len()].clone()
+            if !app.waiting.any({ call => call.key == "job/$job" && !call.handed }) {
+                peers[index].waiting = .None
+                answer(mut peers[index], app, .Reply(response(200, job_id(job))), false)
+            }
+        }
+        try { flush(mut peers[index], sockets[index], mut poll)? } catch {
+            std.sys.IoError { .. } => peers[index].drop = true
+        }
+        if !peers[index].drop && (peers[index].stream || peers[index].until > std.sys.Clock.now()) { continue }
+        if move peers.try_remove(index) is .Some(peer) { close_peer(move peer) }
+        if move sockets.try_remove(index) is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    }
+}
+priv fn announce(app: App, listener: std.os.Fd, directory: bool) needs { std.sys.Net, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    if directory {
+        let number = yarpod.js.number(app.options.episode.number)
+        std.sys.Stdio
+            .write_out("${size_line(app.store.size)}\nyarpod: episode $number at $url/ (state in ${app.store.dir})\n")?
+    } else { std.sys.Stdio.write_out("$url\n")? }
+}
+// There is one send immediately before each fork. A worker takes exactly
+// one call, though it need not be the one that prompted this particular fork.
+priv fn perform_next(incoming: std.sync.Channel<Call>, rpc: Option<u16>, notices: std.sync.Channel<Callback>,
+    stop: std.sync.Channel<str>, acks: std.sync.Mutex<Map<str, str>>) -> Done needs { std.sys.Env, std.sys.Random,
+    http.Client, std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.os.Libc } {
+    match incoming.try_recv() {
+        .Ok(call) => perform(move call, rpc, notices, stop, acks),
+        .Err(_) => {
+            assert false
+            Done { key: "", result: .Err(problem("empty work queue")) }
+        },
+    }
+}
+priv fn listen(mut a: App, listener: std.os.Fd, signals: std.sys.SignalWatcher, directory: bool) -> std.sys.Signal
+    needs { std.os.Libc, std.sys.Env,
+    std.sys.Random, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Stdio,
+    std.sys.Clock, std.sys.Fs, http.Client } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll)?
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), .{ raw: 0 }, .of(.Readable))?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { std.sys.Poll.register_fd(mut poll, fd, .{ raw: 1 },
+            .of(.Readable))? }
+    let sockets = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move sockets) { move socket => std.sys.Net.close_quiet(move socket) }
+    let peers = Vec.new_linear<Peer>()
+    defer Vec.drain_with(move peers) { move peer => close_peer(move peer) }
+    let events: Vec<std.sys.PollEvent> = []
+    let serial = 1u64
+    announce(a, listener, directory)?
+    a.notices.clear()
+    let rpc = a.options.rpc
+    let acks = std.sync.Mutex.new(Map.new<str, str>())
+    defer { let _ = std.sync.Mutex.into_inner(move acks) }
+    let environment = std.sys.Env.snapshot()
+    let notices = std.sync.Channel.unbounded<Callback>()
+    defer std.sync.Channel.release(move notices)
+    let stop = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release(move stop)
+    let incoming = std.sync.Channel.unbounded<Call>()
+    defer std.sync.Channel.release(move incoming)
+    defer cleanup_pending_art(a)?
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<Done, std.tasks.NoError>>()
+        defer Vec.drain_with(move tasks) { move task => std.tasks.Task.cancel(move task) }
+        loop {
+            if std.sys.Signals.try_recv(signals)? is .Some(signal) { break signal }
+            let delay = if peers.any({ p => p.ready && !p.answered && p.waiting.is_none() }) { 0u64 }
+            else if tasks.is_empty() && a.waiting.is_empty() && a.take.is_none() { 1000000000u64 } else { 2000000u64 }
+            let _ = std.sys.Poll.wait(mut poll, mut events, .Some(delay))?
+            read_ready(mut poll, listener, mut sockets, mut peers, events, mut serial)?
+            serve_ready(mut a, mut peers)
+            listen_take(mut a, stop)
+            collect_replies(mut a, mut peers, mut tasks, notices, acks)
+            while tasks.len() < 32 {
+                let .Some(work) = next_call(mut a, mut peers) else { break }
+                let sent = incoming.send(move work)
+                assert sent.is_ok()
+                let task = fork {
+                    provide { std.sys.Env.Fixed(environment.clone()) } {
+                        perform_next(incoming, rpc, notices, stop, acks)
+                    }
+                }
+                tasks.push(move task)
+            }
+            // Admission itself can finish a job (for example a refused reservation).
+            publish(mut a, mut peers)
+            flush_peers(a, mut peers, mut sockets, mut poll)
+        }
+    }
+}
+priv fn open(move options: Options, signals: std.sys.SignalWatcher, directory: bool, browser: bool) -> std.sys.Signal
+    needs { std.os.Libc, std.sys.Env,
+    std.sys.Random, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Process, std.sys.Stdio,
+    std.sys.Clock, std.sys.Fs, http.Client } fails { std.sys.IoError, Failure } {
+    let listener = bind_port(options.port)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    // The injected createApp fixture, unlike the CLI, owns no episode lock.
+    let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
+    let lock: Option<Lock> = if options.rpc.is_none() { .Some(acquire_lock(options.dir,
+            url)?) } else { Option<Lock>.None }
+    defer { if move lock is .Some(held) { held.release()? } }
+    if lock is .Some(held) && held.took_over is .Some(gone) {
+        std.sys.Stdio
+            .eprintln(
+            "yarpod: took over this episode from the server at ${gone.url} (process ${gone.pid}), which is gone")
+    }
+    let app = start(move options)?
+    if browser {
+        app.waiting.push(.{ key: "browser", method: "browser", args: [json(url)], data: .Null })
+    }
+    let signal = listen(mut app, listener, signals, directory)?
+    app.store.close()
+    signal
+}
+pub fn cli() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Random, std.tasks.Tasks, std.sys.Net, std.sys.Poll,
+    std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs, http.Client } {
+    let message = try {
+        let .Some(args) = parse_command()? else {
+            std.sys.Stdio.write_out("${help()}\n")?;
+            return 0
+        }
+        // On Linux the measurement workers must inherit the watcher's mask.
+        // Otherwise a worker can take SIGTERM and bypass the episode lock's release.
+        let signal = {
+            let signals = std.sys.Signals.open([.Term, .Int])?
+            defer std.sys.Signals.close(move signals)?
+            let options = directory_options(args)?
+            if std.sys.Signals.try_recv(signals)? is .Some(pending) { pending }
+            else { open(move options, signals, true, args.open)? }
+        }
+        // The episode lock and watcher are both closed before re-raising.
+        try { std.sys.Process.kill(std.sys.Process.pid().to_u64(), signal.number())? } catch {
+            e => fail problem(e.message())
+        }
+        return 0
+    } catch {
+        Failure { message, .. } => message,
+        std.sys.IoError { kind, path } => io_message(.{ kind, path })
+    }
+    std.sys.Stdio.eprintln(message)
+    1
+}
+pub fn serve() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Random, std.tasks.Tasks, std.sys.Net, std.sys.Poll,
+    std.sys.Signals, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs, http.Client } {
+    let message = try {
+        let raw = std.sys.Stdio.read_all_bytes(67108864)?
+        let options: Options = try { std.json.decode<Options>(std.text.from_utf8_lossy(raw.view_of()))? } catch {
+            e => fail problem(e.format())
+        }
+        let signals = std.sys.Signals.open([.Term, .Int])?
+        defer std.sys.Signals.close(move signals)?
+        let _ = open(move options, signals, false, false)?;
+        return 0
+    } catch {
+        Failure { message, .. } => message,
+        std.sys.IoError { kind, path } => io_message(.{ kind, path }),
+    }
+    std.sys.Stdio.eprintln("yarpod: $message")
+    1
+}

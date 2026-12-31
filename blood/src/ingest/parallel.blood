@@ -1,0 +1,29 @@
+namespace yarpod.ingest
+
+// Respect a smaller task pool without letting BLOOD_THREADS oversubscribe ffmpeg.
+priv fn max_decoders() -> u64 needs { std.tasks.Tasks, std.os.Libc } {
+    std.num.min(std.tasks.Tasks.width(), std.os.cpu_count())
+}
+
+// A later failure must not hide an earlier one. Cancel just the suffix:
+// work before the first failed input can still change which error we report.
+@derive(Copy) pub struct Stop { first_failure: view std.sync.Mutex<u64>, index: u64 }
+priv fn stopped(stop: Option<Stop>) -> bool {
+    if stop is .Some(work) { return work.first_failure.with { mut first => work.index > first } }
+    false
+}
+priv fn measure_one<T>(first_failure: std.sync.Mutex<u64>, index: u64, measure: Option<Stop> -> Result<T,
+    Failure> from {}) -> Result<T, Failure> {
+    let stop = Option.Some(Stop { first_failure, index })
+    if stopped(stop) { return .Err(problem("measurement cancelled")) }
+    let result = measure(stop)
+    if result.is_err() { first_failure.with { mut first => first = std.num.min(first, index) } }
+    result
+}
+priv fn measured<T>(move first_failure: std.sync.Mutex<u64>, move results: Vec<Result<T, Failure>>) -> Vec<T>
+    fails { Failure } {
+    let _ = std.sync.Mutex.into_inner(move first_failure)
+    let values: Vec<T> = []
+    for result in move results { values.push(result?) }
+    values
+}

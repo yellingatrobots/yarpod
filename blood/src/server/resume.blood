@@ -1,0 +1,91 @@
+namespace yarpod.server
+
+priv fn resume(mut a: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.Client, std.sys.Random }
+    fails { Failure, std.sys.IoError } {
+    let works = try { yarpod.core.project_work(a.store.events)? } catch {
+        e => fail problem(e.message)
+    }
+    resume_videos(mut a)?
+    for w in bakeoffs(a)? { if w.state == .Running { run_bakeoff(mut a, w) } }
+    for set in sets(a)? {
+        if yarpod.core.stills_ended(set) || set.files.is_none() { continue }
+        let why = try {
+            keep_pictures(mut a, set.job)?;
+            run_stills(mut a, set.job)?;
+            ""
+        } catch {
+            Failure { message, .. } => message,
+            std.sys.IoError { kind, path } => io_message(.{ kind, path }),
+        }
+        if why == "" { std.sys.Stdio.eprintln("yarpod: ${set.job} is picked up where the server left it") }
+        else { std.sys.Stdio.eprintln("yarpod: ${set.job} could not be picked up: $why") }
+    }
+    resume_work(mut a, works)?
+    if a.options.propose_on_first_open && a.store.saved.is_none() && running(a, .StartingPoint).is_none() {
+        let revision = a.store.revision
+        let _ = starting_point(mut a, obj([]), .Some(revision))?
+    }
+}
+priv fn resume_work(mut a: App, works: Vec<yarpod.core.Work>) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio,
+    http.Client }
+    fails { Failure, std.sys.IoError } {
+    for w in works {
+        if w.state != .Running ||
+            !(w.kind is .StartingPoint | .Render | .Notes | .Save | .Learn | .VoiceOver | .Finalize) { continue }
+        let kind = w.kind.name()
+        let r = w.request
+        let job = w.job
+        let reason = try {
+            if (w.kind is .Render | .Notes) && field(r,
+                "revision").as_f64().is_none() { fail problem("$job was asked for without a revision") }
+            if w.kind == .StartingPoint && !field(r,
+                "note").is_str() { fail problem("$job was asked for without its note") }
+            running_job(mut a, w.kind, job, w.slot)
+            match w.kind {
+                .StartingPoint => run_proposer(mut a, job, r),
+                .Render => run_render(mut a, job, number(r, "revision"), field(r, "master") == .Bool(true))?,
+                .VoiceOver | .Finalize => resume_voice(mut a, w)?,
+                .Learn => run_learn(mut a, job, r),
+                .Save => run_save(mut a, job),
+                .Notes => run_notes(mut a, job, number(r, "revision"))?,
+                _ => (),
+            }
+            ""
+        } catch {
+            Failure { message, .. } => message,
+            std.sys.IoError { kind: k, path } => io_message(.{ kind: k, path })
+        }
+        if reason == "" { std.sys.Stdio.eprintln("yarpod: $job is picked up where the server left it") }
+        else {
+            std.sys.Stdio.eprintln("yarpod: $job could not be picked up: $reason")
+            record_job(mut a, job, "$kind-interrupted", obj([("reason", json(reason))]))?
+            report_end(mut a, job, .Err(problem(reason)))
+        }
+    }
+}
+priv fn resume_videos(mut app: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.Client, std.sys.Random }
+    fails { Failure, std.sys.IoError } {
+    for video in videos(app)? {
+        if video.outcome.is_some() { continue }
+        if video.sending && video.submitted.is_none() {
+            video_end(mut app, video.job, obj([("failed", .Str(UNCERTAIN))]))?
+            std.sys.Stdio.eprintln("yarpod: ${video.job}: $UNCERTAIN")
+            continue
+        }
+        if video.submitted.is_none() {
+            let reason = try {
+                release_unsent(mut app, video.model, video.job)?
+                ""
+            } catch {
+                Failure { message, .. } => message,
+                std.sys.IoError { kind, path } => io_message(.{ kind, path })
+            }
+            if reason != "" {
+                std.sys.Stdio.eprintln("yarpod: ${video.job} could not be picked up: $reason")
+                continue
+            }
+        }
+        std.sys.Stdio.eprintln("yarpod: ${video.job} is picked up where the server left it")
+        run_video(mut app, video)
+    }
+}

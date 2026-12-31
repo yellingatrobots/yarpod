@@ -1,0 +1,81 @@
+namespace yarpod.assist
+
+@derive(std.Json) pub struct LineOp { pub tag: str, pub line: str }
+// Longest common subsequences of suffixes. Prefer removing a line on a tie:
+// the choice affects both the review and which lines Learn must check.
+pub fn line_ops(before: Vec<str>, after: Vec<str>) -> Vec<LineOp> fails { Failure } {
+    let rows = before.len()
+    let cols = after.len()
+    if rows > 0 && cols > 4000000 / rows { fail problem("Text too long to diff") }
+    let width = cols + 1
+    let common = Vec.filled<u32>((rows + 1) * width, 0)
+    let i = rows
+    while i > 0 {
+        i -= 1
+        let j = cols
+        while j > 0 {
+            j -= 1
+            let k = i * width + j
+            common[k] = if before[i] == after[j] { common[k + width + 1] + 1 } else { std.num.max(common[k + width],
+                    common[k + 1]) }
+        }
+    }
+    let result: Vec<LineOp> = []
+    let j = 0u64
+    while i < rows || j < cols {
+        let k = i * width + j
+        if i < rows && j < cols && before[i] == after[j] {
+            result.push(LineOp { tag: " ", line: before[i].clone() })
+            i += 1
+            j += 1
+        } else if i < rows && (j == cols || common[k + width] >= common[k + 1]) {
+            result.push(LineOp { tag: "-", line: before[i].clone() })
+            i += 1
+        } else {
+            result.push(LineOp { tag: "+", line: after[j].clone() })
+            j += 1
+        }
+    }
+    result
+}
+priv fn lines_of(s: str) -> Vec<str> {
+    let lines = s.split("\n")
+    if !lines.is_empty() && lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }
+    lines
+}
+priv fn unified(ops: Vec<LineOp>, name: str) -> str {
+    if ops.all({ op => op.tag == " " }) { return "" }
+    let shown = Vec.filled<bool>(ops.len(), false)
+    for i in 0..ops.len() {
+        if ops[i].tag == " " { continue }
+        let first = std.num.max(i, 3) - 3
+        let end = std.num.min(ops.len(), i + 4)
+        for k in first..end { shown[k] = true }
+    }
+    let out = "--- $name\n+++ $name (proposed)\n"
+    let before = 1u64
+    let after = 1u64
+    let i = 0u64
+    while i < ops.len() {
+        if !shown[i] {
+            before += 1;
+            after += 1;
+            i += 1;
+            continue
+        }
+        let a = before
+        let b = after
+        let first = i
+        while i < ops.len() && shown[i] {
+            if ops[i].tag != "+" { before += 1 }
+            if ops[i].tag != "-" { after += 1 }
+            i += 1
+        }
+        out.push("@@ -$a,${before-a} +$b,${after-b} @@\n")
+        for k in first..i { out.push("${ops[k].tag}${ops[k].line}\n") }
+    }
+    out
+}
+pub fn diff_of(before: str, after: str, name: str) -> str fails { Failure } {
+    unified(line_ops(lines_of(before), lines_of(after))?, name)
+}

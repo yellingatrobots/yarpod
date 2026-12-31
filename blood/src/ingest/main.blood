@@ -1,0 +1,63 @@
+namespace yarpod.ingest
+
+priv fn padded(h: yarpod.core.Host) -> str { if h == .Josh { "josh" } else { "ian " } }
+pub fn summary_of(e: yarpod.core.Episode) -> str {
+    let lines: Vec<str> = ["Episode ${yarpod.js.number(e.number)}: ${e.dir}",
+        "  ${e.parts.len()} part(s), ${yarpod.core.timecode(e.frames)} in all"]
+    for p in e.parts {
+        lines.push("  ${p.id}: starts ${yarpod.core.timecode(p.offset)}, runs ${yarpod.core.timecode(p.frames)}")
+        for h in yarpod.core.HOSTS {
+            let t = p.takes.of(h)
+            lines
+                .push(
+                "    ${padded(h)} ${t.media.path}  ${yarpod.core.timecode(t.media.frames)}  ${t.words.len()} words, ${t.bleeps.len()} bleeps")
+        }
+        let claps = p.claps.map { x =>
+            "${yarpod.core.timecode(x)} (${std.text.fmt_f64_fixed(yarpod.core.frame_to_seconds(x),3)} s)" }
+        let times = if claps.is_empty() { "none" } else { std.text.join(claps, ", ") }
+        lines.push("    claps: $times")
+        for share in p.shares {
+            let active = share.active.map { r => "${yarpod.core.timecode(r.start)} to ${yarpod.core.timecode(r.end)}" }
+            let shown = if active.is_empty() { "never" } else { std.text.join(active, ", ") }
+            let total = 0i64
+            for r in share.active { total += r.length() }
+            lines
+                .push(
+                "    share ${share.id}: ${yarpod.core.timecode(share.media.frames)} long, shows something for ${yarpod.core.timecode(total)}: $shown")
+        }
+    }
+    let turns = turns_of(e, .Held)
+    for h in yarpod.core.HOSTS {
+        let words = 0u64
+        let count = 0u64
+        for p in e.parts { words += p.takes.of(h).words.len() }
+        for t in turns { if t.host == h { count += 1 } }
+        lines.push("  ${padded(h)} $words words in $count turns")
+    }
+    std.text.join(lines, "\n")
+}
+pub fn cli() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc,
+    std.sys.Stdio, std.tasks.Tasks } {
+    let folder = std.sys.Env.arg(1)
+    if folder.is_none() || std.sys.Env.arg(2).is_some() {
+        std.sys.Stdio.eprintln("usage: node src/ingest/main.ts <episode folder>")
+        return 2
+    }
+    let start = std.sys.Clock.now()
+    try {
+        let e = load_episode(folder ?? "", .None)?
+        std.sys.Stdio.write_out("${summary_of(e)}\n")?
+        let elapsed = (std.sys.Clock.now() - start).to_f64() / 1e9
+        std.sys.Stdio.write_out("  loaded in ${std.text.fmt_f64_fixed(elapsed,1)} s\n")?
+        0
+    } catch {
+        Failure { message, .. } => {
+            std.sys.Stdio.eprintln(message);
+            1
+        },
+        e => {
+            std.sys.Stdio.eprintln(io_failure(e).message);
+            1
+        },
+    }
+}

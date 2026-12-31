@@ -1,0 +1,79 @@
+namespace yarpod.server
+
+priv fn host_name(host: yarpod.core.Host) -> str { if host == .Josh { "Josh" } else { "Ian" } }
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv const PREP_MS: u64 = 21600000
+priv struct PrepReport { start: u64, part_start: u64 = 0, part: str = "", count: u64 = 0 }
+priv fn elapsed_seconds(seconds: u64) -> str {
+    let m = seconds / 60 % 60
+    let left = if seconds >= 3600 { "${seconds/3600}:${two(m)}" } else { "$m" }
+    "$left:${two(seconds%60)}"
+}
+priv fn prep_line(mut r: PrepReport, event: yarpod.ingest.PrepEvent, now: u64) -> Option<str> {
+    match event {
+        .Part(info) => {
+            r.part = info.part.clone();
+            r.count += 1;
+            r.part_start = now
+            let names = info.hosts.map { h => host_name(h) }
+            .Some(
+                "yarpod: preparing ${r.part} (${std.text.join(names," and ")}) with podio in ${info.prep_dir}. An hour of recording takes from 25 minutes to an hour.")
+        },
+        .Progress(line) => {
+            if line.trim() == "" { return .None }
+            .Some("podio ${r.part} [${elapsed_seconds((now-r.part_start)/1000000000)}] $line")
+        },
+    }
+}
+priv fn prep_summary(r: PrepReport, now: u64) -> Option<str> {
+    if r.count == 0 { return .None }
+    .Some("yarpod: prepared ${r.count} part(s) in ${elapsed_seconds((now-r.start)/1000000000)}")
+}
+priv fn prepared(folder: str) -> Vec<yarpod.ingest.PreparedTake> needs { std.sys.Fs, std.sys.Process, std.sys.Random,
+    std.sys.Clock, std.sys.Env, std.os.Libc, std.sys.Stdio, std.tasks.Tasks } fails { yarpod.ingest.Failure,
+    std.sys.IoError } {
+    let report = PrepReport { start: std.sys.Clock.now() }
+    let takes = yarpod.ingest.run_podio_prep(folder, PREP_MS) { event =>
+        if prep_line(mut report, event, std.sys.Clock.now()) is .Some(line) { std.sys.Stdio.eprintln(line) }
+    }?
+    if prep_summary(report, std.sys.Clock.now()) is .Some(line) { std.sys.Stdio.eprintln(line) }
+    takes
+}
+priv fn check_prepared(e: yarpod.core.Episode, takes: Vec<yarpod.ingest.PreparedTake>) needs { std.sys.Stdio }
+    fails { Failure } {
+    for t in takes {
+        let loaded = "no such part"
+        for part in e.parts { if part.id == t.part {
+                loaded = part.takes.of(t.host).media.path.clone();
+                break
+            } }
+        if loaded != t.prepped { fail problem(
+                "${t.part}: ${host_name(t.host)}'s take is prepared at ${t.prepped}, but the episode was loaded with $loaded: loadEpisode does not read yarpod's prep folders") }
+    }
+    for part in e.parts {
+        for h in yarpod.core.HOSTS {
+            let take = part.takes.of(h)
+            if take.words.is_empty() { std.sys.Stdio
+                    .eprintln(
+                    "yarpod: ${part.id}: ${host_name(h)}'s take has no words (${take.media.path}); no edit can be proposed without them") }
+        }
+    }
+}
+priv fn episode_of(args: Arguments, library: str) -> yarpod.core.Episode needs { std.sys.Fs, std.sys.Process,
+    std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc, std.sys.Stdio, std.tasks.Tasks } fails { Failure,
+    std.sys.IoError } {
+    try {
+        let recording = yarpod.ingest.recording_of(args.folder, args.first)?
+        for line in yarpod.ingest.joined_lines(recording.joined) { std.sys.Stdio.eprintln(line) }
+        let takes: Vec<yarpod.ingest.PreparedTake> = if args.prep { prepared(args.folder)? } else {
+            std.sys.Stdio.eprintln("yarpod: --no-prep: takes that are not prepared load raw");
+            []
+        }
+        let episode = yarpod.ingest.load_episode(args.folder, .Some(library.clone()))?
+        check_prepared(episode, takes)?
+        episode
+    } catch {
+        yarpod.ingest.Failure { message, .. } => fail problem(message),
+        _ => ?
+    }
+}

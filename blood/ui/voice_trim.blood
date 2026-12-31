@@ -1,0 +1,207 @@
+namespace editor
+
+const PARTS: [str; 3] = ["In", "Out", "Position"]
+@derive(std.Json) struct Move { base: yarpod.core.Decision, take: yarpod.core.VoiceOver }
+fn take_value(t: yarpod.core.VoiceOver, part: u64) -> i64 { match part {
+        0 => t.range.start,
+        1 => t.range.end,
+        _ => t.offset
+    } }
+fn moved(t: yarpod.core.VoiceOver, part: u64, by: i64) -> yarpod.core.VoiceOver {
+    let next = t.clone()
+    if part == 0 {
+        let delta = std.num.clamp(by, std.num.max(-t.range.start, -t.offset), t.range.length() - 1)
+        next.range.start += delta;
+        next.offset += delta
+    } else if part == 1 { next.range.end = std.num.clamp(t.range.end + by, t.range.start + 1, t.recorded.frames) }
+    else { next.offset = std.num.max(0, t.offset + by) }
+    next
+}
+fn Voice.active(v: Voice, d: yarpod.core.Decision) -> bool { slotted(d).is_some() && (join_of(d).is_none() ||
+        (take_of(d).is_some() && v.focused)) }
+fn Editor.voice_at_playhead(mut editor: Editor, state: State, decision: yarpod.core.Decision,
+    take: yarpod.core.VoiceOver,
+    part: u64, seek: bool, mut asks: Vec<web.Ask>) -> Option<i64> {
+    let .Some(start) = state.marker(decision.id()) else {
+        editor.notify(mut asks, "The slot has no frames in the show.")
+        return .None
+    }
+    let out = take.offset + take.range.length()
+    let here = editor.player.out - start
+    let edge = if part == 1 { out } else { take.offset }
+    if seek {
+        editor.leave(state, mut asks)
+        editor.seek(state, mut asks, start + edge)
+    } else if editor.restored.is_some() {
+        editor.notify(mut asks, "Return to the finished show (Esc) to set the voice-over here.")
+    } else if part == 0 && here >= out {
+        editor.notify(mut asks, "In must be before Out. Move the playhead before Out.")
+    } else if part == 1 && here <= take.offset {
+        editor.notify(mut asks, "Out must be after In. Move the playhead past In.")
+    } else { return .Some(here - edge) }
+    .None
+}
+fn Editor.move_voice(mut a: Editor, s: State, d: yarpod.core.Decision, e: web.Event, act: str, mut asks: Vec<web.Ask>) {
+    let .Some(saved) = take_of(d) else {
+        a.notify(mut asks, "Select a recorded slot first.");
+        return
+    }
+    a.voice.focused = true
+    let field = data(e, "part")
+    if act == "edge" {
+        a.voice.part = (a.voice.part + 1) % 3;
+        return
+    }
+    for i in 0..3u64 { if act == PARTS[i] || field == PARTS[i] {
+            a.voice.part = i;
+            if act == PARTS[i] { return }
+        } }
+    let part = a.voice.part
+    if a.voice.draft is .Some(draft) && (draft.base.id() != d.id() || draft.take.recorded.path != saved.recorded.path) {
+        a.notify(mut asks, "Still saving the previous voice-over.");
+        return
+    }
+    let take = if a.voice.draft is .Some(draft) { draft.take.clone() } else { saved.clone() }
+    let at = take_value(take, part)
+    let by = match act {
+        "trim-back-five" => -5i64,
+        "trim-back" => -1i64,
+        "trim-forward" => 1i64,
+        "trim-forward-five" => 5i64,
+        "change" => {
+            let to = typed(e.value, false, at) ?? -1
+            if to < 0 {
+                a.notify(mut asks, "${typed_help(false)}.")
+                asks.push(.Reflect { selector: "[name=time-voice-${PARTS[part]}]", name: ".value", value: tc(at) })
+                return
+            }
+            to - at
+        },
+        "extend" | "voice-position" => a.voice_at_playhead(s, d, take, part, act == "voice-position",
+            mut asks) ?? { return },
+        _ => return,
+    }
+    let next = moved(take, part, by)
+    if take_value(next, part) != at + by {
+        let why = if part == 1 { if by < 0 { "Out must be after In." } else { "End of the recording." } }
+        else if part == 0 &&
+            by > 0 { "In must be before Out." } else if next.offset == 0 { "Start of the slot." } else {
+            "Start of the recording." }
+        a.notify(mut asks, why)
+    }
+    if yarpod.core.same_timing(next, take) { return }
+    let base = if a.voice.draft.take() is .Some(previous) { previous.base } else { d.clone() }
+    a.voice.draft = .Some(Move { base, take: next });
+    a.schedule_voice(mut asks)
+}
+fn Editor.schedule_voice(mut a: Editor, mut asks: Vec<web.Ask>) {
+    a.voice.serial += 1
+    if a.voice.draft.is_some() && a.voice.sent.is_none() && !a.holding_trim() { asks.push(.After { ms: TRIM_MS,
+            then: "voice:move:${a.voice.serial}" }) }
+}
+// Do not replace a retake or undo a Finalize result that arrived with the
+// key down. Only the two timing fields belong to the pending move.
+fn Editor.voice_edit(mut a: Editor, s: State, mut asks: Vec<web.Ask>) -> Option<yarpod.core.Decision> {
+    if a.saving || a.voice.trimming != "" || a.voice.sent.is_some() || a.holding_trim() { return .None }
+    let draft = a.voice.draft.take()?
+    let .Some(d) = s.decision(draft.base.id()) else {
+        a.notify(mut asks, "The recording changed. The move was given up.");
+        return .None
+    }
+    if take_of(d) is .Some(now) && now.recorded.path == draft.take.recorded.path && slotted(d) is .Some(slot) &&
+        take_of(draft.base) is .Some(base) {
+        if !yarpod.core.same_timing(now, base) {
+            a.notify(mut asks, "The voice-over timing changed. The move was given up.");
+            return .None
+        }
+        if yarpod.core.same_timing(now, draft.take) { return .None }
+        let update = slot.to_owned();
+        let take = now.clone()
+        take.range = draft.take.range;
+        take.offset = draft.take.offset;
+        update.voice_over = .Some(move take)
+        let edit = with_slot(d, move update)
+        a.voice.draft = .Some(move draft);
+        a.voice.sent = .Some(edit.clone());
+        return .Some(move edit)
+    }
+    a.notify(mut asks, "The recording changed. The move was given up.");
+    .None
+}
+fn Editor.voice_saved(mut a: Editor, mut asks: Vec<web.Ask>, result: TrimResult) {
+    let .Some(sent) = a.voice.sent.take() else { return }
+    if result == .Busy {
+        a.voice.waits += 1
+        if a.voice.waits <= TRIM_WAITS {
+            a.schedule_voice(mut asks);
+            return
+        }
+        a.notify(mut asks, "Another change is still saving. The move was given up.")
+    }
+    a.voice.waits = 0
+    if a.voice.draft.take() is .Some(draft) && result == .Accepted && take_of(sent) is .Some(t) &&
+        !yarpod.core.same_timing(t, draft.take) {
+        draft.base = sent;
+        a.voice.draft = .Some(move draft);
+        a.schedule_voice(mut asks)
+    }
+}
+fn Editor.drain_voice(mut a: Editor, mut asks: Vec<web.Ask>) {
+    if a.saving || a.voice.trimming != "" || a.holding_trim() { return }
+    if a.voice.draft.is_some() {
+        let .Some(s) = a.state.take() else { return }
+        if a.voice_edit(s, mut asks) is .Some(edit) { a.commit(s, mut asks, [.Put(edit)]) }
+        a.state = .Some(move s)
+    }
+    if !a.saving && a.voice.after != "" {
+        let id = std.mem.take(mut a.voice.after)
+        if a.current == id && a.state.take() is .Some(s) {
+            a.capture(s, mut asks, web.Event { msg: "trim" }, "trim-speech");
+            a.state = .Some(move s)
+        }
+    }
+}
+priv fn voice_step(i: u64, action: str, title: str,
+    body: str) -> str { "<button data-step='$action' title='$title' aria-label='${PARTS[i]} $title'>$body</button>" }
+priv fn voice_row(i: u64, on: bool, value: i64, pending: bool) -> str {
+    let part = PARTS[i];
+    let number = i + 7;
+    let shown = tc(value)
+    let css = if pending { "timing pending" } else { "timing" }
+    let body =
+        "<div class='$css' data-part='$part'><button class='pick-edge' title='Pick $part ($number)' aria-label='Voice-over $part' aria-pressed='$on'><kbd>$number</kbd>$part</button>"
+    body.push(voice_step(i, "trim-back-five", "Five frames earlier", "−5"));
+    body.push(voice_step(i, "trim-back", "One frame earlier", icon("left")))
+    body
+        .push(
+        "<input class='tc' name='time-voice-$part' data-unit='clock' value='00:00:00' data-live-value='$shown' data-shown='$shown' aria-label='$part' title='Type a time such as 12:18:04, or +10 or -10 frames' autocomplete='off' spellcheck='false'>")
+    body.push(voice_step(i, "trim-forward", "One frame later", icon("right")));
+    body.push(voice_step(i, "trim-forward-five", "Five frames later", "+5"))
+    body.push(voice_step(i, "extend", "Set to playhead (E)", icon("pin")))
+    "$body</div>"
+}
+fn Editor.take_row(a: Editor, d: yarpod.core.Decision, t: yarpod.core.VoiceOver) -> str {
+    let v = a.voice
+    let body = "<div id='voice-trim' class='trim-controls'>"
+    for i in 0..3u64 {
+        let at = take_value(t, i)
+        let value = if v.draft is .Some(draft) && draft.base.id() == d.id() &&
+            draft.take.recorded.path == t.recorded.path { take_value(draft.take, i) } else { at }
+        body.push(voice_row(i, v.active(d) && v.part == i, value, value != at))
+    }
+    body.push("<small><kbd>T</kbd> Pick <kbd>Alt + ← →</kbd> Move <kbd>E</kbd> Set here</small></div>")
+    let disabled = if v.trimming != "" { "disabled" } else { "" }
+    let label = if v.trimming == t.recorded.path { "Trimming…" } else { "Trim to speech" }
+    let error = if v.trim_error != "" { "<p role='alert'>Not trimmed: ${esc(v.trim_error)}</p>" } else { "" }
+    body
+        .push(
+        "<div id='speech-trim' role='status'><button id='trim-speech' title='Set In and Out to where the speech starts and ends' $disabled>${icon("cut")}$label</button>$error</div>")
+    let busy = if v.playing == "loading" { "disabled" } else { "" }
+    let play = if v.playing == "playing" { "${icon("pause")}Pause" } else { "${icon("play")}Play take" }
+    body
+        .push(
+        "<div class='take'><button id='play-take' $busy>$play</button><span>${seconds(t.range.length(),2)} s</span><button id='remove-take'>${icon("trash")}Remove take</button></div>")
+    let status = v.finalize.view(d)
+    let hidden = if v.fallback { "" } else { "hidden" }
+    "$body<div id='final-status' role='status'>$status</div><div id='local-take' $hidden><p role='alert'>${esc(v.error)}</p><small>For local playback, choose this file:</small><code>${esc(yarpod.core.voice_over_file(t).path)}</code><input type='file' data-file-key=\"${esc(yarpod.core.voice_over_file(t).path)}\" accept='.wav' aria-label='Local voice-over WAV' $busy></div>"
+}

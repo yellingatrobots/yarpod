@@ -1,0 +1,148 @@
+namespace yarpod.render
+
+priv fn part_of(episode: yarpod.core.Episode, id: str) -> view yarpod.core.Part fails { yarpod.core.AssertionError } {
+    let .Some(i) = episode.parts.find_index({ p => p.id == id }) else { fail yarpod.core.assertion("missing part $id") }
+    episode.parts[i]
+}
+priv fn continues(previous: yarpod.core.Shot, next: yarpod.core.Shot) -> bool {
+    if previous.out.end != next.out.start { return false }
+    let frames = previous.out.length()
+    match previous.source {
+        .Black => next.source is .Black,
+        .Clip { media, start, sign } => {
+            let .Clip { media: b, start: at, sign: title } = next.source else { return false }
+            start + frames == at && media.path == b.path && std.json.encode(sign) == std.json.encode(title)
+        },
+        .Hosts { part, layout, start, .. } => {
+            let .Hosts { part: id, layout: other, start: at, .. } = next.source else { return false }
+            start + frames == at && part == id && std.json.encode(layout) == std.json.encode(other)
+        },
+    }
+}
+priv fn merged_shots(timeline: yarpod.core.Timeline, requested: yarpod.core.Range) -> Vec<yarpod.core.Shot> {
+    let shots: Vec<yarpod.core.Shot> = []
+    for shot in timeline.shots {
+        if !shot.out.overlaps(requested) { continue }
+        let n = shots.len()
+        if n > 0 && continues(shots[n - 1], shot) { shots[n - 1].out.end = shot.out.end }
+        else { shots.push(shot.clone()) }
+    }
+    shots
+}
+priv fn picture(mut g: Graph, episode: yarpod.core.Episode, timeline: yarpod.core.Timeline,
+    requested: yarpod.core.Range, font: str) -> str fails { yarpod.core.AssertionError } {
+    let shots: Vec<str> = []
+    let next = requested.start
+    for shot in merged_shots(timeline, requested) {
+        let .Some(span) = shot.out.intersect(requested) else { fail yarpod.core
+                .assertion("merged shot outside request") }
+        if span.start != next { fail yarpod.core.assertion("gap or overlap at output frame $next") }
+        next = span.end
+        let frames = span.length()
+        let offset = span.start - shot.out.start
+        match shot.source {
+            .Black => shots.push(filter(mut g,
+                "color=black:s=${yarpod.core.OUTPUT_WIDTH}x${yarpod.core.OUTPUT_HEIGHT}:r=${yarpod.core.FRAME_RATE},trim=end_frame=$frames")),
+            .Clip { media, start, sign } => {
+                let at = start + offset
+                let src = read_picture(mut g, media, at, frames)?
+                let clip = filter(mut g, "$src${fill_frame()}")
+                if sign is .Some(title) { shots.push(draw_sign(mut g, clip, title, at, frames, font)?) }
+                else { shots.push(move clip) }
+            },
+            .Hosts { part, layout, start, .. } => {
+                let p = part_of(episode, part)?
+                shots.push(layout_video(mut g, p, layout, start + offset, frames)?)
+            },
+        }
+    }
+    if next != requested.end { fail yarpod.core.assertion("picture ends at $next, expected ${requested.end}") }
+    // Recount after concatenation. A single-frame shot has no second PTS
+    // for the concatenator to infer its frame interval from.
+    let pads = std.text.join(shots, "")
+    filter(mut g, "${pads}concat=n=${shots.len()}:v=1:a=0,setpts=N/(${yarpod.core.FRAME_RATE}*TB)")
+}
+priv const FADE: i64 = yarpod.core.SAMPLE_RATE / 200
+priv const SPF: i64 = yarpod.core.SAMPLES_PER_FRAME
+priv fn sound(mut g: Graph, e: yarpod.core.Episode, t: yarpod.core.Timeline, requested: yarpod.core.Range) -> str
+    fails { yarpod.core.AssertionError } {
+    let samples = requested.length() * SPF
+    let tracks: Vec<str> = [filter(mut g, "anullsrc=r=${yarpod.core.SAMPLE_RATE}:cl=stereo,atrim=end_sample=$samples")]
+    for item in t.sounds {
+        for span in yarpod.core.audible_ranges(item, requested) {
+            let frames = span.length()
+            let offset = span.start - item.out.start
+            let start = match item.source {
+                .File { start, .. } => start + offset,
+                .Host { start, .. } => start + offset
+            }
+            let media = match item.source {
+                .File { media, .. } => media.clone(),
+                .Host { part, host, .. } => part_of(e, part)?.takes.of(host).media.clone(),
+            }
+            let src = input(mut g, media, .Audio, start, frames)?
+            let delay = (span.start - requested.start) * SPF
+            // FC is mono. The default conversion to stereo would lose 3 dB.
+            let expression =
+                "${src.label}aresample=${yarpod.core.SAMPLE_RATE}:osf=fltp:async=1:first_pts=0,pan=stereo|FL=FL+FC|FR=FR+FC,atrim=start_sample=${src.lead * SPF}:end_sample=${(src.lead + frames) * SPF}"
+            let trimmed = checked_sound(mut g, expression, media.path, yarpod.core.range(start, start + frames))
+            // Fade only at a mute, not at a chunk boundary in a longer sound.
+            let fades = ""
+            if item.silent.any({ r => r.end == span.start }) { fades.push(",afade=t=in:ns=$FADE") }
+            if item.silent.any({ r => r.start == span.end }) { fades
+                    .push(",afade=t=out:ss=${frames * SPF - FADE}:ns=$FADE") }
+            tracks.push(filter(mut g,
+                "${trimmed}asetpts=N/SR/TB$fades,volume=${item.gain_db}dB,adelay=${delay}S:all=1"))
+        }
+    }
+    let pads = std.text.join(tracks, "")
+    filter(mut g, "${pads}amix=inputs=${tracks.len()}:duration=first:normalize=0,asetpts=N/SR/TB")
+}
+priv fn check_range(r: yarpod.core.Range) fails { yarpod.core.AssertionError } {
+    if r.start < 0 { fail yarpod.core.assertion("range start is not a frame: ${r.start}") }
+    if r.end < 0 { fail yarpod.core.assertion("range end is not a frame: ${r.end}") }
+    if r.start > r.end { fail yarpod.core.assertion("range ends before it starts: ${r.start}..${r.end}") }
+}
+pub fn plan_chunk(e: yarpod.core.Episode, t: yarpod.core.Timeline, request: yarpod.core.ChunkRequest, pcm: Vec<str>,
+    font: str) -> Plan fails { yarpod.core.AssertionError } {
+    let span = request.range
+    check_range(span)?
+    if span.is_empty() { fail yarpod.core.assertion("empty chunk") }
+    if span.end > t.frames { fail yarpod.core.assertion("chunk past end of timeline") }
+    let g = Graph { pcm: pcm.clone() }
+    let preview = request.quality == .Preview
+    let frames = span.length()
+    let label = if request.kind == .Audio { sound(mut g, e, t, span)? } else { picture(mut g, e, t, span, font)? }
+    let codec: Vec<str> = if request.kind == .Audio {
+        ["-c:a", "flac", "-sample_fmt", if preview { "s16" } else { "s32" }, "-bits_per_raw_sample",
+            if preview { "16" } else { "24" },
+            "-frame_size", "${2 * SPF}", "-strict", "experimental"]
+    } else {
+        ["-c:v", "libx264", "-threads", "6", "-preset", if preview { "veryfast" } else { "medium" }, "-crf",
+            if preview { "23" } else { "18" },
+            "-g", "${yarpod.core.CHUNK_FRAMES}", "-bf", "0", "-pix_fmt", "yuv420p", "-r:v", "${yarpod.core.FRAME_RATE}",
+            "-fps_mode", "cfr", "-frames:v", "$frames"]
+    }
+    codec.append_move(["-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4"])
+    output(move g, label, frames, move codec, .Mp4)
+}
+priv fn jpeg() -> Vec<str> { ["-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "image2", "-update", "1"] }
+pub fn plan_recorded(media: yarpod.core.Media, frame: i64) -> Plan fails { yarpod.core.AssertionError } {
+    if frame >= media.frames { fail yarpod.core.assertion("frame $frame is past the end of ${media.path}") }
+    let g = Graph {}
+    let src = input(mut g, media, .Video, frame, 1)?
+    let label = filter(mut g,
+        "${src.label}fps=${yarpod.core.FRAME_RATE}:start_time=0,trim=start_frame=${src.lead}:end_frame=${src.lead + 1},setpts=PTS-STARTPTS,scale=out_color_matrix=bt601:out_range=pc,format=yuvj420p")
+    output(move g, label, 1, jpeg(), .Jpg)
+}
+pub fn plan_still(e: yarpod.core.Episode, t: yarpod.core.Timeline, out: i64, width: i64, font: str) -> Plan
+    fails { yarpod.core.AssertionError } {
+    if out >= t.frames { fail yarpod.core.assertion("still past end of timeline") }
+    if width <= 0 { fail yarpod.core.assertion("invalid still width $width") }
+    let g = Graph {}
+    let r = yarpod.core.Range { start: out, end: out + 1 }
+    check_range(r)?
+    let frame = picture(mut g, e, t, r, font)?
+    let label = filter(mut g, "${frame}scale=$width:-1")
+    output(move g, label, 1, jpeg(), .Jpg)
+}

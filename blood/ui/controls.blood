@@ -1,0 +1,246 @@
+namespace editor
+
+fn span(state: State, decision: yarpod.core.Decision,
+    preferences: yarpod.core.Preferences) -> Option<yarpod.core.Range> {
+    let at = state.marker(decision.id())?
+    let roll = if decision.slot().is_some() { preferences.transition_roll } else { preferences.cut_roll }
+    let before = (roll.before * 24.0).round().to_i64()
+    let after = (roll.after * 24.0).round().to_i64()
+    let start = at
+    let end = at
+    if decision is .Opening(_) {
+        let shot = state.opening()?
+        start = shot.out.start
+        end = shot.out.end
+    } else if decision is .Mute(mute) { end += mute.range.length() }
+    else if !(decision is .Cut(_)) {
+        let slot = if decision.slot() is .Some(held) { held.to_owned() } else { yarpod.core.Slot {} }
+        let cut = decision is .Segment(segment) && slot.video.is_none() && segment.stop < segment.at
+        if slot.video is .Some(video) { end += video.frames }
+        if !cut {
+            if slot.voice_over is .Some(take) {
+                if decision is .Closing(_) { end = state.timeline.frames }
+                end = std.num.max(end, at + take.offset + take.range.length())
+            } else if !(decision is .Segment(_) && slot.video.is_some()) {
+                before = 48
+                after = 72
+            }
+        }
+        for sound in state.timeline.sounds {
+            if sound.role == .Sting && sound.decision == .Some(decision.id().to_owned()) {
+                end = std.num.max(end, sound.out.end - after)
+            }
+        }
+    }
+    .Some(yarpod.core.range(std.num.max(0, start - before), std.num.min(state.timeline.frames, end + after)))
+}
+@derive(Copy, Eq) enum AtEnd { Continue, Stop, Loop }
+fn Player.audition(mut player: Player, mut asks: Vec<web.Ask>, range: yarpod.core.Range, frames: i64, end: AtEnd) {
+    player.seek(mut asks, range.start, frames)
+    if end != .Continue { player.pass = .Some(range) }
+    player.looping = end == .Loop
+    player.play(mut asks, 1, frames)
+}
+fn Editor.select(mut editor: Editor, state: State, mut place: yarpod.core.Place, mut asks: Vec<web.Ask>, id: str,
+    seek: bool) {
+    let .Some(decision) = state.decision(id) else {
+        editor.notify(mut asks, "This decision is no longer there.")
+        return
+    }
+    editor.leave(state, mut asks)
+    editor.current = id.clone()
+    if !(decision is .Mute(_)) { editor.before_mute = id.clone() }
+    editor.at.choose(mut place, mut asks, id)
+    let board = place.open.page == .Review
+    if !board { place.open.script = false }
+    let looping = editor.player.looping
+    editor.player.pass = .None
+    editor.player.looping = false
+    if seek {
+        if state.marker(id) is .Some(out) && span(state, decision, place.preferences) is .Some(range) {
+            if looping { editor.player.audition(mut asks, range, state.timeline.frames, .Loop) }
+            else { editor.player.seek(mut asks, if decision is .Cut(_) { range.start } else { out },
+                    state.timeline.frames) }
+            if editor.automatic { editor.viewport = automatic_view(state, id, place.preferences) }
+        } else { editor.notify(mut asks, "This decision has no frames in the finished show.") }
+    }
+    let block = if !board && decision.slot().is_some() { "start" } else { "nearest" }
+    asks.push(.Scroll { selector: if board { "#strip .active" } else { "#stack .active" }, block })
+}
+fn request_panel(mut asks: Vec<web.Ask>, panel: yarpod.core.Panel, mut runs: Runs, filings: u64) {
+    match panel {
+        .Proposals => runs.refresh(mut asks),
+        .Artwork => load_art(mut asks, filings),
+        .Tray => {
+            get(mut asks, "ledger")
+            get(mut asks, "balance")
+        },
+        .Shownotes | .Lesson => (),
+    }
+}
+fn fraction(event: web.Event) -> f64 {
+    for target in event.path {
+        if target.id == "scrub" && target.width > 0.0 { return std.num.clamp((event.x - target.left) / target.width,
+                0.0, 1.0) }
+    }
+    0.0
+}
+
+// A gesture or modal owns its input before the underlying editor can act.
+fn Editor.intercept(mut editor: Editor, state: State, mut place: yarpod.core.Place, event: web.Event, action: str,
+    mut asks: Vec<web.Ask>) -> bool {
+    let pointer = event.msg.starts_with("pointer")
+    if action == "framing" || (inside(event, "monitor") && (event.msg == "wheel" || pointer) && editor.drag.is_none()) {
+        editor.place_share(state, event, mut asks)
+        return true
+    }
+    if pointer || event.msg == "lostpointercapture" {
+        if event.msg is "pointerup" | "pointercancel" | "lostpointercapture" {
+            editor.framing.pan = .None
+            editor.framing.release(mut asks)
+        }
+        editor.pointer(state, mut place, event, mut asks)
+        return true
+    }
+    if action == "wheel" && inside(event, "words") {
+        editor.follow = false
+        return true
+    }
+    let dismiss = action is "dismiss" | "escape"
+    if editor.cinema.columns != "" && (dismiss ||
+        action is "art" | "notes" | "jobs" | "learn" | "starting" | "models" | "bakeoff") {
+        editor.cinema.stop()
+        if dismiss { return true }
+    }
+    if editor.cinema.open || (action == "large" && inside(event, "videos")) ||
+        action is "compare" | "replay" | "use-video" {
+        editor.cinema_action(state, mut place, event, action, mut asks)
+        return true
+    }
+    if action == "large" { editor.cinema.films = [] }
+    if editor.dialog == "large" || action is "candidate" | "large" | "elsewhere" {
+        editor.photo_action(state, mut place, event, action, mut asks)
+        return true
+    }
+    if editor.dialog != "" {
+        asks.push(.Call { id: editor.dialog.clone(), method: "close" })
+        editor.dialog = ""
+    }
+    if editor.slots.picker && (dismiss || action is "select" | "next" | "previous" | "upcoming") {
+        editor.slots.picker = false
+        if dismiss { return true }
+    }
+    if action == "dismiss" || (action == "escape" && place.open.panel.is_some()) {
+        place.open.panel = .None
+        return true
+    }
+    false
+}
+fn Editor.work_control(mut editor: Editor, state: State, mut place: yarpod.core.Place, event: web.Event, action: str,
+    mut asks: Vec<web.Ask>) -> bool {
+    if editor.saving && action is "run-bakeoff" | "render" | "save" {
+        editor.notify(mut asks, "Still saving. Try this again.")
+    } else if action == "art-action" || (action == "change" && data(event, "art") != "" &&
+        event.path[0].tag == "textarea") {
+        editor.art_action(state, event, action, mut asks)
+    } else if action == "stills" {
+        ask(mut asks, "number", quoted(".slot [name=stillCount]"), "slot-count:${editor.current}")
+    } else if action is "setup" | "stillPrompt" | "motionPrompt" | "video" | "plain" | "run-bakeoff" {
+        editor.slot_action(state, place.preferences, action, mut asks)
+    } else if action is "note-draft" | "propose" | "accept-lesson" | "dismiss-lesson" | "save" | "render" |
+        "close-error" ||
+        (action == "learn" && (editor.work.dismissed || editor.learn.is_none())) {
+        editor.submit(event, action, mut asks)
+    } else if inside(event, "shownotes") &&
+        action is "change" | "typing" | "write-notes" | "copy-notes" | "notes-fit" | "add-chapter" | "note" {
+        editor.edit_notes(state, event, action, mut asks)
+    } else if action is "variety" | "all-variety" || (action == "change" && (data(event, "variety") != "" ||
+        event.path[0].name is "stillCount" | "showTitle")) {
+        editor.preference(mut place.preferences, event, action, state, mut asks)
+    } else { return false }
+    true
+}
+fn Editor.trim_control(mut editor: Editor, state: State, event: web.Event, action: str,
+    mut asks: Vec<web.Ask>) -> bool {
+    if action == "sting" {
+        editor.sting.key = true
+        editor.send_sting(state, mut asks)
+        return true
+    }
+    let .Some(decision) = state.decision(editor.current) else { return false }
+    let key = data(event, "field")
+    let changing = action is "change" | "nudge" | "jump-field"
+    if key == "sting" && changing && decision is .Segment(segment) {
+        editor.sting_control(state, segment, event, action, mut asks)
+        return true
+    }
+    let busy = editor.voice.phase != ""
+    let target = editor.voice.trim_target(decision, action, busy)
+    let voice = target == "voice" || data(event, "part") != ""
+    let cut = target == "cut" || (changing && edge_index(key).is_some() && join_of(decision).is_some())
+    if target == "busy" || (busy && (voice || cut)) { editor.notify(mut asks, "Finish the recording before trimming.") }
+    else if voice { editor.move_voice(state, decision, event, action, mut asks) }
+    else if cut {
+        editor.voice.focused = false
+        editor.move_edge(state, decision, mut asks, action, event)
+    } else { return false }
+    true
+}
+fn Editor.act(mut editor: Editor, state: State, mut place: yarpod.core.Place, event: web.Event, action: str,
+    mut asks: Vec<web.Ask>) {
+    if editor.intercept(state, mut place, event, action, mut asks) { return }
+    if editor.voice.phase != "" &&
+        action is "play" | "pause" | "preview" | "loop" | "shuttle" | "reverse" | "around" | "only" | "uncut" {
+        editor.notify(mut asks, "Finish the recording before playing.")
+        return
+    }
+    if action == "leave" || (action == "escape" && (editor.listening.is_some() || editor.waiting != "")) {
+        editor.leave(state, mut asks)
+        return
+    }
+    if action is "uncut" | "around" | "only" {
+        editor.listen(state, place, mut asks, action, editor.player.looping)
+        return
+    }
+    if editor.work_control(state, mut place, event, action, mut asks) { return }
+    if editor.trim_control(state, event, action, mut asks) { return }
+    if (action == "change" && inside(event, "voice")) ||
+        action is "record" | "stop-take" | "trim-speech" | "finalize" | "remove-take" | "play-take" {
+        editor.capture(state, mut asks, event, action)
+        return
+    }
+    match action {
+        "proposal" | "apply" | "pick-movie" | "models" | "bakeoff" | "pick" | "length" | "undo-prompt" | "read" |
+            "retry" | "retry-mics" | "nudge" | "jump-field" => editor.choose_control(state, event, action, mut asks),
+        "add" | "help" | "script" | "watch" | "review" | "switch" | "starting" | "art" | "notes" | "jobs" | "learn" |
+            "follow" | "escape" => editor.panel_control(mut place, action, mut asks),
+        "select" | "inspect" | "upcoming" | "next" | "previous" | "back" | "forward" | "seek" | "source" | "word" |
+            "bleep" => editor.navigate(state, mut place, event, action, mut asks),
+        "mute" | "full" | "play" | "pause" | "reverse" | "shuttle" | "preview" | "loop" => editor.transport(state,
+            place, action, mut asks),
+        "change" => editor.change_control(state, mut place, event, mut asks),
+        _ => editor.timeline_control(state, mut place, event, action, mut asks),
+    }
+}
+fn Editor.input(mut editor: Editor, event: web.Event, mut asks: Vec<web.Ask>) {
+    let pointer = event.msg.starts_with("pointer") || event.msg == "lostpointercapture"
+    let action = if pointer { "pointer" } else { editor.action(event, mut asks) }
+    if action == "" { return }
+    let .Some(state) = editor.state.take() else { return }
+    let .Some(place) = editor.place.take() else {
+        assert false
+        return
+    }
+    let open = place.open
+    let tracks = place.preferences.hidden_tracks.clone()
+    let viewport = editor.viewport
+    editor.act(state, mut place, event, action, mut asks)
+    editor.at.look(mut asks, open, place.open)
+    if action != "wheel" && action != "pointer" {
+        editor.viewport = editor.viewport.reveal(editor.playing_frames(state), editor.player.out)
+    }
+    let redraw = viewport != editor.viewport || tracks != place.preferences.hidden_tracks
+    editor.state = .Some(move state)
+    editor.place = .Some(move place)
+    if redraw && !editor.reproject { editor.redraw(mut asks) }
+}

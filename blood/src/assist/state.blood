@@ -1,0 +1,182 @@
+namespace yarpod.assist
+
+@derive(std.Json) pub struct StoredProposal {
+    pub n: f64, pub note: str, @std.Json(omit_empty) pub runner: Option<str> = .None,
+    pub decisions: Vec<yarpod.core.Decision>,
+}
+@derive(std.Json) pub struct StoredChange { pub revision: f64, pub put: Vec<str> }
+@derive(std.Json) pub struct EpisodeState {
+    pub decisions: Vec<yarpod.core.Decision>, pub changes: Vec<StoredChange>, pub proposals: Vec<StoredProposal>,
+    @std.Json(omit_empty) pub applied: Option<i64> = .None,
+}
+@derive(std.Json) pub struct ReadDecisions { pub decisions: Vec<yarpod.core.Decision>,
+    pub events: Vec<yarpod.core.StoredEvent> }
+priv fn join(dir: str, file: str) -> str { std.path.normalize("$dir/$file") }
+priv fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { Failure } {
+    let source = read_file(path)?
+    try { parse_model(source)? } catch {
+        e => fail problem("$path is not JSON: ${e.error}: ${e.message}")
+    }
+}
+priv fn decisions_from(dir: str, episode: yarpod.core.Episode, bytes: [u8]) -> ReadDecisions
+    needs { std.sys.Fs } fails { Failure, yarpod.core.EventError } {
+    let log = yarpod.core.decode_log(bytes)?
+    let events = yarpod.core.read_events(log.text)?.events
+    if yarpod.core.has_start(events) && yarpod.core.project_decisions(events, [])? is .Some(projection) {
+        return .{ decisions: parsed(json(projection.decisions), episode)?, events }
+    }
+    let saved = read_json(join(dir, "decisions.json"))?
+    if !saved.is_object() { fail problem("$dir/decisions.json is not an object") }
+    .{ decisions: parsed(field(saved, "decisions"), episode)?, events }
+}
+pub fn read_decisions(dir: str, episode: yarpod.core.Episode) -> ReadDecisions needs { std.sys.Fs } fails { Failure } {
+    let path = join(dir, "events.jsonl")
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => [],
+        e => fail io_problem(e, "open"),
+    }
+    try { decisions_from(dir, episode, bytes.view_of())? } catch {
+        yarpod.core.EventError { message } => fail problem("$path $message"),
+        _ => ?
+    }
+}
+priv fn note_of(value: std.json.Value, path: str) -> str fails { Failure } {
+    let note = field(value, "note")
+    if note is .Str(s) { return trim(s) }
+    if !note.is_null() { fail problem("$path: invalid note") }
+    let prompt = text(field(field(value, "log"), "prompt"), "user")
+    let lines = prompt.replace("\r", "\n").replace("\u{2028}", "\n").replace("\u{2029}", "\n")
+    let prefix = "Owner's note: "
+    for row in lines.split("\n") { if row.starts_with(prefix) { return trim(row[prefix.len()..row.len()]) } }
+    ""
+}
+priv fn file_number(name: str) -> Option<f64> {
+    if !name.ends_with(".json") || name.len() == 5 { return .None }
+    let digits = name[0..name.len() - 5]
+    for i in 0..digits.len() { if !std.text.is_ascii_digit(digits.byte(i)) { return .None } }
+    .Some(std.num.parse_f64(digits) ?? 1e30)
+}
+priv fn read_proposals(dir: str, events: Vec<yarpod.core.StoredEvent>,
+    episode: yarpod.core.Episode) -> Vec<StoredProposal>
+    needs { std.sys.Fs } fails { Failure } {
+    let proposals: Vec<StoredProposal> = []
+    for e in events {
+        if e.kind != "proposal-made" { continue }
+        let n = field(e.fields, "n").as_f64()
+        let note = field(e.fields, "note").as_str()
+        let runner = field(e.fields, "runner").as_str()
+        if n.is_none() || note.is_none() ||
+            runner.is_none() { fail problem("$dir/events.jsonl line ${e.line}: a proposal without its number or note") }
+        let decisions = parsed(field(e.fields, "decisions"), episode)?
+        proposals.push(StoredProposal { n: n ?? 0.0, note: trim(note ?? ""), runner, decisions })
+    }
+    let logged = proposals.len()
+    let folder = join(dir, "proposals")
+    let files: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(folder)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => [],
+        e => fail io_problem(e, "scandir")
+    }
+    files.sort_by { a, b => std.slice.cmp(yarpod.js.units(a.name), yarpod.js.units(b.name)) }
+    for entry in files {
+        let .Some(n) = file_number(entry.name) else { continue }
+        let in_log = for i in 0..logged { if proposals[i].n == n { break true } } else { false }
+        if in_log { continue }
+        let path = join(folder, entry.name)
+        let value = read_json(path)?
+        if !value.is_object() { fail problem("$path is not an object") }
+        let by = field(value, "runner")
+        let runner = if by.is_null() { field(field(value, "log"), "runner").as_str() } else { by.as_str() }
+        let note = note_of(value, path)?
+        let decisions = parsed(field(value, "decisions"), episode)?
+        proposals.push(StoredProposal { n, note, runner, decisions })
+    }
+    proposals.sort_by { a, b => a.n.cmp(b.n) }
+    proposals
+}
+priv fn safe_integer(v: std.json.Value) -> Option<i64> {
+    let .Some(n) = v.as_f64() else { return .None }
+    if n == n.floor() && n.abs() <= 9007199254740991.0 { .Some(n.to_i64()) } else { .None }
+}
+priv fn stored_change(value: std.json.Value, location: str) -> StoredChange fails { Failure } {
+    let n = field(value, "revision").as_f64()
+    let invalid = "$location: not a change with a revision and ops"
+    let .Some(revision) = n else { fail problem(invalid) }
+    if revision != revision.floor() { fail problem(invalid) }
+    let .Some(.List(ops)) = value.get_view("ops") else { fail problem(invalid) }
+    let put: Vec<str> = []
+    for i in 0..ops.len() {
+        let op = ops.get(i)
+        match text(op, "op") {
+            "remove" => continue,
+            "put" => {
+                let .Some(id) = field(field(op, "decision"),
+                    "id").as_str() else { fail problem("$location: a put without a decision id") }
+                put.push(id)
+            },
+            _ => fail problem("$location: unknown op"),
+        }
+    }
+    .{ revision, put }
+}
+@derive(Copy) priv struct Application { before: Option<i64>, after: i64 }
+pub fn read_state(dir: str, episode: yarpod.core.Episode) -> EpisodeState needs { std.sys.Fs } fails { Failure } {
+    let state = read_decisions(dir, episode)?
+    let changes: Vec<StoredChange> = []
+    let applied: Option<i64> = .None
+    let applications = Map.new<i64, Application>()
+    for event in state.events {
+        let location = "$dir/events.jsonl line ${event.line}"
+        let fields = event.fields
+        if event.kind == yarpod.core.CHANGE {
+            let change = stored_change(fields, location)?
+            let n = changes.len()
+            if n > 0 && changes[n - 1].revision == change.revision { changes.truncate(n - 1) }
+            changes.push(change)
+            if safe_integer(field(fields, "proposal")) is .Some(after) {
+                if safe_integer(field(fields, "revision")) is .Some(revision) { applications.insert(revision,
+                        Application { before: applied, after }) }
+                applied = .Some(after)
+            }
+            if safe_integer(field(fields, "undoes")) is .Some(key) &&
+                (try applications.get(key)) is .Ok(entry) { applied = entry.before }
+            if safe_integer(field(fields, "redoes")) is .Some(key) &&
+                (try applications.get(key)) is .Ok(entry) { applied = .Some(entry.after) }
+        } else if event.kind == yarpod.core.START {
+            let revision = field(fields, "revision").as_f64() ?? 0.0
+            while !changes.is_empty() &&
+                changes[changes.len() - 1].revision > revision { changes.truncate(changes.len() - 1) }
+        } else if event.kind == "proposal-applied" {
+            let proposal = safe_integer(field(fields, "proposal"))
+            if (proposal ?? 0) < 1 { fail problem("$location: invalid applied proposal number") }
+            applied = proposal
+        }
+    }
+    let proposals = read_proposals(dir, state.events, episode)?
+    .{ decisions: state.decisions.clone(), changes, proposals, applied }
+}
+pub fn notes_of(state: EpisodeState) -> Vec<str> {
+    let notes: Vec<str> = []
+    for p in state.proposals { if !p.note.is_empty() { notes.push(p.note.clone()) } }
+    notes
+}
+pub fn applied_proposal(state: EpisodeState) -> StoredProposal fails { Failure } {
+    if state.applied is .Some(n) {
+        for p in state.proposals { if p.n == n.to_f64() { return p.clone() } }
+        fail problem("Applied proposal $n is missing")
+    }
+    // Legacy logs: last matching change wins. For that change prefer the
+    // largest proposal it put in full, breaking ties in favour of later runs.
+    let applied: Option<u64> = .None
+    for change in state.changes {
+        let largest = 1u64
+        for i in 0..state.proposals.len() {
+            let ds = state.proposals[i].decisions
+            if ds.len() >= largest && ds.all({ d => change.put.contains(d.id()) }) {
+                applied = .Some(i);
+                largest = ds.len()
+            }
+        }
+    }
+    let .Some(i) = applied else { fail problem("No proposal was applied to this episode; nothing to learn from") }
+    state.proposals[i].clone()
+}

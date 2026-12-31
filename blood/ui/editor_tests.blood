@@ -1,0 +1,174 @@
+namespace editor
+
+test "zoom and reveal always keep a seek inside the whole show"(seed: u64, mut t: std.Tape) {
+    let n = 1 + t.pick(1000000).to_i64()
+    let at = t.pick(n.to_u64()).to_i64()
+    let v = fit(n).zoom(n, t.pick(101).to_f64() / 100.0, 1.5).reveal(n, at)
+    assert v.left >= 0.0 && v.left + v.span <= n.to_f64()
+    let x = v.position(at.to_f64())
+    assert x >= 0.0 && x < 1.0 && v.frame(x) == at
+    assert v.frame(1.0) < n
+}
+test "printed clocks and offsets survive typing them again"(seed: u64, mut t: std.Tape) {
+    let out = t.pick(2400000).to_i64()
+    let change = t.pick(4001).to_i64() - 2000
+    assert typed(tc(out), false, 0) == .Some(out)
+    assert typed(signed(change), true, out) == .Some(change)
+    if change != 0 { assert typed(signed(change), false, out) == .Some(out + change) }
+}
+test "take trim keeps at least one recorded frame and In keeps the same end on air"(seed: u64, mut t: std.Tape) {
+    let n = 1 + t.pick(100000).to_i64()
+    let file = yarpod.core.Media { path: "take.wav", frames: n, width: yarpod.core.Whole(0.0),
+        height: yarpod.core.Whole(0.0), has_video: false, has_audio: true }
+    let take = yarpod.core.whole_voice_over(file);
+    let delta = t.pick(300000).to_i64() - 150000
+    let pos = moved(take, 2, delta);
+    let first = moved(pos, 0, delta);
+    let last = moved(first, 1, -delta)
+    assert pos.offset >= 0 && pos.range == take.range
+    assert first.offset + first.range.length() == pos.offset + pos.range.length()
+    assert last.offset == first.offset && last.range.start == first.range.start && !last.range.is_empty() &&
+        last.range.end <= n
+}
+test "only the current request can supply the peaks of a reinserted file"(seed: u64, mut t: std.Tape) {
+    let files = Files {};
+    let path = "take.wav"
+    let pending = files.begin(path) ?? {
+        assert false;
+        return
+    }
+    let level = t.pick(101).to_f64() / 100.0
+    files.retain([])
+    let fresh = files.begin(path) ?? {
+        assert false;
+        return
+    }
+    assert files.finish(pending, .Some(.{ peaks: [1.0] })).is_none()
+    assert files.begin(path).is_none() && !files.ready.contains(path)
+    assert files.finish(fresh, .Some(.{ peaks: [level] })) == .Some(path.clone())
+    assert files.ready.get(path)?.peaks[0] == level
+    files.retain([]);
+    assert !files.ready.contains(path)
+}
+test "one outage is reported once, and a later successful read clears it" {
+    let files = Files {}
+    for i in 1..5u64 {
+        assert files.begin("music") == .Some(i)
+        assert files.begin("music").is_none()
+        let answer: Option<yarpod.ingest.FilePeaks> = if i == 3 { .Some(.{ peaks: [0.5] }) } else { .None }
+        assert files.finish(i, move answer).is_some() == (i != 2)
+        if i == 3 {
+            assert files.failed.is_empty();
+            files.retain([])
+        }
+    }
+}
+test "a stale jobs list can relabel a completed job but cannot restart it" {
+    let book = Book {};
+    let job = Job { job: "work", kind: "finalize", state: "done", slot: "old" }
+    assert book.receive(move job, false)
+    assert !book.receive(Job { job: "work", kind: "finalize", time: "then", slot: "new" }, true)
+    assert book.list.len() == 1 && book.list[0].state == "done" && book.list[0].slot == "new" &&
+        book.list[0].time == "then"
+}
+test "dispatched work stays with the clicked owner and a late acknowledgement cannot restart a finished job" {
+    let a = Editor {};
+    let asks: Vec<web.Ask> = []
+    let target = Destination { url: "/api/slots/one/stills", owner: "one" }
+    a.work.start(mut asks, "stills", target, "{}")
+    a.work.start(mut asks, "stills", target, "{}")
+    a.work.start(mut asks, "stills", .{ url: "/api/slots/two/stills", owner: "two" }, "{}")
+    assert asks.len() == 2 && a.work.pending.len() == 2
+    a.current = "two"
+    a.submitted(web.Event { msg: "submission:1", ok: false, value: "not this one" }, mut asks)?
+    assert a.work.errors.get("stills:one")? == "not this one" && !a.work.busy("stills:one") && a.work.busy("stills:two")
+    a.job_event(mut asks, Job { job: "early", kind: "stills", state: "done" }, false)
+    a.submitted(web.Event { msg: "submission:2", ok: true, value: r#"{"job":"early"}"# }, mut asks)?
+    assert !a.jobs.running("stills") && a.work.pending.is_empty() && a.jobs.list.len() == 1
+}
+priv fn proposal_cut(id: str, start: i64, end: i64) -> yarpod.core.Decision {
+    .Cut(.{ base: .{ id: id.clone() }, range: yarpod.core.range(start, end), cover: .None, certainty: .Certain,
+        audio: yarpod.core.default_cut_audio() })
+}
+test "an overlapping new cut is a move only when the pairing is unambiguous" {
+    let one = proposal_cut("old", 20, 50);
+    let left = proposal_cut("left", 15, 22);
+    let right = proposal_cut("right", 32, 45)
+    let moved = comparison_rows([one.clone()], [left.clone()]);
+    assert moved.contains("Moved · 1") && !moved.contains("Removed")
+    let split = comparison_rows([one.clone()], [left.clone(), right.clone()]);
+    assert split.contains("Added · 2") && split.contains("Removed · 1") && !split.contains("Moved")
+    let merged = comparison_rows([left, right], [one]);
+    assert merged.contains("Added · 1") && merged.contains("Removed · 2") && !merged.contains("Moved")
+}
+test "a preference is sent once at its last position" {
+    let steps = Places {};
+    let asks: Vec<web.Ask> = []
+    steps.prefer(mut asks, "stillCount", "3");
+    steps.selected(mut asks, "a");
+    steps.prefer(mut asks, "stillCount", "2")
+    assert steps.queue.len() == 2 && steps.queue[0].key == "decision" &&
+        steps.queue[1].json == r#"{"preference":"stillCount","value":2}"#
+    steps.flush(mut asks)
+    assert steps.saving && steps.queue.is_empty() && asks.len() == 4
+}
+test "a value in a control is never injected as markup" {
+    assert esc("<b>&\"j'") == "&lt;b&gt;&amp;&quot;j&#39;"
+    assert encoded("!ˆ? /+#") == "!%CB%86%3F%20%2F%2B%23"
+    assert typed("01:60:00", false, 0).is_none() && typed("0:02:24", false, 0).is_none()
+}
+test "a seek between two appends waits for both tracks, then discards the old pair's work" {
+    let s = State {
+        episode: Episode { number: 1.0, frames: 960, parts: [] }, revision: 1, decisions: [], undo: Map.new<str,
+        Map<str, str>>(),
+        timeline: yarpod.core.Timeline { frames: 960, shots: [], sounds: [], markers: [] },
+    }
+    let p = Player { ready: true };
+    let asks: Vec<web.Ask> = []
+    p.pump(s, mut asks);
+    assert p.pending.len() == 2
+    p.complete("audio");
+    p.seek(mut asks, 900, 960);
+    p.pump(s, mut asks)
+    assert p.pending.len() == 1 && p.pending[0].track == .Video && p.pending[0].n == 0
+    p.complete("video");
+    p.pump(s, mut asks)
+    assert p.removing && p.pending.is_empty() && p.target
+    p.removing = false;
+    p.pump(s, mut asks);
+    p.removing = false;
+    p.pump(s, mut asks)
+    assert p.pending.len() == 2 && p.pending[0].n == 18 && p.pending[1].n == 18
+}
+test "at the exclusive end a pass loops to the first frame or stops on the last"(seed: u64, mut t: std.Tape) {
+    let start = t.pick(4800).to_i64();
+    let end = start + 1 + t.pick(2400).to_i64()
+    let repeat = t.pick(2) == 1
+    let asks: Vec<web.Ask> = []
+    let p = Player { ready: true, rate: 1, out: start, pass: .Some(yarpod.core.range(start, end)), target: false,
+        looping: repeat }
+    p.tick(mut asks, Tick { time: (end.to_f64() + 0.1) / 24.0, stamp: 9999.0, ended: false }, end + 100)
+    assert p.target && p.out == (if repeat { start } else { end - 1 }) && p.rate == (if repeat { 1 } else { 0 })
+}
+test "only a run of terminal refusals stops; a manual replacement resets the clock" {
+    let asks: Vec<web.Ask> = [];
+    let c = Connection {}
+    c.update(web.Event { msg: "connection:error", checked: true }, mut asks)
+    assert c.status == "retrying" && c.replacing && c.since.is_none()
+    c.update(web.Event { msg: "connection:now", value: "123" }, mut asks)
+    c.update(web.Event { msg: "connection:error", checked: true, x: 120122.0 }, mut asks)
+    assert c.status == "retrying" && c.replacing
+    c.update(web.Event { msg: "connection:replace" }, mut asks)
+    c.update(web.Event { msg: "connection:error", checked: true, x: 120123.0 }, mut asks)
+    assert c.status == "stopped" && !c.replacing
+    c.retry(mut asks);
+    c.update(web.Event { msg: "connection:now", value: "234567" }, mut asks)
+    assert c.since == .Some(234567.0) && c.status == "retrying"
+    c.update(web.Event { msg: "connection:error", checked: false, x: 999999.0 }, mut asks)
+    assert c.status == "retrying" && c.since.is_none() && !c.replacing
+    c.update(web.Event { msg: "connection:open" }, mut asks)
+    let back = c.generation
+    c.update(web.Event { msg: "connection:error", checked: false }, mut asks)
+    c.update(web.Event { msg: "connection:hide:$back" }, mut asks)
+    assert !c.hidden && c.status == "retrying"
+}

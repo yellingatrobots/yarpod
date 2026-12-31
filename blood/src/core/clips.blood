@@ -1,0 +1,144 @@
+namespace yarpod.core
+
+@derive(Copy, std.Json) pub struct Clip { pub played: Range, pub cell: Range }
+priv fn removed_by(d: Decision) -> Option<Range> {
+    match d {
+        .Cut(c) => .Some(c.range),
+        .Segment(s) => .Some(range(s.stop, s.at)),
+        _ => .None
+    }
+}
+priv fn middle_of(r: Range) -> i64 { r.start + r.length() / 2 }
+
+// A clip owns half of the join on either side. When the container starts
+// or ends in a cut there is no other clip to share those frames with.
+pub fn clips_of(ds: Vec<Decision>) -> Vec<Clip> {
+    let edits: Vec<Range> = []
+    for d in ds { if removed_by(d) is .Some(r) { edits.push(r) } }
+    edits.sort_by_key { r => (r.start, r.end) }
+    let clips: Vec<Clip> = []
+    for d in ds {
+        let container = match d {
+            .Show(x) => x.range,
+            .ColdOpen(x) => x.range,
+            _ => continue
+        }
+        let joins: Vec<Range> = []
+        for r in edits {
+            if !r.inside(container) { continue }
+            if !joins.is_empty() && r.start <= joins[joins.len() - 1].end {
+                let i = joins.len() - 1
+                joins[i].end = std.num.max(joins[i].end, r.end)
+            } else { joins.push(r) }
+        }
+        let first = clips.len()
+        let played = container.start
+        let cell = played
+        joins.push(range(container.end, container.end))
+        for join in joins {
+            if played < join.start {
+                let edge = middle_of(join)
+                clips.push(Clip { played: range(played, join.start), cell: range(cell, edge) })
+                cell = edge
+            }
+            played = join.end
+        }
+        if clips.len() > first {
+            let i = clips.len() - 1;
+            clips[i].cell.end = container.end
+        }
+    }
+    clips.sort_by_key { c => c.played.start }
+    clips
+}
+pub fn clip_at(ds: Vec<Decision>, at: i64) -> Option<Clip> {
+    clips_of(ds).find { c => c.played.contains(at) }
+}
+@derive(std.Json) pub struct ShareClip { pub layout: Layout, pub range: Range }
+pub fn recorded_share(e: Episode, at: i64) -> Option<ShareClip> {
+    for span in move recorded_layouts(e) {
+        if span.range.contains(at) && span.layout is .Share(_) { return .Some(ShareClip { layout: span.layout,
+                range: span.range }) }
+    }
+    .None
+}
+pub fn share_clip(e: Episode, ds: Vec<Decision>, at: i64) -> Option<ShareClip> {
+    let share = recorded_share(e, at)?
+    let clip = clip_at(ds, at)?
+    share.range = share.range.intersect(clip.cell)?
+    for d in ds {
+        let .Picture(p) = d else { continue }
+        if p.range.contains(at) { return .None }
+        if p.range.end <= at { share.range.start = std.num.max(share.range.start, p.range.end) }
+        else { share.range.end = std.num.min(share.range.end, p.range.start) }
+    }
+    .Some(share)
+}
+pub fn clips_in(ds: Vec<Decision>, p: Picture) -> u64 {
+    clips_of(ds).filter({ c => c.played.overlaps(p.range) }).len()
+}
+pub fn part_for_clip(ds: Vec<Decision>, p: Picture, at: i64) -> Range {
+    let clips = clips_of(ds).filter { c => c.played.overlaps(p.range) }
+    let .Some(i) = clips.find_index({ c => c.played.contains(at) }) else { return p.range }
+    let start = if i == 0 { p.range.start } else { std.num.max(p.range.start, clips[i].cell.start) }
+    let end = if i + 1 == clips.len() { p.range.end } else { std.num.min(p.range.end, clips[i].cell.end) }
+    range(start, end)
+}
+@derive(Copy) priv struct EdgeMove { was: Range, now: Range }
+priv fn edge_moves_of(before: Vec<Decision>, after: Vec<Decision>) -> Vec<EdgeMove> {
+    let moves: Vec<EdgeMove> = []
+    for d in before {
+        let .Some(was) = removed_by(d) else { continue }
+        let i = after.find_index { next => next.id() == d.id() && removed_by(next).is_some() }
+        if i.is_none() { i = after.find_index { next => next is .Cut(c) && c.range.overlaps(was) } }
+        if i is .Some(at) && removed_by(after[at]) is .Some(now) && now != was { moves.push(EdgeMove { was, now }) }
+    }
+    moves
+}
+priv fn edge_of(moves: Vec<EdgeMove>, edge: i64) -> i64 {
+    for m in moves {
+        if m.was.start <= edge && edge <= m.was.end {
+            if edge < m.now.start || m.now.end < edge { return middle_of(m.now) }
+            break
+        }
+    }
+    edge
+}
+// Only a placed share follows the edits. If following all of them would
+// cause a collision, leave all of the pictures in place.
+pub fn pictures_along(e: Episode, before: Vec<Decision>, after: Vec<Decision>) -> PictureChanges {
+    pictures_with(before, after, { => recorded_layouts(e) })
+}
+pub fn pictures_with(before: Vec<Decision>, after: Vec<Decision>, recording: () -> Vec<Span>) -> PictureChanges {
+    let moves = edge_moves_of(before, after)
+    if moves.is_empty() { return PictureChanges {} }
+    let layouts = recording()
+    let pictures: Vec<Picture> = []
+    for d in after { if d is .Picture(p) { pictures.push(p.clone()) } }
+    pictures.sort_by_key { p => p.range.start }
+    let result = PictureChanges {}
+    let previous = 0i64
+    for p in move pictures {
+        let was = p.range
+        if p.layout is .Share(s) {
+            let first = was.start
+            let last = was.end
+            for span in layouts {
+                if span.layout is .Share(other) && other.share == s.share && span.range.overlaps(was) {
+                    first = std.num.min(first, span.range.start)
+                    last = std.num.max(last, span.range.end)
+                }
+            }
+            p.range.start = std.num.max(first, edge_of(moves, was.start))
+            p.range.end = std.num.min(last, edge_of(moves, was.end))
+        }
+        if p.range.start >= p.range.end {
+            result.gone.push(p.base.id);
+            continue
+        }
+        if p.range.start < previous { return PictureChanges {} }
+        previous = p.range.end
+        if p.range != was { result.changed.push(.Picture(move p)) }
+    }
+    result
+}

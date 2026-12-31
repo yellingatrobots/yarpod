@@ -1,0 +1,86 @@
+namespace yarpod.core
+
+@derive(std.Json) priv struct ShareRequest {
+    layout: Layout, @std.Json(rename: "view") placement: ShareView, size: Size, by: Point, zoom: f64,
+}
+@derive(std.Json) priv struct ShareResult {
+    plain: bool, layout: Layout, @std.Json(rename: "view") placement: ShareView, area: Rect, hosts: Rect,
+    zooms: Zooms, placed: Rect, moved: ShareView, zoomed: ShareView, centred: ShareView,
+}
+priv fn share_query(q: ShareRequest) -> ShareResult fails { AssertionError } {
+    let .Share(l) = q.layout else { fail assertion("not a share") }
+    let v = q.placement
+    if q.size.width <= 0.0 || q.size.height <= 0.0 { fail assertion("a share has a size") }
+    ShareResult {
+        plain: is_plain_view(v), layout: with_view(l, v), placement: view_of_share(l), area: share_area(l.preset),
+        hosts: hosts_area(l),
+        zooms: zooms_of(q.size, l.preset), placed: place_share(q.size, l.preset, v), moved: moved_view(q.size, l.preset,
+            v, q.by),
+        zoomed: zoomed_view(q.size, l.preset, v, q.zoom, .Some(q.by)), centred: zoomed_view(q.size, l.preset, v, q.zoom,
+            .None),
+    }
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase") priv struct EditRequest {
+    at: i64, cut: Decision, before: Option<Range>, picture: Decision, chapters: Vec<Chapter>, summary: str, new_id: str,
+}
+@derive(Copy, std.Json) priv struct PicturePart { count: u64, part: Range }
+@derive(std.Json) priv struct MovedSegment { moved: Decision, limits: SegmentLimits }
+@derive(std.Json) priv struct Editing {
+    clips: Vec<Clip>, clip: Option<Clip>, recorded: Option<ShareClip>, share: Option<ShareClip>, along: PictureChanges,
+    pictures: Vec<PicturePart>, joined: JoinedCut, around: Vec<Decision>, free: i64, segments: Vec<MovedSegment>,
+    split: PictureChanges, starts: Vec<Option<i64>>, out: i64, notes: Option<Decision>, placed: Vec<PlacedChapter>,
+    text: str, clock: str,
+}
+priv fn edit_query(e: Episode, ds: Vec<Decision>, q: EditRequest) -> Editing fails { AssertionError, ClockError } {
+    let .Cut(asked) = q.cut else { fail assertion("not a cut") }
+    let .Picture(picture) = q.picture else { fail assertion("not a picture") }
+    let joined = joined_cut(ds, asked)
+    let .Cut(cut) = joined.cut else { fail assertion("not a cut") }
+    let after = ds.filter { d => d.id() != asked.base.id && !joined.gone.contains(d.id()) }
+    after.push(joined.cut.clone())
+    let timeline = derive(e, ds)
+    let placed = chapters_now(e.parts, timeline, q.chapters)?
+    let text = notes_text(q.summary, placed)
+    let starts: Vec<Option<i64>> = []
+    for shot in timeline.shots { starts.push(shot_start(e.parts, shot)?) }
+    let pictures: Vec<PicturePart> = []
+    let segments: Vec<MovedSegment> = []
+    for d in ds {
+        if d is .Picture(p) { pictures.push(PicturePart { count: clips_in(ds, p), part: part_for_clip(ds, p, q.at) }) }
+        if d is .Segment(s) { segments.push(MovedSegment { moved: .Segment(segment_at(ds, s, q.at)),
+                limits: segment_limits(e.parts, ds, s) }) }
+    }
+    let around = segments_around(ds, cut, q.before)
+    Editing {
+        clips: clips_of(ds), clip: clip_at(ds, q.at), recorded: recorded_share(e, q.at), share: share_clip(e, ds, q.at),
+        along: pictures_along(e, ds, after), pictures, joined, around, free: out_of_cuts(ds, q.at), segments,
+        split: picture_makes_way(ds, picture, { => q.new_id.clone() }), starts, out: out_at_or_after(e.parts, timeline,
+            q.at)?,
+        notes: notes_of(ds), placed, text, clock: chapter_clock(q.at),
+    }
+}
+
+@derive(std.Json) priv struct Accepted { decisions: Vec<Decision>, timeline: Timeline }
+// A command can fail partway through its ops. Do not retain any of its
+// changes unless the whole result validates against the episode.
+priv fn commands(e: Episode, requests: Vec<Vec<std.json.Value>>) -> Vec<std.json.Value> fails { std.json.Bad } {
+    let ds = default_decisions(e)
+    let results: Vec<std.json.Value> = []
+    for cmd in requests {
+        let answer = try {
+            let ops: Vec<DecisionOp> = []
+            for i in 0..cmd.len() { ops.push(parse_op(cmd[i], "ops[$i]")?) }
+            let raw = std.json.decode<Vec<std.json.Value>>(std.json.encode(ds))?
+            let next = parse_decisions(as_json(apply_ops(raw, ops)?), e)?
+            let timeline = derive(e, next)
+            ds = next
+            property("ok", as_json(Accepted { decisions: ds.clone(), timeline }))
+        } catch {
+            EventError { message } => as_json(ErrorReply { error: "EventError", message }),
+            DecisionError { message } => as_json(ErrorReply { error: "DecisionError", message }),
+            bad => fail bad,
+        }
+        results.push(move answer)
+    }
+    results
+}

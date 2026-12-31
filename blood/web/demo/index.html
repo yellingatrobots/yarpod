@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8" /><title>demo</title>
+<main id="root"></main>
+<script type="module">
+  import { run } from "/js/page.js";
+  window.page = await run(fetch("/out/demo.wasm"), document.getElementById("root"), {
+    greet: async (name) => `hello ${name}`,
+  });
+  document.body.dataset.ready = "yes";
+</script>

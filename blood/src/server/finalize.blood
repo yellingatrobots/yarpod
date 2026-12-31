@@ -1,0 +1,90 @@
+namespace yarpod.server
+
+@derive(std.Json) priv struct Finalize { slot: str, recorded: str, raw: str, line: u64 }
+@derive(std.Json) priv struct FinalizedVoice { file: str, bleeps: i64 }
+priv fn measure_finalized(mut app: App, job: str, request: Finalize, made: FinalizedVoice) {
+    schedule(mut app, job, "voice.measure", [json(made.file)], patch(json(request), json(made)))
+}
+priv fn run_finalize(mut app: App, job: str, request: Finalize) {
+    for event in app.store.events {
+        if event.kind != "finalize-made" || text(event.fields, "job") != job { continue }
+        let .Str(file) = field(event.fields, "file") else { continue }
+        let .Some(bleeps) = field(event.fields, "bleeps").as_i64() else { continue }
+        let made = FinalizedVoice { file: from_log(app.store.dir, file), bleeps }
+        measure_finalized(mut app, job, request, made)
+        return
+    }
+    schedule(mut app, job, "voice.finalize", [json(request.raw)], json(request))
+}
+priv fn finalize(mut a: App, id: str, held: yarpod.core.VoiceOver) -> std.json.Value needs { std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let name = json(id).encode()
+    if held.finalized.is_some() { fail reject(409, "the voice-over of $name is finalized already") }
+    let recorded = held.recorded.path.clone()
+    let raw = raw_path(recorded)?
+    for c in a.waiting {
+        if !(c.method is "voice.measure" | "voice.finalize") || !has(c.data, "recorded") { continue }
+        let pending = decode<Finalize>(c.data)?
+        if pending.slot == id { fail reject(409, "the voice-over of $name is being finalized already") }
+        if pending.raw == raw { fail reject(409, "$raw is being finalized for ${json(pending.slot).encode()}") }
+    }
+    let job = job_name(mut a, "finalize")
+    require_finalize(raw, a.store.dir)?
+    let input = obj([("slot", json(id)), ("recorded", json(in_log(a.store.dir, recorded)))])
+    record_job(mut a, job, "finalize-requested", input)?
+    let line = a.store.events[a.store.events.len() - 1].line
+    running_job(mut a, .Finalize, job, .Some(id.clone()))
+    run_finalize(mut a, job, .{ slot: id.clone(), recorded, raw, line })
+    job_id(job)
+}
+priv fn finalized(mut app: App, call: Call, reply: std.json.Value) -> Option<std.json.Value> needs { http.Client,
+    std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let job = text(call.data, "job")
+    let request = decode<Finalize>(call.data)?
+    if call.method == "voice.finalize" {
+        let made = decode<FinalizedVoice>(reply)?
+        let event = FinalizedVoice { file: in_log(app.store.dir, made.file), bleeps: made.bleeps }
+        record_job(mut app, job, "finalize-made", json(event))?
+        measure_finalized(mut app, job, request, made)
+        return .None
+    }
+    let made = decode<FinalizedVoice>(call.data)?
+    if !changed_by(app, job) {
+        let slot = yarpod.core.slot_now(app.store.events, request.slot, request.line)
+        let decision = slotted(app, slot)?
+        let name = json(request.slot).encode()
+        let changed = reject(409,
+            "the voice-over of $name is no longer the recording at ${request.recorded}; nothing was changed, and what podio made of it is at ${made.file}")
+        let .Some(voice) = voice_of(decision) else { fail changed }
+        if voice.recorded.path != request.recorded { fail changed }
+        let _ = put_slot(mut app, decision, .Finalized(reply.clone()), job_id(job))?
+    }
+    .Some(obj([("media", reply.clone()), ("bleeps", json(made.bleeps))]))
+}
+priv fn resume_voice(mut a: App, w: yarpod.core.Work) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    let job = w.job
+    let r = w.request
+    let slot = text(r, "slot")
+    if w.kind == .Finalize {
+        if !field(r, "recorded").is_str() { fail problem("$job was asked for without its recorded") }
+        let recorded = from_log(a.store.dir, text(r, "recorded"))
+        let raw = try { raw_path(recorded)? } catch {
+            _ => fail problem("$recorded is not a recording's name")
+        }
+        if !field(r, "slot").is_str() { fail problem("$job was asked for without its slot") }
+        run_finalize(mut a, job, .{ slot, recorded, raw, line: w.line });
+        return
+    }
+    if !field(r, "raw").is_str() { fail problem("$job was asked for without its raw") }
+    let raw = from_log(a.store.dir, text(r, "raw"))
+    if !w.steps.any({ e => e.kind == "voice-over-stopped" }) {
+        let why =
+            "the server stopped while it was recorded, and a recording cannot be gone on with; what there is of it is at $raw"
+        record_job(mut a, job, "voice-over-interrupted", obj([("reason", json(why))]))?
+        report_end(mut a, job, .Err(problem(why)));
+        return
+    }
+    if !field(r, "slot").is_str() { fail problem("$job was asked for without its slot") }
+    measure_recording(mut a, job, slot, raw, w.line, true)
+}

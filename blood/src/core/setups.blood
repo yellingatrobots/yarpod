@@ -1,0 +1,71 @@
+namespace yarpod.core
+
+@derive(std.Json) pub struct Setup { pub topic: str, pub bullets: Vec<str> }
+@derive(std.Json) pub struct SetupContext { pub segment: str, pub key: str }
+
+// A setup survives changes that don't change what was heard. In particular,
+// an ordinary zero-offset segment adds no join to the legacy key.
+priv fn setup_join(mut joins: Vec<Vec<Option<i64>>>, cuts: Vec<Cut>, show: Range, s: Segment) {
+    let first = s.stop
+    let before = s.audio
+    let after = s.audio
+    for _ in 0..cuts.len() {
+        let .Some(i) = cuts.find_index({ c => c.range.end == first && c.range.inside(show) }) else { break }
+        if first == s.stop && s.at == s.stop { after = cuts[i].audio }
+        before = cuts[i].audio
+        first = cuts[i].range.start
+    }
+    let audio = [before.josh.stop, after.josh.start, before.ian.stop, after.ian.start]
+    let muting = false
+    for a in audio { if a != 0 { muting = true } }
+    if s.stop == s.at && !muting { return }
+    let frames: Option<i64> = if s.slot.video is .Some(m) { .Some(m.frames) } else { .None }
+    let row: Vec<Option<i64>> = [.Some(first), .Some(s.stop), .Some(s.at), frames]
+    for a in audio { row.push(.Some(a)) }
+    joins.push(move row)
+}
+pub fn setup_context(ds: Vec<Decision>, slot: Decision) -> Option<SetupContext> {
+    let show: Option<Range> = .None
+    let cuts: Vec<Cut> = []
+    let segments: Vec<Segment> = []
+    for d in ds {
+        if d is .Show(x) && show.is_none() { show = .Some(x.range) }
+        if d is .Cut(x) { cuts.push(x.clone()) }
+        if d is .Segment(x) { segments.push(x.clone()) }
+    }
+    let r = show?
+    segments.sort_by_key { s => s.at }
+    cuts.sort_by_key { c => c.range.start }
+    let s = match slot {
+        .Segment(x) => x.clone(),
+        .Closing(_) if !segments.is_empty() => segments[segments.len() - 1].clone(),
+        _ => return .None,
+    }
+    let next = segments.find_index { x => x.at > s.at }
+    let end = if next is .Some(i) { segments[i].at } else { r.end }
+    let removed: Vec<Vec<i64>> = []
+    for c in cuts {
+        if c.range.end <= s.at || c.range.start >= end { continue }
+        removed.push([c.range.start, c.range.end, c.audio.josh.stop, c.audio.josh.start, c.audio.ian.stop,
+            c.audio.ian.start])
+    }
+    let joins: Vec<Vec<Option<i64>>> = []
+    setup_join(mut joins, cuts, r, s)
+    if next is .Some(i) { setup_join(mut joins, cuts, r, segments[i]) }
+    let key: Vec<std.json.Value> = [as_json(s.base.id), as_json(s.at), as_json(end), as_json(removed)]
+    if !joins.is_empty() { key.push(as_json(joins)) }
+    .Some(SetupContext { segment: s.base.id, key: std.json.encode(key) })
+}
+pub fn project_setups(events: [StoredEvent]) -> Map<str, Setup> {
+    let setups = Map.new<str, Setup>()
+    for e in events {
+        if e.kind != "setup-made" { continue }
+        let .Some(key) = string_field(e.fields, "key") else { continue }
+        let .Some(topic) = string_field(e.fields, "topic") else { continue }
+        let .Some(.List(lines)) = e.fields.get_view("bullets") else { continue }
+        let bullets: Vec<str> = []
+        for item in lines.view_of() { if item is .Str(s) { bullets.push(s.clone()) } }
+        setups.insert(key.clone(), Setup { topic: topic.clone(), bullets })
+    }
+    setups
+}

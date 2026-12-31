@@ -1,0 +1,173 @@
+namespace yarpod.server
+
+priv fn find(decisions: Vec<std.json.Value>, id: str) -> Option<std.json.Value> {
+    for decision in decisions { if text(decision, "id") == id { return .Some(decision.clone()) } }
+    .None
+}
+priv fn slots_used(app: App, since: u64) -> Set<str> fails { Failure } {
+    let used = Set.new<str>()
+    let works = try { yarpod.core.project_work(app.store.events)? } catch {
+        error => fail problem(error.message)
+    }
+    for work in works {
+        if work.line > since && work.slot is .Some(slot) {
+            let _ = used.insert(yarpod.core.slot_now(app.store.events, slot, work.line))
+        }
+    }
+    used
+}
+// Prefer the earlier frame on a tie. Every free interval has an edge at the
+// show boundary or beside a cut; a run of occupied frames can hide that edge.
+priv fn place_near(at: i64, decisions: Vec<yarpod.core.Decision>) -> i64 {
+    let show: Option<yarpod.core.Range> = .None
+    let removed: Vec<yarpod.core.Range> = []
+    let taken = Set.new<i64>()
+    for decision in decisions {
+        match decision {
+            .Show(container) => show = .Some(container.range),
+            .Cut(cut) => removed.push(cut.range),
+            .Segment(segment) => {
+                let _ = taken.insert(segment.at)
+                if segment.stop != segment.at { removed.push(.{ start: segment.stop, end: segment.at }) }
+            },
+            _ => (),
+        }
+    }
+    let .Some(range) = show else { return at }
+    let edges: Vec<i64> = [at, range.start, range.end - 1]
+    for gap in removed {
+        edges.push(gap.start - 1)
+        edges.push(gap.end)
+    }
+    let best = at
+    let distance = std.i64.MAX
+    for edge in edges {
+        for step in 0..(taken.len() + 1) {
+            for frame in [edge - step.to_i64(), edge + step.to_i64()] {
+                if !range.contains(frame) || taken.contains(frame) ||
+                    removed.any({ gap => gap.contains(frame) }) { continue }
+                let delta = if frame >= at { frame - at } else { at - frame }
+                if delta < distance || (delta == distance && frame < best) {
+                    best = frame
+                    distance = delta
+                }
+                if distance == 0 { return at }
+            }
+        }
+    }
+    best
+}
+priv fn fitted(others: Vec<yarpod.core.Decision>, segment: yarpod.core.Segment) -> yarpod.core.Segment {
+    let at = place_near(segment.at, others)
+    let fit = yarpod.core.segment_at(others, segment, at)
+    if fit.at == segment.at && fit.stop == segment.stop { return segment.clone() }
+    fit
+}
+// A proposal or its Undo can retain a slot that has no counterpart in the
+// target edit. Reuse the closing, otherwise find the first unused id.
+priv fn keep_slotted(mut decisions: Vec<yarpod.core.Decision>, kept: yarpod.core.Decision) -> str {
+    if kept is .Closing(closing) {
+        for index in 0..decisions.len() {
+            if !(decisions[index] is .Closing(_)) { continue }
+            decisions[index] = decisions[index].with_slot(closing.slot.clone())
+            return decisions[index].id().to_owned()
+        }
+    }
+    let base = kept.id()
+    let id = base.to_owned()
+    for suffix in 2..(decisions.len() + 3) {
+        if !decisions.any({ decision => decision.id() == id }) { break }
+        id = "$base-kept-$suffix"
+    }
+    match kept {
+        .Segment(segment) => {
+            let placed = segment.clone()
+            placed.base.id = id.clone()
+            decisions.push(.Segment(fitted(decisions, placed)))
+        },
+        .Closing(closing) => {
+            let placed = closing.clone()
+            placed.base.id = id.clone()
+            decisions.push(.Closing(placed))
+        },
+        _ => assert false,
+    }
+    id
+}
+// swap_of merges individual event fields, so update only the fields that
+// moved. Re-encoding the whole decision would reorder the log's media fields.
+priv fn placed_wire(original: std.json.Value, segment: yarpod.core.Segment) -> std.json.Value {
+    patch(original, obj([("stop", json(segment.stop)), ("at", json(segment.at)), ("audio", json(segment.audio))]))
+}
+priv fn keep_history_slot(mut targets: Vec<yarpod.core.Decision>, current: Decisions, wire: Vec<std.json.Value>,
+    kept: std.json.Value) -> yarpod.core.Kept {
+    let .Some(source) = decision_by_id(current, text(kept, "id")) else {
+        assert false
+        return .{ decisions: wire.clone(), id: "" }
+    }
+    let id = keep_slotted(mut targets, source)
+    let decisions = wire.clone()
+    if targets.len() == wire.len() {
+        for index in 0..targets.len() {
+            if targets[index].id() == id { decisions[index] = patch(wire[index], obj([("slot", field(kept, "slot"))])) }
+        }
+    } else {
+        let item = patch(kept, obj([("id", json(id))]))
+        if targets[wire.len()] is .Segment(segment) && source is .Segment(previous) &&
+            (segment.at != previous.at || segment.stop != previous.stop) { item = placed_wire(item, segment) }
+        decisions.push(item)
+    }
+    .{ decisions, id }
+}
+priv fn refit(decisions: Decisions, steps: Vec<yarpod.core.DecisionOp>) -> Vec<yarpod.core.DecisionOp>
+    fails { Failure } {
+    let swapped = apply(decisions.wire, steps)?
+    let placed = decode<Vec<yarpod.core.Decision>>(json(swapped))?
+    let moved: Vec<std.json.Value> = []
+    for index in 0..placed.len() {
+        let .Segment(segment) = placed[index] else { continue }
+        let others = placed.filter { other => other.id() != segment.base.id }
+        let fit = fitted(others, segment)
+        if segment.at == fit.at && segment.stop == fit.stop { continue }
+        moved.push(placed_wire(swapped[index], fit))
+        placed[index] = .Segment(fit)
+    }
+    let ops: Vec<yarpod.core.DecisionOp> = []
+    for decision in moved {
+        if !steps.any({ step => step is .Put(put) && text(put, "id") == text(decision, "id") }) {
+            ops.push(.Put(decision.clone()))
+        }
+    }
+    for step in steps {
+        if step is .Put(decision) && find(moved, text(decision, "id")) is .Some(fit) { ops.push(.Put(fit)) }
+        else { ops.push(step.clone()) }
+    }
+    if ops.is_empty() { ops.push(.Put(decisions.wire[0].clone())) }
+    ops
+}
+priv fn step_history(mut app: App, direction: str, request: std.json.Value) -> std.json.Value needs { http.Client,
+    std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    require_revision(app, revision_of(request)?)?
+    let changes = history(app)?
+    let undo = direction == "undo"
+    let entries = if undo { changes.undo } else { changes.redo }
+    let .Some(entry) = entries.try_pop() else { fail reject(409, "there is nothing to $direction") }
+    let before = parse(app.options, entry.before)?
+    let after = parse(app.options, entry.after)?
+    entry.before = before.wire
+    entry.after = after.wire
+    let used = slots_used(app, entry.line)?
+    let target = if undo { before.items } else { after.items }
+    let targets = target.filter { decision => !owner(decision) }
+    let swap = yarpod.core.swap_of(entry, if undo { .Undo } else { .Redo }, app.decisions.wire, used) { wire, kept =>
+        keep_history_slot(mut targets, app.decisions, wire, kept)
+    }
+    let ops = refit(app.decisions, swap.ops)?
+    let by = obj([(if undo { "undoes" } else { "redoes" }, json(entry.revision))])
+    if swap.carried.is_some() { by = patch(by, obj([("carried", json(swap.carried))])) }
+    let last = if swap.carried.is_none() && !swap.ops.is_empty() && ops[ops.len() - 1] is .Put(decision) {
+        field(decision, "id")
+    } else { std.json.Value.Null }
+    let current = mutate(mut app, ops, by, false)?
+    obj([("state", current), ("label", .Str(entry.label)), ("kept", json(swap.kept)), ("decision", last)])
+}

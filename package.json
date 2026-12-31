@@ -1,21 +1,18 @@
 {
-  "name": "yarpod",
+  "name": "yarpod-judges",
   "version": "0.0.0",
   "private": true,
-  "description": "The editor for the Yelling at Robots podcast",
+  "description": "Development-only comparisons with the archived yarpod reference",
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "start": "node src/server/main.ts",
-    "typecheck": "tsc --noEmit",
-    "lint": "oxlint --type-aware --deny-warnings src test",
+    "start": "blood/out/yarpod",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "vitest run",
-    "coverage": "vitest run --coverage",
-    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test"
+    "test": "blood/judge/run adapters",
+    "check": "pnpm format:check && blood/judge/build && blood/judge/run assets && blood/judge/run instructions && blood/judge/run process && blood/judge/run server && blood/judge/run reference && pnpm test"
   },
   "devDependencies": {
     "@fast-check/vitest": "^0.6.2",

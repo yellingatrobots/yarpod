@@ -1,0 +1,84 @@
+namespace editor
+
+// A peak file belongs to the timeline, not to the current viewport. A late
+// answer for a removed take cannot fill a later request for the same name.
+struct FileRead { path: str, ticket: u64 }
+struct Files {
+    ready: Map<str, yarpod.ingest.FilePeaks> = Map.new<str, yarpod.ingest.FilePeaks>(),
+    pending: Vec<FileRead> = [], failed: Vec<str> = [], next: u64 = 0,
+}
+fn Files.retain(mut files: Files, paths: [str]) {
+    files.pending.retain { r => paths.any({ path => path == r.path }) }
+    files.failed.retain { p => paths.any({ path => path == p }) }
+    for key in files.ready.keys() { if !paths.any({ path => path == key }) { let _ = files.ready.remove(key) } }
+}
+fn Files.begin(mut files: Files, path: str) -> Option<u64> {
+    if files.ready.contains(path) || files.pending.any({ r => r.path == path }) { return .None }
+    files.next += 1;
+    files.pending.push(.{ path: path.clone(), ticket: files.next })
+    .Some(files.next)
+}
+fn Files.finish(mut files: Files, ticket: u64, move data: Option<yarpod.ingest.FilePeaks>) -> Option<str> {
+    let i = files.pending.find_index({ r => r.ticket == ticket })?
+    let entry = files.pending.try_remove(i)?
+    let path = entry.path
+    if data is .Some(peaks) {
+        files.ready.insert(path.clone(), peaks.clone())
+        files.failed.retain { p => p != path }
+    } else {
+        if files.failed.contains(path) { return .None }
+        files.failed.push(path.clone())
+    }
+    .Some(path)
+}
+fn levels(file: yarpod.ingest.FilePeaks, from: f64, span: f64, width: u64) -> Vec<f64> {
+    let values: Vec<f64> = []
+    let scale = file.frames_per_peak.to_f64()
+    for x in 0..width {
+        let start = ((from + x.to_f64() * span / width.to_f64()) / scale).floor().to_u64()
+        let end = ((from + (x + 1).to_f64() * span / width.to_f64()) / scale).ceil().to_u64()
+        let top = 0.0
+        for j in start..end { if j < file.peaks.len() { top = std.num.max(top, file.peaks[j]) } }
+        values.push(top)
+    }
+    values
+}
+
+const TILE: i64 = 720
+fn visible_sound(spans: [Heard], v: Viewport) -> Vec<Heard> {
+    let window = yarpod.core.range(v.left.floor().to_i64(), (v.left + v.span).ceil().to_i64())
+    let parts: Vec<Heard> = []
+    for span in spans { if window.intersect(span.out) is .Some(out) {
+            parts.push(.{ out, start: span.start + out.start - span.out.start })
+        } }
+    parts
+}
+fn peak(peaks: yarpod.core.HostPeaks, h: yarpod.core.Host, i: u64) -> f64 {
+    if h == .Josh { if i < peaks.josh.len() { return peaks.josh[i] } } else if i < peaks.ian
+        .len() { return peaks.ian[i] }
+    0.0
+}
+// Leave absent audio blank, but give a quiet microphone a one-pixel baseline.
+fn wave_heights(parts: [Heard], v: Viewport, width: u64, height: u64, h: yarpod.core.Host, peaks: yarpod.core.Peaks,
+    tiles: [yarpod.ingest.FinePeaks]) -> Vec<i64> {
+    let bars = Vec.filled(width, 0i64)
+    for part in parts {
+        for frame in part.out.start..part.out.end {
+            let at = part.start + frame - part.out.start;
+            let tile = at - at % TILE
+            let fine = tiles.find_index({ x => x.range.start == tile })
+            let count = if fine is .Some(j) { tiles[j].peaks_per_frame } else { 1i64 }
+            for i in 0i64..count {
+                let amplitude = if fine is .Some(j) { peak(tiles[j].hosts, h,
+                        ((at % TILE) * count + i).to_u64()) } else { peak(peaks.hosts, h,
+                        (at / peaks.frames_per_peak).to_u64()) }
+                let half = std.num.max(1, (amplitude * height.to_f64() / 2.0).round().to_i64())
+                let a = v.position(frame.to_f64() + i.to_f64() / count.to_f64()) * width.to_f64()
+                let b = v.position(frame.to_f64() + (i + 1).to_f64() / count.to_f64()) * width.to_f64()
+                for x in std.num.max(0.0, a.floor()).to_u64()..std.num.min(width.to_f64(), std.num.max(0.0,
+                    b.ceil())).to_u64() { bars[x] = std.num.max(bars[x], half) }
+            }
+        }
+    }
+    bars
+}

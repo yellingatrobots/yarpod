@@ -1,0 +1,148 @@
+namespace yarpod.server
+
+priv fn library_assets(o: Options) -> str {
+    let n = yarpod.js.number(o.episode.number)
+    let pad = if n.len() == 1 { "0" } else { "" }
+    "${o.dirs.library}/ASSETS/episode$pad$n"
+}
+priv fn art_ext(kind: str) -> str { if kind == "cover" { "png" } else { "jpg" } }
+priv fn art_name(kind: str) -> str { "${art_stem(kind)}.${art_ext(kind)}" }
+priv fn art_number(name: str, kind: str) -> Option<u64> {
+    if !name.ends_with(".${art_ext(kind)}") { return .None }
+    let stem = file_stem(name)
+    let base = art_stem(kind)
+    if stem == base { return .Some(1) }
+    if !stem.starts_with("${base}_") { return .None }
+    let digits = stem[base.len() + 1..stem.len()].clone()
+    if digits.starts_with("0") || digits.len() > 9 { return .None }
+    let value = std.text.parse_u64(digits) ?? 0
+    if value < 2 { .None } else { .Some(value) }
+}
+priv fn newest(dir: str, kind: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let best: Option<str> = .None
+    let time = std.i64.MIN
+    let number = 0u64
+    for entry in entries(dir)? {
+        let name = entry.name
+        let .Some(n) = art_number(name, kind) else { continue }
+        let path = "$dir/$name"
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        if st.kind != .File || st.modified.ns < time || (st.modified.ns == time && n <= number) { continue }
+        time = st.modified.ns;
+        number = n;
+        best = .Some(path)
+    }
+    best
+}
+priv fn art(o: Options) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    let result = obj([])
+    for kind in ["cover", "thumbnail"] {
+        let path = newest(o.dirs.assets, kind)?
+        if path.is_none() { path = newest(library_assets(o), kind)? }
+        result = patch(result, obj([(kind.clone(), json(path))]))
+    }
+    result
+}
+priv fn scale_args(source: str, target: str, width: i64, height: i64, quality: str) -> Vec<str> {
+    let png = ext(target) == "png"
+    let filter = if width == height {
+        let side = "min($width\\,iw)"
+        "crop=min(iw\\,ih):min(iw\\,ih),scale=$side:$side:flags=lanczos,setsar=1"
+    } else { "scale=$width:$height:force_original_aspect_ratio=increase:flags=lanczos,crop=$width:$height,setsar=1" }
+    let palette = if quality == "256" { ",split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse" } else { "" }
+    ["-hide_banner", "-loglevel", "error", "-y", "-i", source.clone(), "-vf", "$filter$palette", "-frames:v", "1",
+        if png { "-pred" } else { "-q:v" }, if png { "mixed" } else { quality.clone() }, "-update", "1", target.clone()]
+}
+priv fn scale(source: str, target: str, width: i64, height: i64, limit: u64 = 2000000) needs { std.sys.Process,
+    std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let cmd = std.sys.command("ffmpeg")
+    cmd.timeout_ns = 60000000000
+    cmd.args = ["-hide_banner", "-loglevel", "error", "-xerror", "-err_detect", "explode", "-i", source.clone(),
+        "-frames:v", "1", "-f", "null", "-"]
+    let check = std.sys.Process.run_status(cmd)?
+    if check.status != .Code(0) ||
+        check.stderr.trim() != "" { fail problem("ffmpeg could not read $source: ${check.stderr.trim()}") }
+    let qualities: Vec<str> = if ext(target) == "png" { ["all", "256"] } else { ["2", "4", "7", "11", "16", "23",
+            "31"] }
+    let size = 0u64
+    for quality in qualities {
+        cmd.args = scale_args(source, target, width, height, quality)
+        let reply = std.sys.Process.run_status(cmd)?
+        if reply.status != .Code(0) { fail problem("ffmpeg could not scale $source: ${reply.stderr.trim()}") }
+        size = size_of(target)?
+        if size < limit { return }
+    }
+    std.sys.Fs.remove(target)?
+    fail problem("$source is $size bytes at the least, not under $limit")
+}
+// Workers scale into independent folders. Only the owner archives the
+// previous picture and publishes the new name, even for overlapping picks.
+priv fn file_art(folder: str, kind: str, dir: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let name = art_name(kind)
+    let scaled = "$dir/$name"
+    std.sys.Fs.make_dir_all(folder)?
+    let partial = "$folder/.${std.path.file_name(dir) ?? "art"}.${art_ext(kind)}"
+    let _ = std.sys.Fs.copy_file_with(scaled, partial, overwrite: .FailIfExists)?
+    errdefer { std.sys.Fs.remove(partial) ?? () }
+    for file in entries(folder)? {
+        if file_stem(file.name) == art_stem(kind) { let _ = archive("$folder/${file.name}")? }
+    }
+    let target = "$folder/$name"
+    std.sys.Fs.rename(partial, target)?
+    target
+}
+priv fn logged_file(mut a: App, kind: str, line: std.json.Value, end: std.json.Value) needs { std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } fails { Failure } {
+    let why = try {
+        a.store.record([patch(line, end)])?;
+        return
+    } catch {
+        Failure { message, .. } => message,
+        std.sys.IoError { kind: k, path } => io_message(.{ kind: k, path }),
+    }
+    let first = if has(end,
+        "error") { "${text(end,"error")}; and" } else { "the $kind is filed at ${text(end,"file")}, but" }
+    fail problem("$first the event log could not be written: $why")
+}
+priv fn art_pick(mut a: App, kind: str, v: std.json.Value) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    fields(v)?
+    let still = required(v, "still")?
+    let real = media_inside(a.options, still, true)?
+    if !picture(real) { fail reject(400, "$still is not a picture") }
+    let line = obj([("type", .Str("art-filed")), ("kind", json(kind)), ("still", json(in_log(a.store.dir, still)))])
+    let dir = scratch(a.options, "art")?
+    errdefer { try { std.sys.Fs.remove_tree(dir)? } catch {
+            e => std.sys.Stdio.eprintln(io_message(e))
+        } }
+    let width = if kind == "cover" { 1000i64 } else { 1280i64 }
+    let height = if kind == "cover" { 1000i64 } else { 720i64 }
+    let size = obj([("width", json(width)), ("height", json(height))])
+    let data = obj([("dir", json(dir)), ("line", line)])
+    a.serial += 1
+    wait_for(mut a, "art/${a.serial}", "generate.scaleStill", [json(real), .Str("$dir/${art_name(kind)}"), size], data)?
+}
+priv fn cleanup_pending_art(a: App) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for c in a.waiting { if c.method == "generate.scaleStill" { std.sys.Fs.remove_tree(text(c.data, "dir"))? } }
+}
+priv fn art_scaled(mut a: App, data: std.json.Value, scaled: Result<std.json.Value, Failure>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let dir = text(data, "dir")
+    defer std.sys.Fs.remove_tree(dir)?
+    let line = field(data, "line")
+    let kind = text(line, "kind")
+    let result: Result<str, str> = try {
+        if scaled is .Err(e) { fail e.clone() }
+        .Ok(file_art(a.options.dirs.assets, kind, dir)?)
+    } catch {
+        Failure { message, .. } => .Err(message),
+        std.sys.IoError { kind: k, path } => .Err(io_message(.{ kind: k, path })),
+    }
+    let end = match result {
+        .Ok(path) => obj([("file", json(path))]),
+        .Err(msg) => obj([("error", json(msg))])
+    }
+    logged_file(mut a, kind, line, end)?
+    if result is .Err(why) { fail problem(why) }
+    end
+}

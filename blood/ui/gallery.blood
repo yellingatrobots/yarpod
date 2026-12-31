@@ -1,0 +1,362 @@
+namespace editor
+
+// Display only the jobs projected by the server, including partial sets.
+// A tile is addressed by (job,index), never by the currently selected slot.
+@derive(std.Json) struct Set {
+    job: str, @std.Json(rename: "for") target: yarpod.core.Target, state: yarpod.core.WorkState,
+    time: str, prompt: str, candidates: Vec<std.json.Value>, styles: Vec<std.json.Value> = [],
+    @std.Json(rename: "from") source: Option<str> = .None, title: Option<str> = .None,
+    characters: Vec<str> = [], error: Option<str> = .None,
+}
+struct Photo { job: str, candidate: u64, path: str, caption: str, style: std.json.Value, art: str, filed: bool,
+    fixed: bool }
+struct Alteration { path: str, prompt: str }
+struct Gallery {
+    initial_count: i64 = 0,
+    shelves: Map<str, Shelf> = Map.new<str, Shelf>(),
+    stills: Reading = Reading { what: "Stills" }, videos: Reading = Reading { what: "Videos" },
+    casts: Casts = Casts {}, drafts: Map<str, str> = Map.new<str, str>(), altering: Option<Alteration> = .None,
+    sets: Vec<Set> = [], stamps: Map<str, str> = Map.new<str, str>(), elsewhere: bool = false,
+    large: Vec<Photo> = [], index: u64 = 0, alter: bool = false, selected: str = "", count: str = "", letter: str = "",
+    filed: Map<str, str> = Map.new<str, str>(), filing: Vec<str> = [], filings: u64 = 0,
+    message: Map<str, str> = Map.new<str, str>(),
+}
+fn file_url(path: str) -> str { "/api/file?path=${encoded(path)}" }
+fn load_art(mut asks: Vec<web.Ask>, filings: u64) { request(mut asks, "/api/art", "art:$filings") }
+// A list requested before a filing may no longer name the latest image.
+fn Editor.art_reply(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    if e.msg.starts_with("art:") {
+        if !e.ok {
+            a.notify(mut asks, e.value);
+            return
+        }
+        if e.msg != "art:${a.gallery.filings}" {
+            load_art(mut asks, a.gallery.filings);
+            return
+        }
+        let files = decode<std.json.Value>(e.value)?
+        for key in ["cover", "thumbnail"] { a.gallery.filed.insert(key.clone(), string(files, key)) }
+        return
+    }
+    let key = e.msg[6..e.msg.len()]
+    a.gallery.filing.retain { owner => owner != key }
+    if !e.ok {
+        a.gallery.message.insert(key.clone(), e.value.clone());
+        return
+    }
+    a.gallery.filings += 1
+    a.gallery.message.insert(key.clone(), "")
+    a.gallery.filed.insert(key.clone(), string(decode<std.json.Value>(e.value)?, "file"))
+    a.gallery.stills.refresh(mut asks)
+}
+fn Gallery.stamp(mut g: Gallery, mut asks: Vec<web.Ask>, time: str) {
+    if g.stamps.contains(time) || time == "" { return }
+    let options = r#"{"month":"short","day":"numeric","hour":"2-digit","minute":"2-digit"}"#
+    g.stamps.insert(time.clone(), "…")
+    ask(mut asks, "calendar", "{\"time\":${quoted(time)},\"options\":$options}", "stamp:$time")
+}
+fn Set.belongs(set: Set, owner: str) -> bool { set.target.slot == .Some(owner.clone()) ||
+        set.target.art == .Some(owner.clone()) }
+fn Set.count(set: Set) -> u64 { set.candidates.filter({ c => c.get_view("file").is_some() }).len() }
+fn Set.where(set: Set, s: State) -> str {
+    if set.target.art is .Some(art) { return if art == "cover" { "Cover" } else { "Thumbnail" } }
+    if set.target.slot is .Some(id) && s.decision(id) is .Some(d) { return name_of(d) }
+    "A segment that was removed"
+}
+fn Set.busy(set: Set) -> bool { set.state is .Waiting | .Running }
+fn Set.started(set: Set) -> bool { set.busy() || set.candidates.any({ c => c.get_view("file").is_some() ||
+            c.get_view("lost").is_some() }) }
+fn Gallery.first(g: Gallery, owner: str) -> bool { !g.sets.any({ set => set.belongs(owner) && set.started() }) }
+fn Set.file(set: Set, i: u64) -> Option<str> {
+    if i >= set.candidates.len() { return .None }
+    let path = string(set.candidates[i], "file");
+    if path == "" { .None } else { .Some(move path) }
+}
+fn variety_like(style: std.json.Value) -> yarpod.core.Variety {
+    let variety = yarpod.core.all_variety("off")
+    for k in yarpod.core.VARIETY_PARTS {
+        let key = label(k);
+        let value = string(style, key);
+        if value != "" { variety.choices.insert(key, value) }
+    }
+    variety
+}
+fn style_line(style: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    for key in yarpod.core.VARIETY_PARTS {
+        let value = string(style, label(key));
+        if value != "" { parts.push(move value) }
+    }
+    std.text.join(parts, " · ")
+}
+fn Set.photo(set: Set, i: u64, s: State, art: bool) -> Option<Photo> {
+    let path = set.file(i)?;
+    let c = set.candidates[i]
+    let style = if i < set.styles.len() { set.styles[i].clone() } else { std.json.Value.Null }
+    let caption = if !(style is .Null) && set.source.is_none() &&
+        style_line(style) == "" { "Your prompt as written" } else { "" }
+    let fixed = set.target.slot is .Some(id) && s.decision(id).is_none()
+    .Some(.{ job: set.job.clone(), candidate: i, path, caption, style,
+        art: if art { set.target.art.clone() ?? "" } else { "" }, filed: art && c.get_view("filed").is_some(),
+        fixed })
+}
+fn Photo.words(pic: Photo, still: str) -> str {
+    if pic.art != "" { return if pic.filed { "Filed" } else { "File ${pic.candidate+1}" } }
+    if pic.path == still { "Selected" } else { "Pick ${pic.candidate+1}" }
+}
+fn Photo.tile(pic: Photo, still: str, reply: str, busy: bool) -> str {
+    let n = pic.candidate + 1;
+    let style = if pic.style is .Null { "{}" } else { esc(pic.style.encode()) }
+    let caption = if pic.caption != "" { "data-caption='${pic.caption}'" } else { "" }
+    let pressed = pic.filed || pic.path == still
+    let disabled = if pic.filed || busy { "disabled " } else { "" }
+    let alter = if pic.fixed { "" } else { "<button data-alter title='Change something in this still'>Alter</button>" }
+    "<div class='still'><button data-large $caption data-style=\"$style\" aria-label='Show still $n large' title='Show large'><img src=\"${file_url(pic.path)}\" alt='Still $n'></button><button data-candidate=\"${pic.candidate}\" data-job=\"${esc(pic.job)}\" aria-pressed=\"$pressed\" ${disabled}title=\"${esc(reply)}\"><b>${pic.words(still)}</b></button>$alter</div>"
+}
+fn failure(v: std.json.Value) -> str {
+    if v.get_view("refused")
+        .is_some() { "Refused: ${escaped_text(string(v,"refused"))}" } else {
+        "Failed: ${escaped_text(string(v,"failed"))}" }
+}
+fn Set.status(set: Set, stamp: str, age: str = "") -> str {
+    let total = set.candidates.len();
+    let made = set.count()
+    let status = "$stamp · $made of $total made"
+    let agents = if total == 1 { "1 agent" } else { "$total agents" }
+    let done = set.candidates.filter({ c => !(c is .Null) }).len()
+    let time = "<time data-since=\"${esc(set.time)}\">$age</time>"
+    match set.state {
+        .Failed => status.push(" · Failed: ${esc(set.error.clone() ?? "no reason given")}"),
+        .Interrupted => status.push(" · Interrupted"),
+        .Waiting => status = "$agents waiting for a turn · $time",
+        .Running => status = "${total-done} of $agents working · $done finished · $time",
+        _ => (),
+    }
+    status
+}
+fn Gallery.section(g: Gallery, s: State, set: Set, which: str, still: str) -> Section {
+    let other = which == "other";
+    let art = which == "art"
+    let place = if other { "<b>${esc(set.where(s))}</b> · " } else { "" }
+    let status = "$place${set.status(g.stamps.get(set.time) ?? "…")}"
+    let heading = if set.title.is_some() { "Prompt · with the title" } else { "Prompt" }
+    if !set.characters.is_empty() { heading.push(" · with the pictures of ${esc(std.text.join(set.characters,", "))}") }
+    let prompt = esc(set.prompt)
+    let details = if set.source is .Some(from) {
+        "<details class='altered'><summary><b>Altered</b> · $prompt</summary><p>$prompt</p><img src=\"${file_url(from)}\" alt='The still before' loading='lazy'></details>" }
+    else { "<details><summary>$heading</summary><p>$prompt</p></details>" }
+    let tiles: Vec<str> = [];
+    let marks: Vec<Mark> = []
+    for i in 0..set.candidates.len() {
+        let c = set.candidates[i]
+        if set.photo(i, s, art) is .Some(pic) {
+            if !other { pic.fixed = false }
+            tiles.push(pic.tile("", string(c, "reply"), art && g.filing.contains(pic.art)))
+            if !art { marks.push(.{ index: i, pressed: pic.path == still, words: pic.words(still) }) }
+        }
+        else if other { tiles.push("<span style='display:none'></span>") }
+        else if c is .Null {
+            let words = match set.state {
+                .Waiting => "waiting",
+                .Running => "working…",
+                _ => "did not finish"
+            }
+            tiles.push("<span class=\"agent ${label(set.state)}\"><b>Agent ${i+1}</b>$words</span>")
+        }
+        else { tiles.push("<span>${failure(c)}</span>") }
+    }
+    let shell = "<p class='stills-status' role='status'></p>$details<div class='tiles'></div>"
+    .{ job: set.job.clone(), shell, status, tiles, marks }
+}
+fn Gallery.seed(g: Gallery, s: State, d: yarpod.core.Decision, still: str) -> str {
+    if still == "" { return "" }
+    for set in g.sets {
+        if !set.candidates.any({ c => string(c, "file") == still }) { continue }
+        let from = if set.belongs(d.id()) { "" } else { " It was made for: ${esc(set.where(s))}." }
+        let shape = if set.target.art == .Some("cover") {
+            " It is square and a video is not: the model fits it in its own way." } else { "" }
+        return "<img src=\"${file_url(still)}\" alt=\"The still that the video starts from\"><span><b>The video starts from this still.</b>$from$shape</span>"
+    }
+    ""
+}
+fn Gallery.elsewhere_count(g: Gallery, d: yarpod.core.Decision) -> u64 {
+    let n = 0u64;
+    for set in g.sets { if set.target.slot != .Some(d.id().to_owned()) { n += set.count() } };
+    n
+}
+fn elsewhere_label(n: u64) -> str { "Stills from elsewhere in this episode · $n" }
+fn Gallery.for_slot(g: Gallery, d: yarpod.core.Decision, line: str) -> str {
+    let n = g.elsewhere_count(d);
+    let id = esc(d.id().to_owned())
+    let hidden = if n == 0 { "hidden" } else { "" };
+    let open = if g.elsewhere { "open" } else { "" }
+    let owner = if g.elsewhere { "data-owner=\"$id\"" } else { "" }
+    "<p id='stills-status' class='stills-status' role='status'>${g.stills.warning()}</p><div id='candidates' data-owner=\"$id\"></div><details class='elsewhere' $hidden $open><summary>${elsewhere_label(n)}</summary><div class='candidates' $owner></div></details><div class='seed' data-line=\"${esc(line)}\">$line</div>"
+}
+fn photo_key(key: str) -> str {
+    match key {
+        "arrowright" | "arrowdown" => "photo-next",
+        "arrowleft" | "arrowup" => "photo-previous",
+        _ => ""
+    }
+}
+fn photo_index(act: str, index: u64, n: u64) -> Option<u64> {
+    if n == 0 || !(act is "photo-next" | "photo-previous") { return .None }
+    .Some((index + if act == "photo-next" { 1u64 } else { n - 1 }) % n)
+}
+fn Gallery.show(mut g: Gallery, s: State, e: web.Event, p: yarpod.core.Place, mut asks: Vec<web.Ask>) {
+    let owner = data(e, "owner");
+    let other = has_class(e, "elsewhere");
+    let art = inside(e, "artwork")
+    let .Some(child) = e.path.find({ t => t.css == "still" }) else { return }
+    let photos: Vec<Photo> = [];
+    let index: Option<u64> = .None
+    for set in g.sets {
+        if set.belongs(owner) == other { continue }
+        for i in 0..set.candidates.len() { if set.photo(i, s, art) is .Some(pic) {
+                if set.job == data(e, "job") && child.index == i { index = .Some(photos.len()) }
+                photos.push(move pic)
+            } }
+    }
+    let .Some(i) = index else { return };
+    g.large = move photos;
+    g.index = i;
+    g.count = "${p.preferences.stills_count}"
+    g.letter = g.drafts.get(g.large[i].path) ?? ""
+    g.selected = if !art && s.decision(owner) is .Some(d) &&
+        slotted(d) is .Some(slot) { slot.still.clone() ?? "" } else { "" }
+    g.alter = e.path.any({ t => t.data.contains("alter") })
+    asks.push(.Call { id: "large", method: "showModal" })
+    if g.alter { asks.push(.Focus { selector: "#large textarea" }) }
+}
+fn Gallery.dialog(g: Gallery, origin: str, mut nodes: Vec<web.Node>) {
+    if g.large.is_empty() { return }
+    let pic = g.large[g.index];
+    let n = pic.candidate + 1
+    let style = style_line(pic.style);
+    let caption = if pic.caption != "" { pic.caption.clone() } else { style.clone() }
+    nodes.push(.El(bind("#large img").with("alt", "Still $n").with("src", "$origin${file_url(pic.path)}")))
+    nodes.push(text("#large small", "${g.index+1} / ${g.large.len()}"));
+    nodes.push(text("#large .style", caption))
+    nodes.push(.El(bind("#large .use").prop("textContent", pic.words(g.selected)).prop("disabled",
+        "${pic.filed || pic.path==g.selected}")))
+    nodes.push(prop("#large .like", "hidden", "${style==""}"));
+    nodes.push(prop("#large form input", "value", "${g.count}"))
+    nodes.push(.El(bind("#large .alter").with("aria-expanded", "${g.alter}").prop("hidden", "${pic.fixed}")))
+    nodes.push(prop("#large form", "hidden", "${!g.alter}"))
+    nodes.push(prop("#large textarea", "value", g.letter))
+    nodes.push(prop("#large form button", "disabled", "${g.altering.is_some()}"))
+}
+// Ask for a change at the original target, even from the gallery of
+// another slot. A response owns only the text that was submitted.
+fn Editor.alter(mut a: Editor, mut asks: Vec<web.Ask>) {
+    let g = a.gallery
+    if g.altering.is_some() || g.large.is_empty() { return }
+    let pic = g.large[g.index]
+    let prompt = (g.drafts.get(pic.path) ?? "").trim()
+    if pic.fixed || prompt == "" { return }
+    let .Some(set) = g.sets.find({ x => x.job == pic.job }) else {
+        a.notify(mut asks, "That picture is no longer there.");
+        return
+    }
+    if pic.candidate >= set.candidates.len() || string(set.candidates[pic.candidate], "file") != pic.path {
+        a.notify(mut asks, "That picture is no longer there.");
+        return
+    }
+    let count = std.num.parse_f64(g.count) ?? 0.0
+    if count.fract() != 0.0 || count < 1.0 || count > yarpod.core.STILLS_COUNT_MAX.to_f64() {
+        a.notify(mut asks, "Choose 1 to ${yarpod.core.STILLS_COUNT_MAX} stills.");
+        return
+    }
+    let owner = set.target.slot.clone() ?? ""
+    let url = if set.target.art is .Some(art) { "/api/art/$art/stills" } else { "/api/slots/${encoded(owner)}/stills" }
+    let body = "{\"prompt\":${quoted(prompt)},\"count\":${count.to_i64()},\"from\":${quoted(pic.path)}}"
+    let path = pic.path.clone()
+    a.gallery.altering = .Some(.{ path, prompt })
+    a.work.start(mut asks, "alter", .{ url, owner }, body)
+}
+fn Editor.altered(mut a: Editor, mut asks: Vec<web.Ask>) {
+    let .Some(sent) = a.gallery.altering.take() else { return }
+    if (a.gallery.drafts.get(sent.path) ?? "").trim() == sent.prompt {
+        let _ = a.gallery.drafts.remove(sent.path)
+        if a.dialog == "large" && !a.gallery.large.is_empty() && a.gallery.large[a.gallery.index].path == sent.path {
+            a.dialog = "";
+            asks.push(.Call { id: "large", method: "close" })
+        }
+    }
+    a.notify(mut asks, "Altering the still. What comes of it is at the top of the list.")
+}
+fn Editor.photo_action(mut a: Editor, s: State, mut p: yarpod.core.Place, e: web.Event, act: str,
+    mut asks: Vec<web.Ask>) {
+    if act == "elsewhere" {
+        asks.push(.Prevent);
+        a.gallery.elsewhere = !a.gallery.elsewhere;
+        return
+    }
+    if act == "large" {
+        a.gallery.show(s, e, p, mut asks);
+        if !a.gallery.large.is_empty() { a.dialog = "large" };
+        return
+    }
+    if a.dialog == "large" {
+        let n = a.gallery.large.len();
+        if n == 0 { return }
+        if act == "alter-input" {
+            if e.path[0].tag == "textarea" {
+                a.gallery.letter = e.value.clone()
+                a.gallery.drafts.insert(a.gallery.large[a.gallery.index].path.clone(), e.value.clone())
+            } else { a.gallery.count = e.value.clone() }
+            return
+        }
+        if act == "alter-submit" {
+            a.alter(mut asks);
+            return
+        }
+        if photo_index(act, a.gallery.index, n) is .Some(index) {
+            a.gallery.index = index
+            a.gallery.letter = a.gallery.drafts.get(a.gallery.large[a.gallery.index].path) ?? ""
+            if a.gallery.large[a.gallery.index].fixed { a.gallery.alter = false };
+            return
+        }
+        if act == "alter" && a.gallery.large[a.gallery.index].fixed { return }
+        if act == "alter" || (act == "escape" && a.gallery.alter) {
+            a.gallery.alter = !a.gallery.alter
+            asks.push(.Focus { selector: if a.gallery.alter { "#large textarea" } else { "#large > button" } });
+            return
+        }
+        a.dialog = "";
+        asks.push(.Call { id: "large", method: "close" })
+        if act == "like" {
+            p.preferences.stills_variety = variety_like(a.gallery.large[a.gallery.index].style)
+            a.at.prefer(mut asks, "stillsVariety", std.json.encode(p.preferences.stills_variety));
+            a.refresh_forms(p.preferences, s)
+            a.notify(mut asks, "Variety is set to this still's style: Generate makes more like it.");
+            return
+        }
+        if act != "use" { return }
+    }
+    a.choose_photo(s, e, act == "use", mut asks)
+}
+fn Editor.choose_photo(mut a: Editor, s: State, e: web.Event, enlarged: bool, mut asks: Vec<web.Ask>) {
+    let pic = if enlarged { a.gallery.large[a.gallery.index].clone() } else {
+        let .Some(set) = a.gallery.sets.find({ x => x.job == data(e, "job") }) else {
+            a.notify(mut asks, "That picture is no longer there.");
+            return
+        }
+        let i = std.num.parse_u64(data(e, "candidate")) ?? { return }
+        let .Some(pic) = set.photo(i, s, inside(e, "artwork")) else {
+            a.notify(mut asks, "That picture is no longer there.");
+            return
+        };
+        pic
+    }
+    if pic.art != "" {
+        if pic.filed || a.gallery.filing.contains(pic.art) { return }
+        a.gallery.filing.push(pic.art.clone());
+        a.gallery.message.insert(pic.art.clone(), "Filing…")
+        request(mut asks, "/api/art/${pic.art}/pick", "filed:${pic.art}", "{\"still\":${quoted(pic.path)}}");
+        return
+    }
+    let owner = a.current.clone()
+    a.pick(s, owner, .Still(pic.path.clone()), mut asks)
+}

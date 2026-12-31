@@ -1,0 +1,96 @@
+namespace yarpod.ingest
+
+pub const FINE_PEAKS_PER_FRAME: i64 = 8
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct FinePeaks { pub peaks_per_frame: i64,
+    pub range: yarpod.core.Range, pub hosts: yarpod.core.HostPeaks }
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct FilePeaks { pub frames_per_peak: i64 = 1,
+    pub peaks: Vec<f64> }
+priv fn level(sample: i16) -> f64 { sample.to_f64().abs() / 32768.0 }
+priv struct PartPeaks { first: u64 = 0, values: Vec<f64> = [] }
+priv fn take_peaks(part: yarpod.core.Part, host: yarpod.core.Host, cut: yarpod.core.Range, fine: bool, step: i64,
+    stop: Option<Stop>) -> PartPeaks
+    needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let media = part.takes.of(host).media
+    let .Some(heard) = cut.intersect(part.range()) else { return .{} }
+    if !media.has_audio { return .{} }
+    let stretch = yarpod.core.range(heard.start - part.offset, heard.end - part.offset)
+    let first = if fine { (heard.start - cut.start) * FINE_PEAKS_PER_FRAME } else { part.offset / step }
+    let size = if fine { stretch.length() * FINE_PEAKS_PER_FRAME } else { (heard.end + step - 1) / step - first }
+    let values = Vec.filled<f64>(size.to_u64(), 0.0)
+    // Leave one whole frame of resampler history on both sides of a seek.
+    let lead = if fine { std.num.min(stretch.start, 1) } else { 0i64 }
+    let window: Option<yarpod.core.Range> = if fine { .Some(yarpod.core.range(stretch.start - lead,
+            stretch.end + 1)) } else { .None }
+    let sample = -lead * 500
+    let count = stretch.length() * 500
+    decode_sound(media.path, 12000, if fine { 15000 } else { 300000 }, window, stop) { value =>
+        if sample >= 0 && sample < count {
+            let index = if fine { (sample * FINE_PEAKS_PER_FRAME) / 500 } else { (part.offset + sample / 500) / step -
+                    first }
+            let peak = level(value)
+            if peak > values[index.to_u64()] { values[index.to_u64()] = peak }
+        }
+        if sample < count { sample += 1 }
+    }?
+    let claimed = std.num.min(stretch.end, media.frames) - stretch.start
+    let given = (std.num.max(sample, 0) + 499) / 500
+    if given < claimed {
+        fail problem(
+            "short sound: ${media.path} gives $given of the $claimed frames its take has in [${stretch.start}, ${stretch.start + claimed})")
+    }
+    .{ first: first.to_u64(), values }
+}
+// An output bucket can straddle two parts. Merge maxima after the parallel
+// decodes rather than letting both workers write to the same bucket.
+priv fn merge_peaks(mut values: Vec<f64>, part: PartPeaks) {
+    for index in 0..part.values.len() {
+        let at = part.first + index
+        values[at] = std.num.max(values[at], part.values[index])
+    }
+}
+priv fn host_peaks(episode: yarpod.core.Episode, cut: yarpod.core.Range, fine: bool, step: i64) -> yarpod.core.HostPeaks
+    needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.os.Libc } fails { Failure } {
+    let count = episode.parts.len() * 2
+    let failure = std.sync.Mutex.new(count)
+    let results = std.tasks.for_n_bounded(count, max_decoders()) { index =>
+        measure_one(failure, index) { stop =>
+            try take_peaks(episode.parts[index / 2], yarpod.core.HOSTS[index % 2], cut, fine, step, stop)
+        }
+    }
+    let peaks = measured(move failure, move results)?
+    let size = if fine { cut.length() * FINE_PEAKS_PER_FRAME } else { (episode.frames + step - 1) / step }
+    let josh = Vec.filled<f64>(size.to_u64(), 0.0)
+    let ian = Vec.filled<f64>(size.to_u64(), 0.0)
+    for index in 0..episode.parts.len() {
+        merge_peaks(mut josh, peaks[2 * index])
+        merge_peaks(mut ian, peaks[2 * index + 1])
+    }
+    .{ josh, ian }
+}
+pub fn peaks_of(episode: yarpod.core.Episode, step: i64) -> yarpod.core.Peaks needs { std.sys.Process, std.sys.Clock,
+    std.tasks.Tasks, std.os.Libc } fails { Failure } {
+    if step < 0 { fail problem("assertion failed: framesPerPeak is not a frame count: $step") }
+    if step == 0 { fail problem("assertion failed: framesPerPeak is zero") }
+    let all_frames = yarpod.core.range(0, episode.frames)
+    .{ frames_per_peak: step, hosts: host_peaks(episode, all_frames, false, step)? }
+}
+pub fn fine_peaks_of(episode: yarpod.core.Episode, window: yarpod.core.Range) -> FinePeaks needs { std.sys.Process,
+    std.sys.Clock, std.tasks.Tasks, std.os.Libc } fails { Failure } {
+    if window.start < 0 ||
+        window.end < window.start { fail problem("assertion failed: invalid range [${window.start}, ${window.end})") }
+    let range = yarpod.core.range(std.num.min(window.start, episode.frames), std.num.min(window.end, episode.frames))
+    .{ peaks_per_frame: FINE_PEAKS_PER_FRAME, range, hosts: host_peaks(episode, range, true, 1)? }
+}
+pub fn file_peaks_of(path: str) -> FilePeaks needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let peaks: Vec<f64> = []
+    let sample = 0u64
+    decode_sound(path, 12000, 300000, .None, .None) { value =>
+        let frame = sample / 500
+        if frame == peaks.len() { peaks.push(0.0) }
+        let peak = level(value)
+        if peak > peaks[frame] { peaks[frame] = peak }
+        sample += 1
+    }?
+    for peak in mut peaks { peak = (peak * 1000.0).round() / 1000.0 }
+    .{ peaks }
+}

@@ -1,0 +1,211 @@
+namespace yarpod.server
+
+priv const UNCERTAIN: str =
+    "the server stopped before Comfy was known to have taken this video. A job may be running and be billed; its credits stay reserved."
+priv fn videos(a: App) -> Vec<yarpod.core.VideoWork> fails { Failure } {
+    let list = try { yarpod.core.project_videos(a.store.events)? } catch {
+        e => fail problem(e.message)
+    }
+    for i in 0..list.len() { list[i].slot = yarpod.core.slot_now(a.store.events, list[i].slot, list[i].line) }
+    list
+}
+priv fn video_work(a: App, job: str) -> yarpod.core.VideoWork fails { Failure } {
+    for w in move videos(a)? { if w.job == job { return w } }
+    fail problem("$job is not in the log")
+}
+priv fn record_job(mut a: App, job: str, kind: str, details: std.json.Value) needs { std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let base = obj([("type", json(kind)), ("job", json(job))])
+    a.store.record([patch(base, details)])?
+}
+priv fn check_model(a: App, id: str, seconds: i64) needs { http.Client, std.sys.Clock } fails { Failure } {
+    let models = decode<Vec<std.json.Value>>(models(a)?)?
+    for model in models {
+        if text(model, "id") != id { continue }
+        if field(model, "credits$seconds").is_null() { fail reject(400,
+                "${text(model,"name")} does not make $seconds s videos") }
+        return
+    }
+    fail reject(400, "no video model with id $id")
+}
+priv fn file_media(o: Options, source: str, name: str, video: bool) -> str needs { http.Client, std.sys.Fs }
+    fails { Failure, std.sys.IoError } {
+    let folder = o.dirs.assets
+    if o.rpc.is_some() {
+        let input = obj([("folder", json(folder)), ("source", json(source)), ("name", json(name))])
+        return decode(dep(o, if video { "generate.fileVideo" } else { "generate.fileStill" }, [input])?)?
+    }
+    try { yarpod.generate.file_into(folder, source, name, if video { .Video } else { .Still })? } catch {
+        yarpod.generate.Failure { message, .. } => fail problem(message),
+        _ => ?
+    }
+}
+priv fn file_chosen(mut a: App, slot: str, asked: str, name: str) needs { http.Client, std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let real = still_of(a.options, asked)?
+    if !inside(real, a.options.dirs.generated)? { return }
+    let paths = Set.new<str>()
+    for s in [real.clone(), asked.clone(), in_log(a.store.dir, real), in_log(a.store.dir,
+            asked)] { let _ = paths.insert(s.clone()) }
+    if yarpod.core.filed_still(a.store.events, paths).is_some() { return }
+    let line = obj([("type", .Str("still-filed")), ("slot", json(slot)), ("still", json(in_log(a.store.dir, asked)))])
+    let result = try { obj([("file", json(file_media(a.options, real, name, false)?))]) } catch {
+        Failure { message, .. } => obj([("error", json(message))]),
+        std.sys.IoError { kind, path } => obj([("error", json(io_message(.{ kind, path })))])
+    }
+    logged_file(mut a, "still", line, result)?
+    if has(result, "error") { fail problem(text(result, "error")) }
+}
+priv fn placement(a: App, job: str, present: Option<str>) -> yarpod.core.Availability fails { Failure } {
+    try { yarpod.core.place_of(a.store.events, job, present)? } catch {
+        e => fail problem(e.message)
+    }
+}
+priv fn place_video(mut a: App, w: yarpod.core.VideoWork, media: std.json.Value) needs { http.Client, std.sys.Clock,
+    std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    if placement(a, w.job, .None)? == .Placed { return }
+    let file = text(media, "path")
+    let at = "the video is filed at $file, but its slot was not set"
+    let d = try { slotted(a, w.slot)? } catch {
+        _ => fail reject(410, "$at: decision ${w.slot} is gone")
+    }
+    let current: Option<str> = .None
+    if d.slot() is .Some(slot) && slot.video is .Some(video) && video.path != "" { current = .Some(video.path.clone()) }
+    if placement(a, w.job, current)? == .Free {
+        let _ = try { put_slot(mut a, d, .Video(media.clone()), job_id(w.job))? } catch {
+            Failure { message, .. } => fail problem("$at: $message"),
+            _ => ?
+        }
+    }
+}
+priv fn video_end(mut a: App, job: str, outcome: std.json.Value) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    record_job(mut a, job, "video-ended", obj([("outcome", outcome.clone())]))?
+}
+priv fn complete_video(mut a: App, job: str, v: std.json.Value) -> Option<std.json.Value> needs { http.Client,
+    std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let w = video_work(a, job)?
+    if text(v, "kind") == "failed" {
+        if has(v, "comfyJob") { record_job(mut a, job, "video-submitted", obj([("comfyJob", field(v, "comfyJob")),
+                ("credits", field(v, "credits"))]))? }
+        fail reject(if field(v, "over") == .Bool(true) { 410 } else { 500 }, text(v, "error"))
+    }
+    if text(v, "kind") == "refused" {
+        let end = obj([("refused", field(v, "words"))]);
+        video_end(mut a, job, end)?;
+        return .Some(end)
+    }
+    let credits = if w.submitted is .Some(s) { json(s.credits) } else { std.json.Value.Null }
+    let file = if w.filed is .Some(path) { from_log(a.store.dir, path) } else {
+        let made = if has(v, "file") {
+            let path = text(v, "file")
+            credits = field(v, "credits")
+            record_job(mut a, job, "video-made", obj([("file", json(in_log(a.store.dir, path)))]))?
+            path
+        } else { from_log(a.store.dir, w.made ?? "") }
+        let filed = file_media(a.options, made, w.name, true)?
+        record_job(mut a, job, "video-filed", obj([("file", json(in_log(a.store.dir, filed)))]))?
+        filed
+    }
+    // The file is durable before measurement. If the editor stops here,
+    // replay can probe it again without making or paying for another video.
+    schedule(mut a, job, "probe", [json(file)], obj([("credits", credits)]))
+    .None
+}
+priv fn measured_video(mut a: App, job: str, media: std.json.Value, credits: std.json.Value) -> std.json.Value
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    // A proposal or an owner edit can have moved the slot during ffprobe.
+    let w = video_work(a, job)?
+    place_video(mut a, w, media)?
+    let asked = from_log(a.store.dir, w.still)
+    let why = try {
+        file_chosen(mut a, w.slot, asked, w.name)?;
+        ""
+    } catch {
+        Failure { message, .. } => message,
+        std.sys.IoError { kind, path } => io_message(.{ kind, path })
+    }
+    if why != "" { fail problem("the video is in its slot, but its still was not filed: $why") }
+    video_end(mut a, job, obj([("file", json(in_log(a.store.dir, text(media, "path")))), ("credits",
+            credits.clone())]))?
+    obj([("media", media.clone())])
+}
+priv fn failed_video(mut a: App, job: str, e: Failure) -> Failure needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { Failure, std.sys.IoError } {
+    if e.status == 410 || video_work(a, job)?.submitted.is_none() {
+        video_end(mut a, job, obj([("failed", json(e.message))]))?
+        return e.clone()
+    }
+    record_job(mut a, job, "video-stalled", obj([("error", json(e.message))]))?
+    problem("${e.message}. ${yarpod.core.STALLED_NEXT}")
+}
+priv fn video_done(mut a: App, job: str, result: Result<std.json.Value, Failure>,
+    measured: Option<std.json.Value> = .None) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let failure = try {
+        let v = match result {
+            .Ok(value) => value.clone(),
+            .Err(e) => fail e.clone()
+        }
+        let end = if measured is .Some(credits) { measured_video(mut a, job, v, credits)? } else { complete_video(mut a,
+                job, v)? ?? return }
+        report_end(mut a, job, .Ok(end));
+        return
+    } catch {
+        Failure { status, message, .. } => reject(status, message),
+        std.sys.IoError { kind, path } => problem(io_message(.{ kind, path }))
+    }
+    let final = try { failed_video(mut a, job, failure)? } catch {
+        Failure { message, .. } => problem(message),
+        std.sys.IoError { kind, path } => problem(io_message(.{ kind, path }))
+    }
+    report_end(mut a, job, .Err(final))
+}
+priv fn send_video(mut a: App, w: yarpod.core.VideoWork) needs { std.sys.Fs, std.sys.Random } fails { Failure,
+    std.sys.IoError } {
+    if w.filed.is_some() || (w.made is .Some(made) && existing(from_log(a.store.dir, made))?) {
+        schedule(mut a, w.job, "placeVideo", [], .Null);
+        return
+    }
+    let out = scratch(a.options, "video")?
+    let base = obj([("modelId", json(w.model)), ("seconds", json(w.seconds)), ("outDir", json(out)), ("name",
+            json(w.name))])
+    if w.submitted is .Some(s) {
+        schedule(mut a, w.job, "generate.collect", [patch(json(s), base)], .Null);
+        return
+    }
+    let still = still_of(a.options, from_log(a.store.dir, w.still))?
+    let req = patch(base, obj([("still", json(still)), ("motionPrompt", json(w.prompt)), ("label", json(w.job))]))
+    // A single video waits for a slot before reserving. A bake-off, in
+    // contrast, must reserve the entire set before its shared upload.
+    schedule(mut a, w.job, "generate.video", [req], .Null)
+}
+priv fn run_video(mut a: App, w: yarpod.core.VideoWork) needs { http.Client, std.sys.Fs, std.sys.Random, std.sys.Stdio,
+    std.sys.Clock } {
+    running_job(mut a, .Video, w.job, .Some(w.slot.clone()))
+    let err = try {
+        send_video(mut a, w)?;
+        return
+    } catch {
+        Failure { message, .. } => message,
+        std.sys.IoError { kind, path } => io_message(.{ kind, path })
+    }
+    video_done(mut a, w.job, .Err(problem(err)))
+}
+priv fn ask_video(mut a: App, id: str, v: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Fs,
+    std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { Failure, std.sys.IoError } {
+    fields(v)?
+    let still = required(v, "still")?;
+    let prompt = required(v, "prompt")?;
+    let model = required(v, "model")?;
+    let seconds = seconds_of(v)?
+    let name = stem_of(slotted(a, id)?)
+    check_model(a, model, seconds)?
+    let job = job_name(mut a, "video")
+    let _ = still_of(a.options, still)?
+    let input = obj([("model", json(model)), ("seconds", json(seconds)), ("still", json(in_log(a.store.dir, still))),
+        ("prompt", json(prompt)), ("name", json(name)), ("slot", json(id))])
+    record_job(mut a, job, "video-requested", input)?
+    let work = video_work(a, job)?
+    run_video(mut a, work)
+    job_id(job)
+}

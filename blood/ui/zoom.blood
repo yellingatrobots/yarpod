@@ -1,0 +1,65 @@
+namespace editor
+
+// A viewport can start between frames; a seek cannot.
+@derive(Copy, Eq, std.Json) struct Viewport { left: f64 = 0.0, span: f64 }
+fn fit(frames: i64) -> Viewport { .{ span: frames.to_f64() } }
+fn Viewport.position(v: Viewport, n: f64) -> f64 { (n - v.left) / v.span }
+fn Viewport.frame(v: Viewport, x: f64) -> i64 {
+    std.num.min((v.left + v.span).ceil().to_i64() - 1, std.num.max(0, (v.left + x * v.span + 1e-8).floor().to_i64()))
+}
+fn bounded(left: f64, span: f64, frames: i64) -> Viewport {
+    if span >= frames.to_f64() { fit(frames) } else { .{ left: std.num.clamp(left, 0.0, frames.to_f64() - span),
+            span } }
+}
+fn Viewport.zoom(v: Viewport, frames: i64, anchor: f64, factor: f64) -> Viewport {
+    let span = std.num.max(72.0, (v.span / factor).round())
+    bounded(v.left + (v.span - span) * anchor, span, frames)
+}
+fn Viewport.reveal(v: Viewport, frames: i64, out: i64) -> Viewport {
+    let f = out.to_f64()
+    if v.left + v.span <= frames.to_f64() && v.left <= f && f < v.left + v.span { v }
+    else { bounded(f - v.span / 2.0, v.span, frames) }
+}
+fn focus(r: yarpod.core.Range, frames: i64) -> Viewport {
+    let span = std.num.max(72, r.length() + 24).to_f64()
+    bounded(((r.start + r.end).to_f64() - span) / 2.0, span, frames)
+}
+fn automatic_view(s: State, id: str, p: yarpod.core.Preferences) -> Viewport {
+    if s.decision(id) is .Some(d) && slotted(d) is .Some(slot) && (slot.video.is_some() || slot.voice_over.is_some()) &&
+        span(s, d, p) is .Some(r) { return focus(r, s.timeline.frames) }
+    fit(s.timeline.frames)
+}
+@derive(Copy, std.Json) struct TickMark { frame: i64, major: bool, x: f64 }
+fn tick_marks(v: Viewport, width: f64) -> Vec<TickMark> {
+    let spacing = v.span / std.num.max(2.0, width / 100.0)
+    let step = (spacing / 24.0).ceil().to_i64() * 24
+    for n in [1i64, 2, 3, 4, 6, 8, 12, 24, 48, 120, 240, 360, 720, 1440, 2880, 7200, 14400, 21600, 43200, 86400] {
+        if n.to_f64() >= spacing {
+            step = n;
+            break
+        }
+    }
+    let minor = if step < 24 || v.span <= 120.0 { 1i64 } else { step / 6 }
+    let frame = (v.left / minor.to_f64()).ceil().to_i64() * minor
+    let marks: Vec<TickMark> = []
+    while frame.to_f64() < v.left + v.span {
+        marks.push(.{ frame, major: frame % step == 0, x: v.position(frame.to_f64()) })
+        frame += minor
+    }
+    marks
+}
+fn ticks(v: Viewport, width: f64) -> str {
+    let marks = ""
+    for mark in tick_marks(v, width) {
+        let x = mark.x;
+        let frame = mark.frame
+        let left = "left:${num(x*100.0)}%"
+        marks.push("<i style='$left'></i>")
+        if mark.major {
+            let shift = if x * width < 32.0 { "0" } else if (1.0 - x) * width < 32.0 { "-100" } else { "-50" }
+            let stamp = if v.span < 480.0 { tc(frame) } else { clock(frame) }
+            marks.push("<span style='$left;transform:translateX($shift%)'>$stamp</span>")
+        }
+    }
+    marks
+}

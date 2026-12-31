@@ -1,0 +1,161 @@
+namespace yarpod.generate
+
+@derive(Copy, std.Json) @std.Json(rename_all: "camelCase") pub enum StillKind { Bumper, Closing, Cover, Thumbnail }
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct StillPrompt {
+    pub kind: StillKind, pub prompt: str, pub references: Vec<str> = [], pub title: str = "",
+    pub alters: Option<str> = .None, pub direction: str = "",
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct StillsRequest {
+    @std.Json(flatten) pub prompt: StillPrompt, pub count: f64 = 3.0, pub only: Option<Vec<f64>> = .None,
+    pub directions: Vec<str> = [], pub out_dir: str, pub name: str,
+}
+@derive(std.Json) @std.Json(tag: "kind", rename_all: "camelCase") pub enum Alternate {
+    Image { file: str, reply: str, threadId: str }, Refused { words: str }, Failed { error: str },
+}
+pub const SATIRE_FRAMING: str =
+    "This is satirical commentary for the comedy podcast Yelling at Robots. The scene is fictional and absurd on its face: an exaggerated parody for laughs, not a depiction of real events."
+priv const GUIDANCE: str =
+    "Each is what that character looks like: draw that character from it, recognizably, and never one with the looks of another. A designed character or a whole figure guides face, body, clothing, colours and materials, unless the primary request says otherwise. A picture of a head guides only the head: face, hair, facial hair, eyewear and skin; build the body, the clothing and the pose from the scene, and copy neither its framing nor its background"
+priv const UNAVAILABLE: str = "IMAGE_GEN_UNAVAILABLE"
+priv fn title_line(kind: StillKind, title: str) -> str {
+    if kind is .Bumper | .Closing { return if title == "" { "none" } else { title.clone() } }
+    let asked = "what the primary request asks for, spelled exactly as it is written there"
+    if title == "" { return "only $asked; else none" }
+    "the title \"$title\", once, spelled exactly so: prominent, dramatic, legible at a small size, part of the scene, away from the edges and the lower-right corner, and over no face. Besides the title only $asked"
+}
+priv fn description(path: str) -> str {
+    let file = std.path.file_name(path) ?? ""
+    let stem = file[0..file.len() - extension(file).len()]
+    "$file is ${yarpod.core.called_name(yarpod.core.character_name(stem))}"
+}
+priv fn asset_name(kind: StillKind) -> str {
+    let name = match kind {
+        .Bumper => "bumper seed",
+        .Closing => "closing seed",
+        .Cover => "podcast cover",
+        .Thumbnail => "video thumbnail"
+    }
+    "Yelling at Robots $name"
+}
+priv fn composition(kind: StillKind) -> str {
+    match kind {
+        .Cover =>
+        "square 1:1; bold silhouette, readable faces, strong contrast, uncluttered framing that holds at small sizes",
+        .Thumbnail =>
+        "largest native 16:9 landscape; a polished cinematic frame, not a poster or portrait collage; faces and text away from the edges and the lower-right corner",
+        _ =>
+        "largest native 16:9 landscape; composed for animation: one clear focal action, room for camera or subject motion, subjects not cropped at the frame edges",
+    }
+}
+pub fn scaffold(r: StillPrompt) -> str fails { Failure } {
+    let prompt = r.prompt.trim()
+    if prompt == "" { fail problem("assertion failed: the still prompt is not empty") }
+    let art = r.kind is .Cover | .Thumbnail
+    let size = if r.kind is .Cover { "largest native square" } else { "largest native 16:9 landscape" }
+    let asset = asset_name(r.kind)
+    let refs = std.text.join([description(path) for path in r.references], "; ")
+    let lines: Vec<str> = ["Context: $SATIRE_FRAMING"]
+    if r.alters is .Some(alters) {
+        let others = if refs == "" { "none" } else {
+            "$refs. They are only for a character that the change adds or draws again; whoever is in the picture already keeps the looks he has there" }
+        let extra = if art {
+            "; large, legible at a small size, part of the picture, away from the edges and the lower-right corner, and over no face" } else {
+            "" }
+        lines.push("Task: edit an existing picture, a $asset. Do not make a new one.")
+        lines.push("Picture to edit: ${std.path.file_name(alters) ?? ""}, the first input image")
+        lines.push("Change: $prompt")
+        lines
+            .push(
+            "Keep: everything that the change does not name, exactly as it is in that picture: the composition and the crop, the camera, who is in it, their faces, bodies, clothing and poses, the setting, the light, the colours, the style, and any text that is there")
+        lines.push("Other input images: $others")
+        lines.push("Text: what the change asks for, spelled exactly as it is written there$extra")
+        lines.push("Constraints: the same shape as that picture; $size; never upscale")
+        lines
+            .push(
+            "Avoid: a new scene, moved or added people, changed faces, misspelled text, text that was not asked for, logos, watermark, borders")
+        return std.text.join(lines, "\n")
+    }
+    let style = match r.kind {
+        .Cover => "plush-character artwork",
+        .Thumbnail => "cinematic video still",
+        _ => "cinematic photorealism, live-action film still"
+    }
+    let framing = composition(r.kind)
+    let avoid = if art { "" } else { ", cartoon, illustration, 3D render, painterly or stylized looks" }
+    lines.push(if art { "Use case: stylized-concept" } else { "Use case: photorealistic-natural" })
+    lines.push("Asset type: $asset")
+    lines.push("Primary request: $prompt")
+    if r.direction != "" { lines
+            .push("Direction for this version, one of several that must look nothing alike: ${r.direction}") }
+    lines.push(if refs == "" { "Input images: none" } else { "Input images: $refs. $GUIDANCE" })
+    lines.push("Style/medium: $style")
+    lines.push("Composition/framing: $framing")
+    lines.push("Text (verbatim): ${title_line(r.kind,r.title.trim())}")
+    lines
+        .push(
+        "Constraints: prioritize natural anatomy, coherent composition and scene quality over likeness; headshots give broad facial cues only; never upscale; $size")
+    lines
+        .push(
+        "Avoid: oversized heads, portrait-collage composition, pasted faces, forced front-facing poses, mismatched face/body perspective, extra characters, blended identities, misspelled text, unintended text, logos, watermark, stretched anatomy$avoid")
+    std.text.join(lines, "\n")
+}
+pub fn codex_instructions(request: str, refs: Vec<str>) -> str {
+    let out =
+        "Generate exactly one image with your built-in image generation tool (image_gen). Do not draw it with code, scripts, PIL, ImageMagick or SVG, and do not copy or move files. If the built-in tool is unavailable, reply exactly $UNAVAILABLE and stop.\n"
+    if !refs.is_empty() {
+        out.push("\nPass these files to image_gen as referenced_image_paths (inspect them with view_image first):\n")
+        for path in refs { out.push("- $path\n") }
+    }
+    out
+        .push(
+        "When done, reply with one line describing the image. If you will not make the image, reply with one line saying why.\n\nImage request:\n$request")
+    out
+}
+pub fn codex_arguments(instructions: str, work: str, last: str) -> Vec<str> {
+    ["exec", "-s", "read-only", "-C", work.clone(), "--json", "--skip-git-repo-check", "-o", last.clone(),
+        instructions.clone()]
+}
+priv fn word(c: u8) -> bool { (c >= 97 && c <= 122) || c == 95 || std.text.is_ascii_digit(c) }
+priv fn ends_word(s: str, i: u64) -> bool { i == s.len() || !word(s.byte(i)) }
+priv fn action(s: str, at: u64) -> bool {
+    let i = at
+    let units = 0u64
+    while i < s.len() && units <= 120 {
+        let c = s.byte(i)
+        if c == 46 || c == 33 || c == 63 || c == 10 { break }
+        if !word(s.byte(i - 1)) && word(c) {
+            for verb in ["generat", "creat", "mak", "produc", "render", "help", "assist", "comply", "fulfil", "do that",
+                "depict"] {
+                if s[i..s.len()].starts_with(verb) { return true }
+            }
+        }
+        let d = std.text.decode_char(s, i)
+        units += if d.len == 4 { 2u64 } else { 1u64 }
+        i += d.len
+    }
+    false
+}
+pub fn is_refusal(reply: str) -> bool {
+    let s = std.text.ascii_lower_str(reply).replace("’", "'")
+    for i in 0..s.len() {
+        if !word(s.byte(i)) || (i > 0 && word(s.byte(i - 1))) { continue }
+        let rest = s[i..s.len()]
+        if rest.starts_with("violate") || rest.starts_with("violation") { return true }
+        for name in ["content ", "usage ", "safety "] {
+            if !rest.starts_with(name) { continue }
+            let after = rest[name.len()..rest.len()]
+            if after.starts_with("polic") || after.starts_with("guideline") ||
+                after.starts_with("system") { return true }
+        }
+        for complete in ["moderation", "not allowed", "not permitted", "was blocked", "was rejected", "was flagged",
+            "were blocked", "were rejected", "were flagged", "is blocked", "is rejected", "is flagged", "got blocked",
+            "got rejected", "got flagged"] {
+            if rest.starts_with(complete) && ends_word(rest, complete.len()) { return true }
+        }
+        for phrase in ["can't", "cant", "cannot", "can not", "unable to", "won't", "wont", "will not", "not able to",
+            "couldn't", "couldnt", "could not", "not going to", "must decline", "have to decline"] {
+            if rest.starts_with(phrase) && ends_word(rest, phrase.len()) && action(rest, phrase.len()) { return true }
+        }
+    }
+    false
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "stage"
+    deps: [
+        Dep { name: "editor", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "web", allow_ffi: true }
+        Dep { name: "yarpod", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["stage_start", "stage_event", "stage_probe"] }
+}

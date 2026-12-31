@@ -26,7 +26,7 @@ write Kdenlive projects.
 
 ## Consequences
 
-- A rule changes once, in `src/core`, and every episode follows.
+- A rule changes once, in `blood/src/core`, on both targets, and every episode follows.
 - The proposer, the owner and Learn all speak in decisions, so a correction
   is a small, readable difference.
 - What the rules cannot express has no place to go. It becomes a new kind of

@@ -1,0 +1,22 @@
+namespace yarpod.generate
+
+// Video owns the ordering and the ledger. Only this boundary knows how to
+// contact a provider. The original tests supply their own client and clock.
+pub service VideoClient {
+    fn upload(path: str) -> str fails { Failure };
+    fn submit(graph: Map<str, Node>) -> str fails { Failure };
+    fn status(id: str) -> Status fails { Failure };
+    fn error_of(id: str) -> Option<str> fails { Failure };
+    fn outputs_of(id: str, save: str) -> Vec<ComfyFile> fails { Failure };
+    fn download(file: ComfyFile, target: str) fails { Failure };
+    fn cancel(id: str) fails { Failure };
+}
+pub layer Cloud(client: Comfy): VideoClient needs { http.Client, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    fn upload(path: str) -> str fails { Failure } { client.upload(path)? }
+    fn submit(graph: Map<str, Node>) -> str fails { Failure } { client.submit(graph)? }
+    fn status(id: str) -> Status fails { Failure } { client.status(id)? }
+    fn error_of(id: str) -> Option<str> fails { Failure } { client.error_of(id)? }
+    fn outputs_of(id: str, save: str) -> Vec<ComfyFile> fails { Failure } { client.outputs_of(id, save)? }
+    fn download(file: ComfyFile, target: str) fails { Failure } { client.download(file, target)? }
+    fn cancel(id: str) fails { Failure } { client.cancel(id)? }
+}

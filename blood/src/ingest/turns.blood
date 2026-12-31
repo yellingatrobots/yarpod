@@ -1,0 +1,55 @@
+namespace yarpod.ingest
+
+@derive(Copy, Eq) pub enum PastPart { Held, LeftOut }
+priv struct Spoken { host: yarpod.core.Host, word: yarpod.core.TurnWord }
+priv fn spoken_of(part: yarpod.core.Part, policy: PastPart) -> Vec<Spoken> {
+    let spoken: Vec<Spoken> = []
+    if part.frames == 0 { return spoken }
+    for host in yarpod.core.HOSTS {
+        let earliest = 0i64
+        for w in part.takes.of(host).words {
+            let said = std.num.max(earliest, (w.start * 24.0).round().to_i64())
+            let end = std.num.max(said + 1, (w.end * 24.0).round().to_i64())
+            if end > part.frames && policy == .LeftOut { continue }
+            earliest = std.num.min(part.frames - 1, said)
+            let range = yarpod.core.range(part.offset + earliest, part.offset + std.num.min(part.frames, end))
+            spoken.push(Spoken { host, word: yarpod.core.TurnWord { text: w.text.clone(), range } })
+        }
+    }
+    spoken.sort_by_key { x => x.word.range.start }
+    spoken
+}
+priv fn one_word(s: Spoken) -> yarpod.core.Turn { .{ host: s.host, range: s.word.range, words: [s.word.clone()] } }
+pub fn turns_of(episode: yarpod.core.Episode, policy: PastPart) -> Vec<yarpod.core.Turn> {
+    let turns: Vec<yarpod.core.Turn> = []
+    for part in episode.parts {
+        let spoken = spoken_of(part, policy)
+        let i = 0u64
+        while i < spoken.len() {
+            let holder = spoken[i].host
+            let index = turns.len()
+            turns.push(one_word(spoken[i]))
+            i += 1
+            while i < spoken.len() {
+                if spoken[i].host == holder {
+                    let end = std.num.max(turns[index].range.end, spoken[i].word.range.end)
+                    turns[index].range.end = end
+                    turns[index].words.push(spoken[i].word.clone())
+                    i += 1
+                    continue
+                }
+                // A short interruption gets its own turns. Keep adding to
+                // the holder's earlier turn when he talks on around it.
+                let resume = i
+                while resume < spoken.len() && spoken[resume].host != holder && resume - i <= 3 { resume += 1 }
+                if resume == spoken.len() || resume - i > 3 ||
+                    spoken[resume].word.range.start - spoken[i - 1].word.range.end > 48 { break }
+                while i < resume {
+                    turns.push(one_word(spoken[i]));
+                    i += 1
+                }
+            }
+        }
+    }
+    turns
+}

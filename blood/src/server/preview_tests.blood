@@ -1,0 +1,160 @@
+namespace yarpod.server
+
+priv fn watcher(key: str) -> Peer {
+    .{ token: std.sys.WAKE_TOKEN, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), until: 0,
+        waiting: .Some(key.clone()) }
+}
+priv fn ask_fine(mut a: App, mut peers: Vec<Peer>, at: u64) needs { std.sys.Fs, http.Client } fails { Failure,
+    std.sys.IoError } {
+    let q: Vec<(str, str)> = [("start", "$at"), ("end", "${at+10}")]
+    let .Later(key) = preview(mut a, "/api/peaks/fine",
+        q.view_of())? else { fail problem("expected an uncached window") }
+    peers.push(watcher(key))
+}
+priv fn next_key(mut a: App, mut peers: Vec<Peer>) -> str needs { http.Client, std.sys.Clock, std.sys.Fs,
+    std.sys.Stdio } {
+    let .Some(work) = next_call(mut a, mut peers) else { return "" }
+    work.key
+}
+
+test "fine peaks run two at once, join requests, skip abandoned windows and fan out in order" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed, http.Client.Stub(.{}) } {
+        let a = test_owner()
+        let peers = Vec.new_linear<Peer>()
+        defer Vec.drain_with(move peers) { move peer => close_peer(move peer) }
+        for at in [0u64, 0, 100, 200, 300, 300, 400] { ask_fine(mut a, mut peers, at)? }
+        assert a.waiting.len() == 5
+        assert next_key(mut a, mut peers) == "fine/0/10"
+        assert next_key(mut a, mut peers) == "fine/100/110"
+        assert next_key(mut a, mut peers) == ""
+        peers[3].drop = true
+        peers[4].drop = true
+        finish(mut a, mut peers, .{ key: "fine/100/110", result: .Ok(.Str("peaks of 100")) })
+        assert next_key(mut a, mut peers) == "fine/300/310"
+        assert !pending(a, "fine/200/210")
+        assert next_key(mut a, mut peers) == ""
+        finish(mut a, mut peers, .{ key: "fine/0/10", result: .Ok(.Str("peaks of 0")) })
+        assert next_key(mut a, mut peers) == "fine/400/410"
+        for at in [300u64, 400] { finish(mut a, mut peers, .{ key: "fine/$at/${at+10}",
+                result: .Ok(.Str("peaks of $at")) }) }
+        for(i, at) in [(0u64, 0u64), (1, 0), (2, 100), (5, 300), (6, 400)] {
+            assert peers[i].tx.to_str()?.ends_with("\"peaks of $at\"")
+        }
+        assert a.waiting.is_empty()
+        assert cached(mut a.preview.fine, "fine/300/310") == .Some(.Str("peaks of 300"))
+    }
+}
+
+test "fine peaks keep eight by recency and never cache a failed decode" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed, http.Client.Stub(.{}) } {
+        let a = test_owner()
+        let peers = Vec.new_linear<Peer>()
+        defer Vec.drain_with(move peers) { move peer => close_peer(move peer) }
+        for i in 0..9 {
+            ask_fine(mut a, mut peers, i)?
+            let key = next_key(mut a, mut peers)
+            finish(mut a, mut peers, .{ key, result: .Ok(json(i)) })
+            assert cached(mut a.preview.fine, "fine/0/10") == .Some(json(0u64))
+        }
+        assert a.preview.fine.len() == 8
+        assert cached(mut a.preview.fine, "fine/1/11").is_none()
+        assert cached(mut a.preview.fine, "fine/8/18") == .Some(json(8u64))
+        ask_fine(mut a, mut peers, 5000)?
+        let key = next_key(mut a, mut peers)
+        finish(mut a, mut peers, .{ key, result: .Err(problem("short sound: /take/5000")) })
+        assert peers[9].tx.to_str()?.contains("short sound: /take/5000")
+        ask_fine(mut a, mut peers, 5000)?
+        assert next_key(mut a, mut peers) == "fine/5000/5010"
+        finish(mut a, mut peers, .{ key: "fine/5000/5010", result: .Ok(.Str("peaks of 5000")) })
+        assert peers[10].tx.to_str()?.ends_with("\"peaks of 5000\"")
+    }
+}
+
+test "a full fine queue still accepts another reader of a waiting window" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed, http.Client.Stub(.{}) } {
+        let a = test_owner()
+        let peers = Vec.new_linear<Peer>()
+        defer Vec.drain_with(move peers) { move peer => close_peer(move peer) }
+        ask_fine(mut a, mut peers, 0)?
+        peers[0].drop = true
+        assert next_key(mut a, mut peers) == ""
+        for i in 0..2 {
+            ask_fine(mut a, mut peers, i)?
+            assert next_key(mut a, mut peers) == "fine/$i/${i+10}"
+        }
+        for i in 100..132 { ask_fine(mut a, mut peers, i)? }
+        let status = try {
+            ask_fine(mut a, mut peers, 9000)?;
+            200u16
+        } catch {
+            Failure { status, .. } => status,
+            _ => ?
+        }
+        assert status == 503 && !pending(a, "fine/9000/9010")
+        ask_fine(mut a, mut peers, 100)?
+        assert a.waiting.len() == 34
+        for i in 0..2 { finish(mut a, mut peers, .{ key: "fine/$i/${i+10}", result: .Ok(json(i)) }) }
+        for i in 100..132 {
+            let key = next_key(mut a, mut peers)
+            assert key == "fine/$i/${i+10}"
+            finish(mut a, mut peers, .{ key, result: .Ok(json(i)) })
+        }
+        assert a.waiting.is_empty() && peers.len() == 36
+        for i in 1..36 { assert peers[i].answered }
+    }
+}
+
+test "file peaks measure thirty-two distinct files one at a time; the next retries after a completion" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Fixed, http.Client.Stub(.{}) } {
+        let a = test_owner()
+        for i in 0..33 {
+            let path = "/line-$i.wav"
+            std.sys.write_text(path, "")?
+            let media = a.options.episode.assets.opening.clone()
+            media.path = path
+            a.timeline.sounds.push(.{ role: .VoiceOver, out: .{ start: 0, end: 48 }, decision: .None,
+                source: .File { media, start: 0 } })
+        }
+        let peers = Vec.new_linear<Peer>()
+        defer Vec.drain_with(move peers) { move peer => close_peer(move peer) }
+        for i in 0..32 {
+            let q: Vec<(str, str)> = [("path", "/line-$i.wav")]
+            let .Later(key) = preview(mut a, "/api/peaks/file", q.view_of())? else {
+                assert false;
+                return
+            }
+            peers.push(watcher(key))
+        }
+        let last: Vec<(str, str)> = [("path", "/line-32.wav")]
+        let why = try {
+            let _ = preview(mut a, "/api/peaks/file", last.view_of())?;
+            problem("not refused")
+        } catch {
+            Failure { status, message, .. } => reject(status, message),
+            _ => ?
+        }
+        assert why.status == 503 && why.message.contains("32 files are waiting")
+        let first: Vec<(str, str)> = [("path", "/line-0.wav")]
+        let .Later(shared) = preview(mut a, "/api/peaks/file", first.view_of())? else {
+            assert false;
+            return
+        }
+        peers.push(watcher(shared))
+        assert a.waiting.len() == 32
+        for i in 0..33 {
+            let key = next_key(mut a, mut peers)
+            assert key.ends_with("/line-$i.wav")
+            assert next_key(mut a, mut peers) == ""
+            finish(mut a, mut peers, .{ key, result: .Ok(json(i)) })
+            if i == 0 {
+                let .Later(retry) = preview(mut a, "/api/peaks/file", last.view_of())? else {
+                    assert false;
+                    return
+                }
+                peers.push(watcher(retry))
+            }
+        }
+        assert a.waiting.is_empty() && peers.len() == 34
+        for p in peers { assert p.answered }
+    }
+}

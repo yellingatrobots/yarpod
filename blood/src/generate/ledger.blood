@@ -1,0 +1,95 @@
+namespace yarpod.generate
+
+pub const CREDITS_PER_USD: f64 = 211.0
+pub const CEILING_USD_DEFAULT: f64 = 30.0
+@derive(std.Json) @std.Json(tag: "op", rename_all: "camelCase")
+pub enum LedgerEntry { Reserve { id: str, credits: f64 }, Release { id: str, reason: str } }
+// Use whole hundredths like the reference. Reconstruct the high water mark
+// from the ids too: a release must not make an old number available again.
+pub struct Ledger {
+    priv ceiling: f64, priv total: f64 = 0.0, priv active: Map<str, f64>, priv reservations: u64 = 0,
+}
+priv fn hundredths(x: f64) -> f64 { (x * 100.0 - 0.000001).ceil() }
+priv fn fixed(x: f64) -> str {
+    let n = x.to_u64()
+    "${n/100}.${n/10%10}${n%10}"
+}
+pub fn Ledger.new(ceiling: f64, entries: Vec<LedgerEntry>) -> Ledger fails { Failure } {
+    if !ceiling.is_finite() || ceiling <= 0.0 { fail problem("assertion failed: the ceiling is positive") }
+    let l = Ledger { ceiling: (ceiling * 100.0 + 0.000001).floor(), active: Map.new<str, f64>() }
+    for e in entries { apply_entry(mut l, e)? }
+    l
+}
+pub fn Ledger.ceiling_credits(l: Ledger) -> f64 { l.ceiling / 100.0 }
+pub fn Ledger.total_credits(l: Ledger) -> f64 { l.total / 100.0 }
+pub fn Ledger.remaining_credits(l: Ledger) -> f64 { std.num.max(0.0, l.ceiling - l.total) / 100.0 }
+priv fn apply_entry(mut l: Ledger, e: LedgerEntry) fails { Failure } {
+    match e {
+        .Reserve { id, credits } => {
+            if l.active.contains(id) { fail problem("ledger: $id is reserved twice") }
+            let n = hundredths(credits)
+            l.active.insert(id.clone(), n)
+            l.total += n
+            let s = id.trim()
+            let start = if s.starts_with("+") { 1u64 } else { 0u64 }
+            let i = start
+            while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+            l.reservations = std.num.max(l.reservations + 1, std.num.parse_u64(s[start..i]) ?? 0)
+        },
+        .Release { id, .. } => {
+            let .Some(n) = l.active.remove(id) else { fail problem("ledger: $id is released, not reserved") }
+            l.total -= n
+        },
+    }
+}
+// The durable callback must succeed before a submission can begin.
+pub fn Ledger.reserve(mut l: Ledger, label: str, credits: f64, record: LedgerEntry -> Result<(), Failure>) -> str
+    fails { Failure } {
+    if !credits.is_finite() || credits <= 0.0 { fail problem("assertion failed: a reservation is a positive amount") }
+    let n = hundredths(credits)
+    if l.total + n > l.ceiling {
+        fail Failure { error: "CeilingError",
+            message: "refused: $label needs ${fixed(n)} credits, and ${fixed(l.total)} of the ceiling of ${fixed(l.ceiling)} are already reserved. Nothing was sent." }
+    }
+    if l.reservations == std.u64.MAX { fail problem("ledger: no reservation numbers left") }
+    let id = "${l.reservations+1}:$label"
+    let e = LedgerEntry.Reserve { id: id.clone(), credits: n / 100.0 }
+    record(e)?
+    apply_entry(mut l, e)?
+    id
+}
+pub fn Ledger.release(mut l: Ledger, id: str, reason: str, record: LedgerEntry -> Result<(), Failure>)
+    fails { Failure } {
+    if !l.active.contains(id) { fail problem("assertion failed: reservation $id stands") }
+    let e = LedgerEntry.Release { id: id.clone(), reason: reason.clone() }
+    record(e)?
+    apply_entry(mut l, e)?
+}
+priv fn parse_entry(line: str, at: str) -> LedgerEntry fails { Failure } {
+    let v = try { std.json.Value.parse(line)? } catch {
+        std.json.Bad { .. } => fail problem("$at is not JSON; refusing to guess the total")
+    }
+    if !v.is_object() && !v.is_array() { fail problem("$at is not an entry") }
+    let .Some(.Str(id)) = v.get_view("id") else { fail problem("$at has no id") }
+    match text(v, "op") {
+        "reserve" => {
+            let credits = field(v, "credits").as_f64() ?? 0.0
+            if credits <= 0.0 || !credits.is_finite() { fail problem("$at reserves an amount that is not positive") }
+            .Reserve { id: id.clone(), credits }
+        },
+        "release" => .Release { id: id.clone(), reason: string_of(v, "reason") },
+        _ => fail problem("$at has an unknown op"),
+    }
+}
+pub fn read_entries(path: str) -> Vec<LedgerEntry> needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return [],
+        _ => ?
+    }
+    let lines = std.text.from_utf8_lossy(bytes).split("\n")
+    let entries: Vec<LedgerEntry> = []
+    for i in 0..lines.len() {
+        if lines[i].trim() != "" { entries.push(parse_entry(lines[i], "ledger $path line ${i+1}")?) }
+    }
+    entries
+}

@@ -1,0 +1,18 @@
+namespace yarpod.core
+
+test "neighbouring legs cannot take the same frame"(seed: u64, mut t: std.Tape) {
+    let n = t.pick(1000).to_i64()
+    let asks = Gap { after: t.pick(1000).to_i64(), before: t.pick(1000).to_i64() }
+    let got = share_gap(n, asks)
+    assert got.after + got.before == std.num.min(n, asks.after + asks.before)
+    assert got.after <= asks.after && got.before <= asks.before
+}
+
+test "a wave of joins can reach a mute earlier in the list" {
+    let left = Mute { base: Base { id: "left" }, host: .Ian, range: range(0, 3) }
+    let mid = Mute { base: Base { id: "middle" }, host: .Ian, range: range(3, 5) }
+    let right = Mute { base: Base { id: "right" }, host: .Ian, range: range(5, 6) }
+    let joined = joined_mute([.Mute(left), .Mute(mid)], right)
+    assert joined.gone[0] == "middle" && joined.gone[1] == "left"
+    assert joined.mute is .Mute(m) && m.range == range(0, 6)
+}

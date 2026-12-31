@@ -1,0 +1,140 @@
+namespace yarpod.assist
+
+// Learn's explicit acceptance edits the standing source document, never a
+// generated constant. A standalone executable has the embedded default.
+pub fn proposer_path() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let binary = std.sys.Process.self_path()?
+    let out = std.path.parent(binary) ?? ""
+    let blood = std.path.parent(out) ?? ""
+    join(blood, "assets/instructions/proposer.md")
+}
+priv fn standing_instructions() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = proposer_path()?
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return PROPOSER,
+        _ => ?
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+priv fn load(folder: str, supplied: Vec<yarpod.core.Episode>, index: u64) -> yarpod.core.Episode
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError } {
+    if index < supplied.len() { return supplied[index].clone() }
+    let dir = absolute(folder)?
+    try { yarpod.ingest.load_episode(dir, .None)? } catch {
+        yarpod.ingest.Failure { error, message } => fail Failure { error, message },
+        _ => ?,
+    }
+}
+priv fn list(mut rows: Vec<str>, prefix: str, items: Vec<str>) fails { Failure } {
+    if items.is_empty() {
+        rows.push("$prefix- none");
+        return
+    }
+    for item in items {
+        let one = plain_text(item)?.replace("\n", " ")
+        rows.push("$prefix- $one")
+    }
+}
+priv fn replay_lines(mut rows: Vec<str>, earlier: yarpod.core.Episode, opts: Options, current: str, next: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.tasks.Tasks }
+    fails { Failure } {
+    let state = read_state(join(earlier.dir, "yarpod"), earlier)?
+    let prior: Option<str> = if state.applied.is_some() { applied_proposal(state)?.runner } else { .None }
+    let default = if prior is .Some(name) && is_runner_choice(name) { name.clone() } else { "claude" }
+    let runner = opts.runner.clone() ?? default
+    let result = replay(earlier, state.decisions, next, .Some(runner.clone()), .Some(current.clone()))?
+    rows.push("Replay on episode ${yarpod.js.number(earlier.number)} ($runner)")
+    rows.push("  before:")
+    for row in score_lines(result.before)? { rows.push("    $row") }
+    rows.push("  after:")
+    for row in score_lines(result.after)? { rows.push("    $row") }
+    rows.push("  the starting point would change:")
+    list(mut rows, "  ", result.changes)?
+    rows.push("")
+}
+priv fn learn(episode: yarpod.core.Episode, opts: Options, supplied: Vec<yarpod.core.Episode>,
+    target: Option<str>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError } {
+    let dir = join(episode.dir, "yarpod")
+    let state = read_state(dir, episode)?
+    let corrections = corrections_of(state, episode)?
+    let notes = notes_of(state)
+    let source = if state.applied is .Some(n) { "Applied proposal: $n" } else {
+        "Applied proposal guessed from decision ids; no proposal-applied event." }
+    let rows: Vec<str> = [source, "Corrections"]
+    let items = corrections.map { c => c.text.clone() }
+    list(mut rows, "", items)?
+    rows.append_cloned(["", "Notes"])
+    list(mut rows, "", notes)?
+    if corrections.is_empty() && notes.is_empty() {
+        rows.append_cloned(["", "Nothing to learn from."])
+        return std.text.join(rows, "\n")
+    }
+    let current = if target is .Some(path) { read_file(path)? } else { standing_instructions()? }
+    let lesson = draft_lesson(corrections, notes, current, opts.runner)?
+    rows.append_cloned(["", "Reasons"])
+    list(mut rows, "", lesson.reasons)?
+    rows.push("")
+    if lesson.diff.is_empty() {
+        rows.push("No edit to the instructions is proposed.")
+        return std.text.join(rows, "\n")
+    }
+    rows.push(lesson.diff.clone())
+    for i in 0..opts.replays.len() {
+        let earlier = load(opts.replays[i], supplied, i + 1)?
+        replay_lines(mut rows, earlier, opts, current, lesson.instructions)?
+    }
+    let review = Review { base: current, draft: lesson.instructions.clone() }
+    let path = save_draft(join(dir, "lessons"), review)?
+    rows.append_cloned(["Draft: $path", "To install this draft, run learn --accept <draft file>."])
+    std.text.join(rows, "\n")
+}
+pub fn main(args: Vec<str>, supplied: Vec<yarpod.core.Episode>, target: Option<str>, validate: bool) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc, std.tasks.Tasks }
+    fails { Failure, std.sys.IoError } {
+    let opts = validated(args)?
+    if opts.accept is .Some(draft) {
+        let path = target.clone() ?? proposer_path()?
+        accept_draft(draft, path)?
+        return "Wrote $path"
+    }
+    let command = opts.positionals[0]
+    let folder = opts.positionals[1]
+    if command == "enhance" {
+        let options = EnhanceOptions { runner: opts.runner.clone() }
+        return enhance(opts.positionals[2], folder, options)?.text
+    }
+    let episode = load(folder, supplied, 0)?
+    if command == "learn" { return learn(episode, opts, supplied, target)? }
+    if command == "setup" {
+        let saved = read_decisions(join(episode.dir, "yarpod"), episode)?
+        let setup = setup_for(episode, saved.decisions, opts.positionals[2], opts.runner)?
+        let rows: Vec<str> = [setup.topic.clone()]
+        for bullet in setup.bullets { rows.push("- $bullet") }
+        return std.text.join(rows, "\n")
+    }
+    let options = ProposeOptions { runner: opts.runner.clone(), note: opts.note.clone() }
+    let proposal = propose(episode, options, validate)?
+    let path = save_proposal(episode.dir, json(proposal))?
+    "${table(proposal.decisions)?}\nSaved $path"
+}
+pub fn cli() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Env, std.os.Libc,
+    std.sys.Stdio, std.tasks.Tasks } {
+    let args = std.os.args()
+    try {
+        let shown = main(args[1..args.len()].to_vec(), [], .None, true)?
+        std.sys.Stdio.write_out("$shown\n")?
+        0
+    } catch {
+        Failure { message, .. } => {
+            std.sys.Stdio.eprintln(message);
+            1
+        },
+        e => {
+            std.sys.Stdio.eprintln(io_problem(e, "open").message);
+            1
+        },
+    }
+}

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Run a judge beside an unmodified, private copy of the last Node program.
+# Neither the flake build nor the installed editor needs the Git history.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+root=$PWD
+commit=22b8daa8df97e4cdcd79c8bf3ad75c0a0cdc464f
+mkdir -p .cache blood/out
+work=$(mktemp -d "$root/.cache/22b8daa.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+# Cache only the pristine archive. Publish it atomically; simultaneous runs
+# can never see a partial tar or share writable tests, homes or state.
+archive="$root/.cache/$commit.tar"
+if [[ ! -s $archive ]]; then
+  git archive --format=tar "$commit" src test package.json vitest.config.ts tsconfig.json \
+    .oxlintrc.json .prettierrc.json .prettierignore .gitignore >"$work/original.tar"
+  mv "$work/original.tar" "$archive"
+fi
+[[ $(git get-tar-commit-id <"$archive") == "$commit" ]] || { echo "wrong reference archive: $archive" >&2; exit 1; }
+tar -xf "$archive" -C "$work"
+# Keep relative imports and subprocess paths intact. Node cannot strip types
+# under node_modules; only the stand-in programs and their scratch live there.
+mkdir -p "$work/blood/judge" "$work/node_modules"
+cp blood/judge/*.ts "$work/blood/judge/"
+for path in out src ui web assets; do ln -s "$root/blood/$path" "$work/blood/$path"; done
+export PATH="$root/node_modules/.bin:$PATH"
+export TMPDIR="$work/node_modules"
+cd "$work"
+
+adapter() {
+  local module=$1
+  shift
+  vitest run --config "blood/judge/vitest-$module.ts" "test/$module" "$@"
+}
+case ${1:?usage: blood/judge/run NAME [arguments] | adapters [MODULE] | reference | browser} in
+  reference)
+    # Use the already-installed tools. Invoking pnpm in the snapshot would
+    # trigger a second install; the parent ignores .cache, not its contents.
+    tsc --noEmit
+    shopt -s globstar
+    oxlint --type-aware --deny-warnings src/**/*.ts test/**/*.ts
+    prettier --check .
+    vitest run ;;
+  adapters)
+    if (( $# > 1 )); then adapter "${@:2}"; else
+      for module in core ingest render assist generate server ui; do adapter "$module"; done
+      YARPOD_WASM=1 adapter core
+    fi ;;
+  browser)
+    cd blood
+    for flag in '' gestures reconnect voice collection framing positions commands movies damaged \
+      alter races lists desk mic adopt counts trim sting notes proposals uncut art-counts filings local; do
+      node judge/ui.ts --record ${flag:+"--$flag"}
+      node judge/ui.ts ${flag:+"--$flag"}
+    done ;;
+  *) cd blood; node "judge/${1%.ts}.ts" "${@:2}" ;;
+esac

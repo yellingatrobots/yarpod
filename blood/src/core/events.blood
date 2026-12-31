@@ -1,0 +1,201 @@
+namespace yarpod.core
+
+// ADR 0006. Keep the unrecognised fields: raw decisions acquire their current
+// shape only after replay. Even an old change superseded by a start is checked.
+@derive(Show) pub struct EventError { pub message: str }
+@derive(std.Json) pub struct StoredEvent {
+    @std.Json(rename: "type") pub kind: str,
+    pub fields: std.json.Value,
+    pub line: u64,
+}
+@derive(std.Json) pub struct EventsRead { pub events: Vec<StoredEvent>, pub unfinished: str }
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct LogText { pub text: str, pub whole: u64, pub rest: str, pub rest_is_event: bool }
+@derive(std.Json) @std.Json(tag: "op", rename_all: "camelCase")
+pub enum DecisionOp { Put { decision: std.json.Value }, Remove { id: str } }
+@derive(std.Json) pub struct DecisionsProjection { pub revision: i64, pub decisions: Vec<std.json.Value> }
+pub struct Change { pub revision: i64, pub ops: Vec<DecisionOp> }
+pub const START: str = "episode-started"
+pub const CHANGE: str = "change"
+
+pub fn decode_log(bytes: [u8]) -> LogText fails { EventError } {
+    let whole = bytes.len
+    while whole > 0 && bytes[whole - 1] != 10 { whole -= 1 }
+    let text = try { std.text.from_utf8_slice(bytes[0..whole])? } catch {
+        std.Malformed { .. } => fail EventError { message: "a line is not UTF-8 text" }
+    }
+    let tail = bytes[whole..bytes.len]
+    let rest = try { std.text.from_utf8_slice(tail)? } catch {
+        std.Malformed { .. } => {
+            // TextDecoder's replacement mode strips an initial BOM.
+            let start = if tail.len >= 3 && tail[0] == 239 && tail[1] == 187 && tail[2] == 191 { 3u64 } else { 0u64 }
+            return LogText { text, whole, rest: std.text.from_utf8_lossy(tail[start..tail.len]), rest_is_event: false }
+        }
+    }
+    let rest_is_event = try { read_events("$rest\n")?.events.len() == 1 } catch {
+        EventError { .. } => false
+    }
+    LogText { text, whole, rest, rest_is_event }
+}
+
+pub fn read_events(text: str) -> EventsRead fails { EventError } {
+    let lines = std.text.split_views(text, "\n")
+    let last = lines.len() - 1
+    let events: Vec<StoredEvent> = []
+    for i in 0..last {
+        let line = i + 1
+        let content = lines[i]
+        if trimmed(content).is_empty() { continue }
+        let fields = try { std.json.Value.parse(content)? } catch {
+            std.json.Bad { .. } => fail EventError { message: "line $line is not JSON" }
+        }
+        let .Some(kind) = string_field(fields, "type") else {
+            fail EventError { message: "line $line is not an event: it has no type" }
+        }
+        events.push(StoredEvent { kind, fields, line })
+    }
+    EventsRead { events, unfinished: lines[last].to_owned() }
+}
+
+priv fn event_id(v: std.json.Value, path: str) -> str fails { EventError } {
+    if !v.is_object() { fail EventError { message: "$path is not an object" } }
+    let id = string_field(v, "id") ?? ""
+    if id.is_empty() { fail EventError { message: "$path.id is not a non-empty string" } }
+    id
+}
+
+pub fn parse_op(v: std.json.Value, path: str) -> DecisionOp fails { EventError } {
+    if !v.is_object() { fail EventError { message: "$path is not an object" } }
+    let op = string_field(v, "op") ?? ""
+    if op == "put" {
+        let decision = field(v, "decision")
+        let _ = event_id(decision, "$path.decision")?
+        return .Put(decision)
+    }
+    if op == "remove" { return .Remove(event_id(v, path)?) }
+    fail EventError { message: "$path.op is neither \"put\" nor \"remove\"" }
+}
+
+priv fn raw_id(v: std.json.Value) -> str {
+    let .Some(id) = string_field(v, "id") else {
+        assert false;
+        return ""
+    }
+    id
+}
+
+pub fn apply_ops(decisions: Vec<std.json.Value>, ops: Vec<DecisionOp>) -> Vec<std.json.Value> fails { EventError } {
+    let result = decisions.clone()
+    for op in ops {
+        let id = match op {
+            .Put(d) => raw_id(d),
+            .Remove(key) => key.clone()
+        }
+        let index = result.find_index { d => raw_id(d) == id }
+        match op {
+            .Put(d) => {
+                if index is .Some(i) { result[i] = d.clone() } else { result.push(d.clone()) }
+            },
+            .Remove(_) => {
+                let .Some(i) = index else { fail EventError { message: "no decision with id ${std.json.encode(id)}" } }
+                let removed = result.try_remove(i)
+                assert removed.is_some()
+            },
+        }
+    }
+    result
+}
+
+priv fn revision_of(fields: std.json.Value) -> i64 fails { EventError } {
+    let n = integer(field(fields, "revision")) ?? -1
+    if n < 0 || n > 9007199254740991 { fail EventError { message: "its revision is not a whole number" } }
+    n
+}
+
+pub fn start_of(e: StoredEvent) -> DecisionsProjection fails { EventError } {
+    let revision = revision_of(e.fields)?
+    let .Some(.List(items)) = e.fields
+        .get_view("decisions") else { fail EventError { message: "its decisions are not a list" } }
+    let decisions: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        let _ = event_id(items.get(i), "decisions[$i]")?
+        decisions.push(items.get(i).clone())
+    }
+    DecisionsProjection { revision, decisions }
+}
+
+pub fn change_of(e: StoredEvent) -> Change fails { EventError } {
+    let revision = revision_of(e.fields)?
+    let .Some(.List(items)) = e.fields.get_view("ops") else { fail EventError { message: "its ops are not a list" } }
+    let ops: Vec<DecisionOp> = []
+    for i in 0..items.len() { ops.push(parse_op(items.get(i), "ops[$i]")?) }
+    Change { revision, ops }
+}
+
+pub fn has_start(events: [StoredEvent]) -> bool {
+    for e in events { if e.kind == START { return true } }
+    false
+}
+
+pub fn replay_events(events: [StoredEvent], apply: StoredEvent -> Result<(), EventError>) fails { EventError } {
+    for e in events {
+        if apply(e) is .Err(err) { fail EventError { message: "line ${e.line} (${e.kind}): ${err.message}" } }
+    }
+}
+
+pub fn project_decisions(events: [StoredEvent], defaults: Vec<std.json.Value>) -> Option<DecisionsProjection>
+    fails { EventError } {
+    let started = has_start(events)
+    let current: Option<DecisionsProjection> = .None
+    let before: Option<DecisionsProjection> = .None
+    replay_events(events) { e => try {
+            if e.kind == START {
+                if current.is_some() { fail EventError { message: "the episode has already started" } }
+                current = .Some(start_of(e)?)
+            } else if e.kind == CHANGE {
+                let change = change_of(e)?
+                if !started || current.is_some() {
+                    let last = std.mem.replace(mut current, .None) ?? DecisionsProjection { revision: 0,
+                        decisions: defaults.clone() }
+                    let revision = change.revision
+                    // A legacy failed save could leave two changes with the same revision.
+                    let repeated = !started && before.is_some() && revision == last.revision
+                    let previous = last.revision
+                    let base = if repeated { std.mem.replace(mut before, .None) ?? last } else { last }
+                    if revision != base.revision + 1 {
+                        fail EventError { message: "revision $revision does not follow $previous" }
+                    }
+                    let decisions = apply_ops(base.decisions, change.ops)?
+                    before = .Some(base)
+                    current = .Some(DecisionsProjection { revision, decisions })
+                }
+            }
+        } }?
+    current
+}
+
+pub fn project_decisions_at(events: [StoredEvent], defaults: Vec<std.json.Value>,
+    revision: i64) -> Option<DecisionsProjection> fails { EventError } {
+    for n in 0..events.len {
+        let i = events.len - n - 1
+        let e = events[i]
+        if (e.kind == CHANGE || e.kind == START) && integer(field(e.fields, "revision")) == .Some(revision) {
+            return project_decisions(events[0..i + 1], defaults)?
+        }
+    }
+    if revision == 0 { .Some(DecisionsProjection { revision, decisions: defaults.clone() }) } else { .None }
+}
+
+pub fn count_events(events: [StoredEvent]) -> Vec<(str, u64)> {
+    let counts = Map.new<str, u64>()
+    for e in events {
+        let n = counts.get(e.kind) ?? 0
+        counts.insert(e.kind.clone(), n + 1)
+    }
+    let pairs: Vec<(str, u64)> = []
+    counts.for_each { k, v => pairs.push((k.clone(), v)) }
+    pairs.sort_by { a, b =>
+        if a.1 != b.1 { b.1.cmp(a.1) } else { std.slice.cmp(code_units(a.0), code_units(b.0)) }
+    }
+    pairs
+}

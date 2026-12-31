@@ -1,0 +1,198 @@
+namespace editor
+
+// The projection only changes on an accepted command or a later SSE revision.
+// Keep the order and spelling of fields on the wire, including a new mute
+// whose id is allocated before the kind and the remainder of its base.
+enum Op { Put(yarpod.core.Decision), Remove(str) }
+struct Pending { selected: str = "", last: str = "", notice: str = "", selections: u64 = 0, restore: bool = false }
+@derive(std.Json) struct HistoryResult { state: State, label: str, decision: Option<str>, kept: Vec<str> }
+fn put_json(d: yarpod.core.Decision) -> str {
+    if d is .Art(art) {
+        return "{\"id\":\"art\",\"kind\":\"art\",\"origin\":${std.json.encode(art.base.origin)},\"reason\":${quoted(art.base.reason)},\"coverPrompt\":${quoted(art.cover_prompt)},\"thumbnailPrompt\":${quoted(art.thumbnail_prompt)}}"
+    }
+    if d is .Mute(m) {
+        return "{\"id\":${quoted(m.base.id)},\"kind\":\"mute\",\"origin\":${std.json.encode(m.base.origin)},\"reason\":${quoted(m.base.reason)},\"host\":${std.json.encode(m.host)},\"range\":${std.json.encode(m.range)}}"
+    }
+    let body = match d {
+        .Show(x) => yarpod.js.stringify(x),
+        .ColdOpen(x) => yarpod.js.stringify(x),
+        .Segment(x) => yarpod.js.stringify(x),
+        .Opening(x) => yarpod.js.stringify(x),
+        .Closing(x) => yarpod.js.stringify(x),
+        .Cut(x) => yarpod.js.stringify(x),
+        .Picture(x) => yarpod.js.stringify(x),
+        .Art(x) => yarpod.js.stringify(x),
+        .Notes(x) => yarpod.js.stringify(x),
+        .Mute(_) => {
+            assert false;
+            return ""
+        },
+    }
+    let base = yarpod.js.stringify(d.base().to_owned())
+    let at = base.len() - 1
+    assert body.starts_with(base[0..at])
+    "${body[0..at]},\"kind\":\"${d.kind()}\"${body[at..body.len()]}"
+}
+fn op_json(op: Op) -> str {
+    match op {
+        .Put(d) => "{\"op\":\"put\",\"decision\":${put_json(d)}}",
+        .Remove(id) => "{\"op\":\"remove\",\"id\":${quoted(id)}}",
+    }
+}
+fn recording(s: State) -> Vec<yarpod.core.Span> {
+    let spans: Vec<yarpod.core.Span> = []
+    for p in s.episode.parts { for share in p.shares { for active in share.active {
+                if active.length() < yarpod.core.SHARE_FRAMES_MIN { continue }
+                let global = yarpod.core.range(active.start + p.offset, active.end + p.offset)
+                if global.intersect(yarpod.core.range(p.offset, p.offset + p.frames)) is .Some(r) {
+                    spans.push(.{ range: r, layout: yarpod.core.plain_share(share.id), decision: .None })
+                }
+            } } }
+    yarpod.core.recorded_spans(s.episode.frames, move spans)
+}
+fn updated(mut ds: Vec<yarpod.core.Decision>, op: Op) {
+    match op {
+        .Remove(id) => ds.retain { d => d.id() != id },
+        .Put(d) => if ds.find_index({ x => x.id() == d.id() }) is .Some(i) { ds[i] = d.clone() } else { ds.push(d
+                .clone()) },
+    }
+}
+fn picture_ops(changes: yarpod.core.PictureChanges) -> Vec<Op> {
+    let result: Vec<Op> = []
+    for id in changes.gone { result.push(.Remove(id.clone())) }
+    for d in changes.changed { result.push(.Put(d.clone())) }
+    result
+}
+fn with_pictures(s: State, ops: [Op]) -> Vec<str> {
+    let after = s.decisions.clone()
+    for op in ops { updated(mut after, op) }
+    let changes = yarpod.core.pictures_with(s.decisions, after, { => recording(s) })
+    let all = picture_ops(changes).map { op => op_json(op) }
+    for op in ops { all.push(op_json(op)) }
+    all
+}
+fn cut_ops(s: State, asked: yarpod.core.Cut) -> Vec<Op> {
+    let joined = yarpod.core.joined_cut(s.decisions, asked)
+    let .Cut(cut) = joined.cut else {
+        assert false;
+        return []
+    }
+    let rest = s.decisions.filter { d => !joined.gone.contains(d.id().to_owned()) }
+    let before: Option<yarpod.core.Range> = if s
+        .decision(cut.base.id) is .Some(.Cut(was)) { .Some(was.range) } else { Option<yarpod.core.Range>.None }
+    let moved = yarpod.core.segments_around(rest, cut, before)
+    let ops: Vec<Op> = []
+    for id in joined.gone { ops.push(.Remove(id.clone())) }
+    for d in moved { ops.push(.Put(d.clone())) }
+    ops.push(.Put(joined.cut.clone()));
+    ops
+}
+fn Editor.commit(mut a: Editor, s: State, mut asks: Vec<web.Ask>, ops: Vec<Op>, select: str = "", notice: str = "",
+    restore: bool = false) {
+    if a.saving {
+        a.notify(mut asks, "Still saving. Try this edit again.");
+        return
+    }
+    if ops.is_empty() { return }
+    let last = if ops[ops.len() - 1] is .Put(d) { d.id().to_owned() } else { "" }
+    a.pending = Pending { last, selected: select.clone(), notice: notice.clone(), selections: a.at.selections, restore }
+    a.saving = true
+    let body = "{\"revision\":${s.revision},\"ops\":[${std.text.join(with_pictures(s,ops),",")}]}"
+    request(mut asks, "/api/decisions", "saved", body)
+}
+fn Editor.history(mut a: Editor, s: State, mut asks: Vec<web.Ask>, direction: str) {
+    if a.saving {
+        a.history_wait = direction.clone();
+        return
+    }
+    if a.draft.is_some() || a.voice.draft.is_some() || a.sting.draft.is_some() || a.framing.pending.is_some() {
+        a.release_trim("", mut asks);
+        a.framing.pan = .None;
+        a.framing.release(mut asks)
+        a.send_trim(s, mut asks)
+        if !a.saving && a.voice_edit(s, mut asks) is .Some(edit) { a.commit(s, mut asks, [.Put(edit)]) }
+        if !a.saving { a.send_sting(s, mut asks) }
+        if !a.saving && a.share_edit(s, mut asks) is .Some(edit) { a.commit(s, mut asks, [.Put(edit)]) }
+        if a.saving { a.history_wait = direction.clone() }
+        return
+    }
+    a.saving = true;
+    a.pending = Pending { selections: a.at.selections }
+    request(mut asks, "/api/$direction", direction, "{\"revision\":${s.revision}}")
+}
+fn Editor.apply(mut a: Editor, move next: State, mut asks: Vec<web.Ask>, select: str, own: bool) {
+    if a.state is .Some(current) && next.revision <= current.revision { return }
+    if a.state.take() is .Some(old) {
+        if !own {
+            a.refresh_lists(mut asks);
+            get(mut asks, "jobs")
+        }
+        let previous = a.current.clone()
+        if a.automatic || a.viewport.span == old.timeline.frames.to_f64() { a.viewport = fit(next.timeline.frames) }
+        else { a.viewport = a.viewport.reveal(next.timeline.frames, a.player.out) }
+        a.slots.microphone = a.voice.selected.clone()
+        if select != "" { a.current = select.clone() }
+        if next.decision(a.current).is_none() { a.current = next.decisions[ordered(next)[0]].id().to_owned() }
+        if a.place.take() is .Some(p) {
+            if a.automatic { a.viewport = automatic_view(next, a.current, p.preferences) }
+            let kept = previous == a.current
+            a.revise(old, next, p, kept, mut asks)
+            a.place = .Some(move p)
+        }
+    }
+    a.state = .Some(move next)
+    if a.started {
+        if a.place is .Some(p) && a.state is .Some(s) { a.art = art_form(p.preferences, a.slots.variety, s, a.gallery) }
+        a.redraw(mut asks, true)
+    }
+}
+fn Editor.accept(mut a: Editor, e: web.Event, mut asks: Vec<web.Ask>) fails { Problem } {
+    a.saving = false
+    if !e.ok {
+        a.history_wait = "";
+        a.notify(mut asks, e.value);
+        get(mut asks, "state");
+        return
+    }
+    let pending = a.pending.clone();
+    let own = e.msg == "saved"
+    let next = if own { decode<State>(e.value)? } else {
+        let answer = decode<HistoryResult>(e.value)?
+        pending.selected = answer.decision.clone() ?? "";
+        pending.last = pending.selected.clone()
+        let verb = if e.msg == "undo" { "Undone" } else { "Done again" }
+        let stays = if answer.kept
+            .is_empty() { "" } else { ". ${std.text.join(answer.kept,", ")} stays: something was made for it since" }
+        pending.notice = "$verb: ${answer.label}$stays"
+        answer.state
+    }
+    let .Some(p) = a.place.take() else {
+        assert false;
+        return
+    }
+    if pending.last != "" {
+        a.at.changed(mut p, mut asks, pending.selections, pending.last, a.current, pending.restore)
+    }
+    if own && pending.selected != "" {
+        a.mark(mut p, mut asks, .None)
+        if p.open.page == .Watch && p.open.script {
+            p.open.script = false;
+            a.at.step(mut asks, "view", std.json.encode(p.open))
+        }
+    }
+    a.place = .Some(move p)
+    a.apply(move next, mut asks, pending.selected, own)
+    if pending.notice != "" { a.notify(mut asks, pending.notice) }
+    if a.state is .Some(s) && a.announced > s.revision { get(mut asks, "state") }
+    if a.history_wait != "" { asks.push(.After { ms: 0, then: "history-wait" }) }
+    else if !a.creating.is_empty() && a.creating[0].ids.len() == a.creating[0].count { a.allocated(mut asks, "") }
+}
+fn Editor.live(mut a: Editor, mut asks: Vec<web.Ask>, v: std.json.Value) {
+    if string(v, "type") == "state" && a.connection.revision(integer(v, "revision")) is .Some(rev) {
+        a.announced_revision(mut asks, rev)
+    }
+}
+fn Editor.announced_revision(mut a: Editor, mut asks: Vec<web.Ask>, rev: i64) {
+    a.announced = std.num.max(a.announced, rev)
+    if !a.saving && a.state is .Some(s) && s.revision < rev { get(mut asks, "state") }
+}

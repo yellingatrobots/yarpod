@@ -1,0 +1,195 @@
+namespace yarpod.ingest
+
+@derive(std.Json) @std.Json(rename_all: "camelCase") pub struct CachePaths { pub in_folder: str, pub in_cache: str }
+priv fn hash(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }
+pub fn cache_paths_of(dir: str, home: str) -> CachePaths {
+    let name = hash(dir)
+    .{ in_folder: join(dir, "yarpod/episode.json"), in_cache: join(home,
+            "yarpod/${base(dir)}-${name[0..16]}/episode.json") }
+}
+priv fn fact(f: ListedFile) -> str fails { Failure } {
+    let .Some(ms) = f.mtime_ms else { fail problem("${f.path}: no modification time") }
+    "[${std.json.encode(f.path)},${f.size},${yarpod.js.number(ms)}]"
+}
+pub fn cache_key_of(folder: str, files: Vec<ListedFile>) -> str fails { Failure } {
+    if !folder
+        .starts_with("/") { fail problem(
+            "assertion failed: the cache key needs the folder's absolute path, not $folder") }
+    let ordered = files.clone()
+    ordered.sort_by { a, b => std.slice.cmp(yarpod.js.units(a.path), yarpod.js.units(b.path)) }
+    let facts: Vec<str> = []
+    for f in ordered { facts.push(fact(f)?) }
+    let list = std.text.join(facts, ",")
+    hash("[6,${std.json.encode(folder)},[$list]]")
+}
+// The v6 cache predates core's parser. A malformed cache is a miss;
+// a structurally valid episode that violates the show's rules still fails
+// at the core boundary. Keep the two checks separate.
+priv fn invalid(what: str) -> Failure { problem("cached episode: $what") }
+priv fn cached_frame(x: std.json.Value, what: str) -> i64 fails { Failure } {
+    if !yarpod.core.is_frame(x) { fail invalid("$what is not a frame") }
+    (x.as_f64() ?? 0.0).to_i64()
+}
+priv fn cached_text(x: std.json.Value, key: str, what: str) -> str fails { Failure } {
+    let .Some(.Str(s)) = x.get_view(key) else { fail invalid("$what.$key is not text") }
+    s.clone()
+}
+priv fn cached_time(x: std.json.Value, key: str, what: str) -> f64 fails { Failure } {
+    let .Some(n) = field(x, key).as_f64() else { fail invalid("$what.$key is not a time") }
+    n
+}
+priv fn cached_list(x: std.json.Value, key: str, what: str) -> [std.json.Value] fails { Failure } {
+    let .Some(value) = x.get_view(key) else { fail invalid("$what is not a list") }
+    let .List(items) = value else { fail invalid("$what is not a list") }
+    items.view_of()
+}
+priv fn cached_ranges(x: std.json.Value, key: str, what: str) -> Vec<yarpod.core.Range> fails { Failure } {
+    let items = cached_list(x, key, "$what.$key")?
+    let ranges: Vec<yarpod.core.Range> = []
+    for i in 0..items.len {
+        let at = "$what.$key[$i]"
+        let value = items[i]
+        if !value.is_object() { fail invalid("$at is not a range") }
+        let start = cached_frame(field(value, "start"), "$at.start")?
+        let end = cached_frame(field(value, "end"), "$at.end")?
+        if start > end { fail invalid("$at ends before it starts") }
+        ranges.push(yarpod.core.range(start, end))
+    }
+    ranges
+}
+priv fn cached_media(x: std.json.Value, what: str) -> yarpod.core.Media fails { Failure } {
+    if !x.is_object() { fail invalid("$what is not a media file") }
+    let .Some(has_video) = field(x, "hasVideo").as_bool() else { fail invalid("$what.hasVideo is not yes or no") }
+    let .Some(has_audio) = field(x, "hasAudio").as_bool() else { fail invalid("$what.hasAudio is not yes or no") }
+    let path = cached_text(x, "path", what)?
+    let frames = cached_frame(field(x, "frames"), "$what.frames")?
+    let _ = cached_frame(field(x, "width"), "$what.width")?
+    let _ = cached_frame(field(x, "height"), "$what.height")?
+    .{ path, frames, width: yarpod.core.Whole(field(x, "width").as_f64() ?? 0.0), height: yarpod.core.Whole(field(x,
+            "height").as_f64() ?? 0.0), has_video, has_audio }
+}
+priv fn cached_take(takes: std.json.Value, host: yarpod.core.Host, at: str) -> yarpod.core.Take fails { Failure } {
+    let name = host.name()
+    let what = "$at.takes.$name"
+    let .Some(x) = takes.get_view(name) else { fail invalid("$what is not a take") }
+    if !x.is_object() { fail invalid("$what is not a take") }
+    if field(x, "host").as_str() != .Some(name.clone()) { fail invalid("$what.host is not $name") }
+    let media = cached_media(field(x, "media"), "$what.media")?
+    let words: Vec<yarpod.core.Word> = []
+    let raw = cached_list(x, "words", "$what.words")?
+    for i in 0..raw.len {
+        let w = raw[i]
+        let where = "$what.words[$i]"
+        if !w.is_object() { fail invalid("$where is not a word") }
+        words.push(yarpod.core.Word { text: cached_text(w, "text", where)?, start: cached_time(w, "start", where)?,
+            end: cached_time(w, "end", where)?, confidence: cached_time(w, "confidence", where)? })
+    }
+    let bleeps: Vec<yarpod.core.Bleep> = []
+    let spans = cached_list(x, "bleeps", "$what.bleeps")?
+    for i in 0..spans.len {
+        let w = spans[i]
+        let where = "$what.bleeps[$i]"
+        if !w.is_object() { fail invalid("$where is not a bleep") }
+        bleeps.push(yarpod.core.Bleep { start: cached_time(w, "start", where)?, end: cached_time(w, "end", where)?,
+            term: cached_text(w, "term", where)? })
+    }
+    .{ host, media, words, bleeps, away: cached_ranges(x, "away", what)? }
+}
+priv fn cached_part(x: std.json.Value, what: str) -> yarpod.core.Part fails { Failure } {
+    if !x.is_object() { fail invalid("$what is not a part") }
+    let .Some(t) = x.get_view("takes") else { fail invalid("$what.takes is missing") }
+    if !t.is_object() { fail invalid("$what.takes is missing") }
+    let id = cached_text(x, "id", what)?
+    let offset = cached_frame(field(x, "offset"), "$what.offset")?
+    let frames = cached_frame(field(x, "frames"), "$what.frames")?
+    let takes = yarpod.core.Takes { josh: cached_take(t, .Josh, what)?, ian: cached_take(t, .Ian, what)? }
+    let items = cached_list(x, "shares", "$what.shares")?
+    let shares: Vec<yarpod.core.ScreenShare> = []
+    for i in 0..items.len {
+        let s = items[i]
+        let where = "$what.shares[$i]"
+        if !s.is_object() { fail invalid("$where is not a screen share") }
+        shares.push(yarpod.core.ScreenShare { id: cached_text(s, "id", where)?, media: cached_media(field(s, "media"),
+                "$where.media")?, active: cached_ranges(s, "active", where)? })
+    }
+    let times = cached_list(x, "claps", "$what.claps")?
+    let claps: Vec<i64> = []
+    for i in 0..times.len { claps.push(cached_frame(times[i], "$what.claps[$i]")?) }
+    .{ id, offset, frames, takes, shares, claps }
+}
+pub fn parse_cached_episode(x: std.json.Value) -> yarpod.core.Episode fails { Failure } {
+    if !x.is_object() { fail invalid("not an episode") }
+    let a = field(x, "assets")
+    if !a.is_object() { fail invalid("assets is missing") }
+    let raw = cached_list(x, "parts", "parts")?
+    let parts: Vec<yarpod.core.Part> = []
+    for i in 0..raw.len { parts.push(cached_part(raw[i], "parts[$i]")?) }
+    let frames = cached_frame(field(x, "frames"), "frames")?
+    let offset = 0i64
+    for p in parts {
+        if p.offset != offset { fail invalid("part ${p.id} does not start where the one before it ends") }
+        if p.frames > std.i64.MAX - offset { fail invalid("frames is not the sum of the parts") }
+        offset += p.frames
+    }
+    if offset != frames { fail invalid("frames is not the sum of the parts") }
+    let _ = cached_frame(field(x, "number"), "number")?
+    let .Some(.Str(dir)) = x.get_view("dir") else { fail invalid("dir is not text") }
+    let opening = cached_media(field(a, "opening"), "assets.opening")?
+    let coding_opening: Option<yarpod.core.Media> = if a.get_view("codingOpening") is .Some(.Null) { .None }
+    else { .Some(cached_media(field(a, "codingOpening"), "assets.codingOpening")?) }
+    let closing = cached_media(field(a, "closing"), "assets.closing")?
+    let transition_music = cached_media(field(a, "transitionMusic"), "assets.transitionMusic")?
+    .{ number: yarpod.core.Whole(field(x, "number").as_f64() ?? 0.0), dir: dir.clone(), frames, parts,
+        assets: yarpod.core.ShowAssets { opening, coding_opening, closing, transition_music } }
+}
+pub fn read_cache(dir: str, home: str, key: str) -> Option<yarpod.core.Episode> needs { std.sys.Fs }
+    fails { std.sys.IoError } {
+    let paths = cache_paths_of(dir, home)
+    for path in [paths.in_folder, paths.in_cache] {
+        let raw = try { read_text(path)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            _ => ?
+        }
+        let data = std.json.Value.parse(raw) ?? continue
+        if field(data, "version").as_i64() != .Some(6) || field(data, "key").as_str() != .Some(key.clone()) { continue }
+        let .Some(episode) = data.get_view("episode") else { continue }
+        let parsed = parse_cached_episode(episode) ?? continue
+        return .Some(parsed)
+    }
+    .None
+}
+// The TS loader sets offset after measuring a part. That insertion order is
+// part of the bytes on disk; the public core type puts offset second.
+priv fn episode_json(e: yarpod.core.Episode) -> str {
+    let parts: Vec<str> = []
+    for p in e.parts {
+        let id = std.json.encode(p.id)
+        let takes = yarpod.js.stringify(p.takes)
+        let shares = yarpod.js.stringify(p.shares)
+        let claps = std.json.encode(p.claps)
+        parts
+            .push(
+            "{\"id\":$id,\"frames\":${p.frames},\"takes\":$takes,\"shares\":$shares,\"claps\":$claps,\"offset\":${p.offset}}")
+    }
+    let list = std.text.join(parts, ",")
+    "{\"number\":${yarpod.js.number(e.number)},\"dir\":${std.json.encode(e.dir)},\"frames\":${e.frames},\"parts\":[$list],\"assets\":${yarpod.js.stringify(e.assets)}}"
+}
+priv fn store(path: str, content: str) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent(path))?
+    write_whole(path, content, .None)?
+}
+pub fn write_cache(dir: str, home: str, key: str, e: yarpod.core.Episode) -> str needs { std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError } {
+    let paths = cache_paths_of(dir, home)
+    let content = "{\"version\":6,\"key\":${std.json.encode(key)},\"episode\":${episode_json(e)}}"
+    try {
+        store(paths.in_folder, content)?;
+        paths.in_folder
+    } catch {
+        std.sys.IoError { kind, .. } if not_writable(kind) => {
+            store(paths.in_cache, content)?;
+            paths.in_cache
+        },
+        _ => ?,
+    }
+}

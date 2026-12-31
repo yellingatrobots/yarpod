@@ -1,0 +1,108 @@
+namespace editor
+
+// /api/videos is a projection, not the event-log representation of a job.
+// A single request and a bake-off share the fields used by the movie tiles.
+@derive(std.Json) struct VideoResult {
+    model: str = "", media: Option<yarpod.core.Media> = .None, file: Option<str> = .None,
+    refused: Option<str> = .None, failed: str = "",
+}
+@derive(std.Json) struct VideoRun {
+    job: str, slot: Option<str> = .None, still: str, prompt: str, time: str, seconds: i64, state: str,
+    error: str = "", model: str = "", file: Option<str> = .None, outcome: Option<VideoResult> = .None,
+    models: Vec<str> = [], results: Vec<VideoResult> = [],
+}
+@derive(std.Json) struct VideoList { videos: Vec<VideoRun> = [], bakeoffs: Vec<VideoRun> = [] }
+struct Movies { button: str = "Generate video", tiles: str = "", status: str = "", films: Vec<Film> = [] }
+@derive(std.Json) struct Movie { job: str, model: str, file: str, poster: str, prompt: str, time: str, seconds: i64,
+    words: str, baked: bool }
+fn VideoResult.failure(result: VideoResult) -> str {
+    if result.refused is .Some(reason) { "Refused: ${escaped_text(reason)}" }
+    else { "Failed: ${escaped_text(result.failed)}" }
+}
+fn VideoRun.movie(run: VideoRun, model: str, file: str, words: str, baked: bool) -> Movie {
+    .{ job: run.job.clone(), model: model.clone(), file: file.clone(), words: words.clone(), baked,
+        prompt: run.prompt.clone(), poster: run.still.clone(), time: run.time.clone(), seconds: run.seconds }
+}
+fn Movies.bakeoff(mut made: Movies, run: VideoRun, stamp: str, mut list: Vec<Movie>) {
+    let completed = 0u64
+    let error = if run.error == "" { "No video was made." } else { esc(run.error) }
+    let clock = "<time data-since='${esc(run.time)}'></time>"
+    for model in run.models {
+        let path = ""
+        let words = if run.state == "running" { "making… $clock" } else { error.clone() }
+        if run.results.find({ result => result.model == model }) is .Some(result) {
+            if result.media is .Some(media) { path = media.path.clone() }
+            if path == "" { words = result.failure() } else { completed += 1 }
+        }
+        list.push(run.movie(model, path, words, true))
+    }
+    let total = run.models.len()
+    if run.state == "running" { made.status
+            .push("<p>Bake-off · ${run.results.len()} of $total models ended · $clock</p>") }
+    else if completed == 0 && run.state == "stalled" { made.status.push("<p>Bake-off · $stamp</p>") }
+    else if completed == 0 { made.status.push("<p>Bake-off · $stamp · $error</p>") }
+    else {
+        made.status
+            .push(
+            "<button data-slot='compare' data-job=\"${esc(run.job)}\">Compare bake-off · $stamp · $completed of $total</button>")
+    }
+    if run.state == "stalled" { made.status.push("<p role='alert'>${esc(run.error)}</p>") }
+}
+// Keep every attempt, even a refusal or a running request whose output
+// file has already appeared on disk.
+fn Movies.takes(mut made: Movies, videos: VideoList, owner: str, stamps: Map<str, str>) -> Vec<Movie> {
+    let list: Vec<Movie> = []
+    for run in videos.videos {
+        if (run.slot ?? "") != owner { continue }
+        let file = if run.outcome is .Some(result) { result.file ?? "" } else { "" }
+        let words = ""
+        if run.state == "running" {
+            made.button = "Generate another"
+            file = ""
+            words = "making… <time data-since='${esc(run.time)}'></time>"
+        } else if file == "" {
+            file = run.file ?? ""
+            words = if run.outcome is .Some(result) { result.failure() }
+            else if run.error != "" { esc(run.error) } else { "The video stalled." }
+            if list.is_empty() { made.status = "<p role='alert'>$words</p>" }
+        }
+        list.push(run.movie(run.model, file, words, false))
+    }
+    for run in videos.bakeoffs {
+        if (run.slot ?? "") == owner { made.bakeoff(run, stamps.get(run.time) ?? "…", mut list) }
+    }
+    list.sort_by { first, second => second.time.cmp(first.time) }
+    list
+}
+fn Movie.tile(take: Movie, n: u64, name: str, stamp: str, selected: bool) -> str {
+    let about = "${esc(name)} · ${take.seconds}s"
+    if take.file == "" { return "<span class='making'><b>$about</b>${take.words}</span>" }
+    let title = if selected { "In the show" } else { "Pick $n" }
+    let model = if take.baked { " data-model=\"${esc(take.model)}\"" } else { "" }
+    let body = "<div class='still'><button data-large data-caption=\"$about · ${esc(stamp)}\""
+    body.push(" aria-label='Play video $n large' title=\"${esc(take.prompt)}\">")
+    body
+        .push(
+        "<video src=\"${file_url(take.file)}\" poster=\"${file_url(take.poster)}\" preload='none' muted loop playsinline>")
+    body.push("</video></button><small>$about</small><button data-slot='pick' data-job=\"${esc(take.job)}\"$model")
+    body.push(" aria-pressed=\"$selected\"><b>$title</b></button></div>")
+    body
+}
+fn Editor.movies(editor: Editor, decision: yarpod.core.Decision, slot: yarpod.core.Slot) -> Movies {
+    let made = Movies {}
+    let list = made.takes(editor.slots.videos, decision.id(), editor.gallery.stamps)
+    for index in 0..list.len() {
+        let take = list[index]
+        let number = list.len() - index
+        let model = editor.slots.models.find { candidate => candidate.id == take.model }
+        let name = if model is .Some(found) { found.name.clone() } else { take.model.clone() }
+        let stamp = editor.gallery.stamps.get(take.time) ?? "…"
+        let selected = slot.video is .Some(file) && file.path == take.file
+        made.tiles.push(take.tile(number, name, stamp, selected))
+        if take.file == "" { continue }
+        made.films.push(.{ job: take.job.clone(), model: if take.baked { take.model.clone() } else { "" },
+            path: take.file.clone(), poster: take.poster.clone(), caption: "$name · ${take.seconds}s · $stamp",
+            number, index, selected })
+    }
+    made
+}

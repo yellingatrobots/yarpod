@@ -1,0 +1,174 @@
+namespace yarpod.server
+
+// A separate executable for the assertions in the archived server suites.
+// Calls the same private functions as the editor. Nothing here is an HTTP
+// route, and the fixture has no network capability or live provider.
+priv fn fixture_options(q: std.json.Value) -> Options fails { Failure } {
+    let o = decode<Options>(field(q, "options"))?
+    assert o.rpc.is_some() && o.native_core
+    o
+}
+priv fn fixture_store(q: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, http.Client } fails { Failure, std.sys.IoError } {
+    let o = fixture_options(q)?
+    let s = open_store(o)?
+    match text(q, "action") {
+        "open" => (),
+        "record" => s.record(decode(field(q, "events"))?)?,
+        "adopt" => s.adopt(decode(field(q, "decisions"))?)?,
+        "commit" => {
+            // Store.commit allocates the next revision itself. Check the
+            // revision supplied by the old test API before handing it over.
+            if number(q, "revision") != s.revision + 1 { fail problem("assertion failed: not the next revision") }
+            s.commit(decode(field(q, "decisions"))?, decode(field(q, "ops"))?, field(q, "by"))?
+        },
+        "fit" => {
+            let .Some(saved) = s.saved.clone() else { fail problem("no decisions to fit") }
+            let _ = fit_saved(o, mut s, saved)?
+        },
+        _ => fail problem("unknown store operation"),
+    }
+    let saved = if s.saved is .Some(ds) { obj([("revision", json(s.revision)), ("decisions",
+                json(ds))]) } else { std.json.Value.Null }
+    let counts = s.size.types.map { pair => json<Vec<std.json.Value>>([json(pair.0), json(pair.1)]) }
+    let size = obj([("events", json(s.size.events)), ("bytes", json(s.size.bytes)), ("types", json(counts))])
+    obj([("saved", saved), ("size", size), ("events", json(s.events))])
+}
+
+@derive(Copy, std.Json) priv struct Ask { advance: bool, pick: u64 }
+priv fn fixture_without(q: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Client, std.sys.Process, std.sys.Random }
+    fails { Failure, std.sys.IoError } {
+    let revisions = decode<Vec<Vec<std.json.Value>>>(field(q, "revisions"))?
+    let asks = decode<Vec<Ask>>(field(q, "asks"))?
+    let o = fixture_options(q)?
+    o.defaults = revisions[0].clone()
+    let a = start(o)?
+    let results: Vec<std.json.Value> = []
+    let revision = 0u64
+    for ask in asks {
+        if ask.advance && revision + 1 < revisions.len() {
+            revision += 1
+            a.decisions = defaults_of(a.options, revisions[revision])?
+            a.preview.without.clear()
+        }
+        let id = a.decisions.items[ask.pick % a.decisions.items.len()].id().to_owned()
+        let answer = try { obj([("timeline", json(without(mut a, id)?))]) } catch {
+            e => obj([("status", json(e.status)), ("error", json(e.message))])
+        }
+        results.push(patch(answer, obj([("id", json(id)), ("revision", json(revision))])))
+    }
+    json(results)
+}
+priv fn fixture_request(q: std.json.Value) -> std.json.Value
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Env, std.sys.Clock, std.sys.Process, http.Client }
+    fails { Failure, std.sys.IoError } {
+    let path = text(q, "path")
+    match text(q, "method") {
+        "store" => fixture_store(q)?,
+        "stateDir" => json(state_dir(path)?),
+        "configDir" => json(config_dir()),
+        "writeWhole" => {
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(text(q, "body")))?;
+            .Null
+        },
+        "arguments" => {
+            let .Some(a) = parse_command()? else { return obj([("help", .Bool(true))]) }
+            let args = obj([("episodeDir", json(a.folder)), ("port", json(a.port)), ("open", json(a.open)), ("propose",
+                    json(a.propose)), ("first", json(a.first))])
+            obj([("help", .Bool(false)), ("prep", json(a.prep)), ("args", args)])
+        },
+        "checkPrepared" => {
+            check_prepared(decode(field(q, "episode"))?, decode(field(q, "takes"))?)?;
+            .Null
+        },
+        "elapsed" => json(elapsed_seconds(decode<u64>(field(q, "ms"))? / 1000)),
+        "episodeView" => episode_view(decode(field(q, "episode"))?),
+        "sameExceptOwners" => json(same_except_owners(decode(field(q, "before"))?, decode(field(q, "after"))?)),
+        "filled" => json(filled(decode(field(q, "slot"))?)),
+        "appliedProposal" => json(state_with_applied(decode(field(q, "state"))?, number(q, "applied"))?),
+        "playsFile" => json(plays_file(decode(field(q, "timeline"))?, path)),
+        "inside" => json(inside(path, text(q, "root"))?),
+        "unfinished" => {
+            let o = fixture_options(q)?
+            o.defaults = decode(field(q, "decisions"))?
+            let a = start(o)?
+            a.timeline = decode(field(q, "timeline"))?
+            json(unfinished(a))
+        },
+        "masterTarget" => json(master_target(path)),
+        "masterArgs" => json(master_args(path)),
+        "master" => json(master(path, decode(field(q, "command"))?, decode(field(q, "deadlineMs"))?)?),
+        "browser" => {
+            launch_browser(text(q, "command"), text(q, "url"))?;
+            .Null
+        },
+        "trim" => {
+            let result = trim_to_episode(decode(field(q, "saved"))?, number(q, "frames"))
+            obj([("decisions", json(result.decisions)), ("trims", json(result.trims)), ("messages",
+                    json(result.messages))])
+        },
+        "carry" => {
+            let used = Set.new<str>()
+            for id in decode<Vec<str>>(field(q, "used"))? { let _ = used.insert(id.clone()) }
+            let result = carry(decode(field(q, "before"))?, decode(field(q, "proposed"))?, used)
+            obj([("decisions", json(result.decisions)), ("slots", json(result.slots))])
+        },
+        "without" => fixture_without(q)?,
+        "score" => json(score_text(decode(field(q, "score"))?)?),
+        _ => fixture_assets(q, path)?,
+    }
+}
+priv fn fixture_assets(q: std.json.Value, path: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process }
+    fails { Failure, std.sys.IoError } {
+    let target = text(q, "target")
+    let width = number(q, "width")
+    let height = number(q, "height")
+    match text(q, "method") {
+        "save" => save_assets(decode(field(q, "save"))?)?,
+        "savedBefore" => {
+            let saved = Map.new<str, str>()
+            for result in decode<Vec<std.json.Value>>(field(q, "results"))? { previously_saved(mut saved, result) }
+            json(saved)
+        },
+        "targets" => {
+            let save = Save { revision: 0, library: "", saved: Map.new<str, str>() }
+            wanted(mut save, decode(field(q, "sources"))?, path, text(q, "kind"))
+            json(save.assets)
+        },
+        "finalName" => json(final_name(fixture_options(q)?)),
+        "artNumber" => json(art_number(path, text(q, "kind"))),
+        "art" => json(newest(path, text(q, "kind"))?),
+        "scaleArgs" => json(scale_args(path, target, width, height, "2")),
+        "scale" => {
+            scale(path, target, width, height, decode(field(q, "limit"))?)?;
+            .Null
+        },
+        "video" => video_of(path, decode(field(q, "streams"))?)?,
+        "probe" => probe(path)?,
+        "devices" => devices_of(text(q, "printed")),
+        "sound" => sound_of(path, decode(field(q, "streams"))?)?,
+        "recordingName" => json(recording_name(path)),
+        "raw" => try { json(raw_path(path)?) } catch {
+            Failure { status: 409, .. } => .Null,
+            _ => ?
+        },
+        "measure" => measure_voice(path)?,
+        "finalize" => finalize_voice(path)?,
+        _ => fail problem("unknown server fixture operation"),
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Env, std.sys.Clock, std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad } {
+    let bytes = std.sys.Stdio.read_all_bytes(67108864)?
+    let q = std.json.Value.parse_bytes(bytes.view_of())?
+    provide { http.Client.Stub(.{}) } {
+        let result = try { obj([("ok", fixture_request(q)?)]) } catch {
+            Failure { message, status, .. } => obj([("error", json(message)), ("status", json(status))]),
+            std.sys.IoError { kind, path } => obj([("error", json(io_message(.{ kind, path })))]),
+        }
+        std.sys.Stdio.write_out(result.encode())?
+    }
+}

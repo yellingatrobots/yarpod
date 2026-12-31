@@ -1,0 +1,53 @@
+namespace yarpod.ingest
+
+// This is deliberately the single setting podio writes, not arbitrary
+// TOML: the reference refuses duplicates, inline comments and fractions.
+pub fn audio_delay_frames_of(analysis: str, where: str) -> i64 fails { Failure } {
+    let rule = pattern(r#"^[ \t]*audio_delay_frames[ \t]*=[ \t]*(\S+)[ \t]*$"#)?
+    let values: Vec<str> = []
+    for line in std.text.split_views(analysis.replace("\r", "\n"), "\n") {
+        if rule.captures(line) is .Some(m) { values.push(m.text(line, 1) ?? "") }
+    }
+    if values.len() != 1 { fail problem("$where: expected one audio_delay_frames, found ${values.len()}") }
+    let value = values[0]
+    if numeric(value) is .Some(n) && n.floor() == n { return n.to_i64() }
+    fail problem("$where: audio_delay_frames is not a whole number: $value")
+}
+priv fn list_in(v: std.json.Value, key: str, where: str) -> [std.json.Value] fails { Failure } {
+    if field(v, "version").as_f64() != .Some(1.0) { fail problem("$where: not a version 1 podio file") }
+    let .Some(value) = v.get_view(key) else { fail problem("$where: no $key") }
+    let .List(list) = value else { fail problem("$where: no $key") }
+    list.view_of()
+}
+// podio's clock starts at the cleaned sound. Shift it to the picture and
+// drop material trimmed entirely from the left edge by a negative delay.
+pub fn words_of_transcript(v: std.json.Value, frames: i64, where: str) -> Vec<yarpod.core.Word> fails { Failure } {
+    let delay = yarpod.core.frame_to_seconds(frames)
+    let entries = list_in(v, "words", where)?
+    let words: Vec<yarpod.core.Word> = []
+    for i in 0..entries.len {
+        let x = entries[i]
+        if x.get_view("text") is .Some(.Str(word)) && field(x, "start").as_f64() is .Some(a) && field(x,
+            "end").as_f64() is .Some(b) && a <= b && field(x, "confidence").as_f64() is .Some(confidence) {
+            if b + delay <= 0.0 { continue }
+            let start = if a + delay < 0.0 { 0.0 } else { a + delay }
+            words.push(yarpod.core.Word { text: word.clone(), start, end: b + delay, confidence })
+        } else { fail problem("$where: word $i is not a timed word") }
+    }
+    words
+}
+pub fn bleeps_of_manifest(v: std.json.Value, frames: i64, where: str) -> Vec<yarpod.core.Bleep> fails { Failure } {
+    let delay = yarpod.core.frame_to_seconds(frames)
+    let entries = list_in(v, "spans", where)?
+    let bleeps: Vec<yarpod.core.Bleep> = []
+    for i in 0..entries.len {
+        let x = entries[i]
+        if x.get_view("term") is .Some(.Str(term)) && field(x, "start").as_f64() is .Some(a) && field(x,
+            "end").as_f64() is .Some(b) && a < b {
+            if b + delay <= 0.0 { continue }
+            let start = if a + delay < 0.0 { 0.0 } else { a + delay }
+            bleeps.push(yarpod.core.Bleep { term: term.clone(), start, end: b + delay })
+        } else { fail problem("$where: span $i is not a timed span") }
+    }
+    bleeps
+}

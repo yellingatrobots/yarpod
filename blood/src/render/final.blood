@@ -1,0 +1,69 @@
+namespace yarpod.render
+
+priv const CHUNK: i64 = 10 * yarpod.core.FRAME_RATE
+// Two six-thread encoders keep the machine busy without starting one
+// encoder for every ten seconds of a long show.
+priv const BATCH: i64 = 2
+priv fn requests(first: i64, end: i64, frames: i64) -> Vec<yarpod.core.ChunkRequest> {
+    let jobs: Vec<yarpod.core.ChunkRequest> = []
+    let kinds: [yarpod.core.Stream; 2] = [.Video, .Audio]
+    for i in first..end {
+        let span = yarpod.core.range(i * CHUNK, std.num.min((i + 1) * CHUNK, frames))
+        for kind in kinds { jobs.push(yarpod.core.ChunkRequest { kind, range: span, quality: .Final }) }
+    }
+    jobs
+}
+priv fn list_input(mut args: Vec<str>, scratch: str, kind: str, entries: str) needs { std.sys.Fs }
+    fails { std.sys.IoError } {
+    let path = std.path.join(scratch, "$kind.ffconcat")
+    std.sys.Fs.write(path, std.bytes.of_str(entries))?
+    args.append_move(["-f", "concat", "-safe", "1", "-i", move path])
+}
+priv struct Lists { video: str = "", audio: str = "" }
+priv fn assemble(scratch: str, lists: Lists, out_path: str, frames: i64)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, RenderError } {
+    let args: Vec<str> = []
+    list_input(mut args, scratch, "video", lists.video)?
+    list_input(mut args, scratch, "audio", lists.audio)?
+    let movie = std.path.join(scratch, "final.mov")
+    args.append_move(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-af", "asetpts=N/SR/TB", "-c:a", "pcm_s24le",
+        "-f", "mov", movie.clone()])
+    let timeout = std.num.max(90000u64, (yarpod.core.frame_to_seconds(frames) * 1000.0).ceil().to_u64())
+    ffmpeg(args, frames, timeout, [])?
+    std.sys.Fs.rename(movie, out_path)?
+}
+pub fn render_final(e: yarpod.core.Episode, t: yarpod.core.Timeline, out_path: str, font: str, progress: f64 -> ())
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
+    fails { std.sys.IoError, RenderError, yarpod.core.AssertionError } {
+    if t.frames < 0 { fail yarpod.core.assertion("invalid timeline length") }
+    if t.frames == 0 { fail yarpod.core.assertion("empty timeline") }
+    let count = (t.frames - 1) / CHUNK + 1
+    let path = absolute(out_path)?
+    let parent = std.path.parent(path) ?? "/"
+    let scratch = private_dir(parent, ".final-")?
+    defer std.sys.Fs.remove_tree(scratch)?
+    progress(0.0)
+    let lists = Lists {}
+    let first = 0i64
+    while first < count {
+        let end = std.num.min(first + BATCH, count)
+        let jobs = requests(first, end, t.frames)
+        // Each task returns its own result. Wait for the whole batch before
+        // reporting a failure: a sibling may still be writing in scratch.
+        let results = std.tasks.par_map(jobs.view_of()) { job =>
+            try render_chunk(e, t, job, scratch, MAX_SAFE, font)
+        }
+        for i in 0..results.len() {
+            let item = results[i].clone()?
+            let name = std.path.file_name_view(item.path) ?? ""
+            // Never put caller-supplied names into the concat demuxer.
+            assert cache_entry(name) && name.ends_with(".mp4")
+            if jobs[i].kind == .Video { lists.video.push("file $name\n") }
+            else { lists.audio.push("file $name\n") }
+        }
+        first = end
+        progress(end.to_f64() / (count + 1).to_f64())
+    }
+    assemble(scratch, lists, path, t.frames)?
+    progress(1.0)
+}

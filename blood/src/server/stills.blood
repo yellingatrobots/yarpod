@@ -1,0 +1,221 @@
+namespace yarpod.server
+
+priv fn sets(a: App) -> Vec<yarpod.core.StillsSet> fails { Failure } {
+    try { yarpod.core.project_stills(a.store.events)? } catch {
+        e => fail problem(e.message)
+    }
+}
+priv fn stills_set(a: App, job: str) -> yarpod.core.StillsSet fails { Failure } {
+    for s in move sets(a)? { if s.job == job { return s } }
+    fail problem("$job is not in the log")
+}
+priv fn target_now(a: App, s: yarpod.core.StillsSet) -> yarpod.core.Target {
+    if s.target.slot is .Some(slot) { .{ slot: .Some(yarpod.core.slot_now(a.store.events, slot,
+                s.line)) } } else { s.target.clone() }
+}
+priv fn still_kind(a: App, target: yarpod.core.Target) -> str {
+    if target.art is .Some(kind) { return kind.clone() }
+    if target.slot is .Some(id) && decision_by_id(a.decisions, id) is .Some(.Closing(_)) { return "closing" }
+    "bumper"
+}
+priv fn art_stem(kind: str) -> str { if kind == "cover" { "podcast_cover" } else { "video_thumbnail" } }
+priv fn existing(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { is_file(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } | std.sys.IoError { kind: .NotDir, .. } => false,
+        _ => ?
+    }
+}
+priv fn candidates(a: App, s: yarpod.core.StillsSet) -> Vec<std.json.Value> needs { std.sys.Fs }
+    fails { std.sys.IoError } {
+    let art = Map.new<str, std.json.Value>()
+    for e in a.store.events {
+        if e.kind == "art-filed" && field(e.fields, "still").is_str() && field(e.fields,
+            "file").is_str() { art.insert(text(e.fields, "kind"), e.fields.clone()) }
+    }
+    let out: Vec<std.json.Value> = []
+    for entry in s.candidates {
+        let c = json(entry)
+        if !has(c, "file") {
+            out.push(c);
+            continue
+        }
+        let path = from_log(a.store.dir, text(c, "file"))
+        if !existing(path)? {
+            out.push(obj([("failed", .Str("its picture is no longer at $path")), ("lost", .Bool(true))]));
+            continue
+        }
+        let shown = patch(c, obj([("file", json(path))]))
+        for filed in art.values() {
+            if from_log(a.store.dir, text(filed, "still")) == path { shown = patch(shown, obj([("filed", field(filed,
+                        "file"))])) }
+        }
+        out.push(shown)
+    }
+    out
+}
+priv fn still_view(a: App, s: yarpod.core.StillsSet) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    let view_data = object_without(json(s), ["files", "sent", "directions", "references", "line"])
+    if s.source is .Some(source) { view_data = patch(view_data, obj([("from", json(from_log(a.store.dir, source)))])) }
+    let styles = s.directions.map { direction => yarpod.core.variety_in(direction) }
+    let names = s.references.map { path => yarpod.core.called_name(yarpod.core.character_name(file_stem(path))) }
+    patch(view_data, obj([("styles", json(styles)), ("characters", json(names)), ("for", json(target_now(a, s))),
+        ("candidates", json(candidates(a, s)?))]))
+}
+priv fn still_views(a: App) -> std.json.Value needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Failure } {
+    let gallery = sets(a)?
+    let views = std.tasks.par_map(gallery.view_of()) { group => try still_view(a, group) }
+    let result: Vec<std.json.Value> = []
+    for shown in move views { result.push(shown?) }
+    result.reverse()
+    json(result)
+}
+priv fn directions(a: App, target: yarpod.core.Target, count: u64, variety: yarpod.core.Variety) -> Vec<str>
+    needs { std.sys.Random } fails { Failure } {
+    let earlier: Vec<str> = []
+    let previous: Vec<yarpod.core.StillsSet> = []
+    for s in move sets(a)? {
+        let now = target_now(a, s)
+        if now.slot != target.slot || now.art != target.art { continue }
+        earlier.append_cloned(s.directions)
+        previous.push(s)
+    }
+    let r = yarpod.generate.VarietyRequest { kind: decode(json(still_kind(a, target)))?, count, earlier,
+        variety: variety.clone(), first_as_written: yarpod.core.is_first_set(previous) }
+    let seed = try { std.sys.Random.bytes(4)? } catch {
+        e => fail problem(e.message())
+    }
+    let n = 1u64
+    for b in seed { n = (n * 256 + b.to_u64()) % 2147483647 }
+    yarpod.generate.still_directions(r) {
+        n = n * 48271 % 2147483647;
+        n.to_f64() / 2147483647.0
+    }
+}
+priv fn ask_stills(mut a: App, art: bool, id: str, v: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Fs,
+    std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    fields(v)?
+    let count = if has(v, "count") { number(v, "count") } else { yarpod.core.STILLS_COUNT_DEFAULT }
+    if count < 1 || count > yarpod.core.STILLS_COUNT_MAX { fail reject(400, "count is not a whole number from 1 to 6") }
+    let variety = if has(v, "variety") {
+        let .Some(choice) = yarpod.core.variety_of(field(v, "variety")) else { fail reject(400,
+                "variety does not say off, random or an entry of its list for each part") }
+        choice
+    } else { yarpod.core.all_variety("random") }
+    let source = optional(v, "from")?
+    let title = flag(v, "title")? && art && source.is_none()
+    let prompt = required(v, "prompt")?
+    let name = if art { art_stem(id) } else { stem_of(slotted(a, id)?) }
+    let target = if art { yarpod.core.Target { art: .Some(id.clone()) } } else { yarpod.core.Target { slot: .Some(id
+                .clone()) } }
+    let kind = still_kind(a, target)
+    if source is .Some(path) { let _ = still_of(a.options, path)? }
+    let job = job_name(mut a, "stills")
+    let refs = references(a.options.dirs.library, kind, prompt)?
+    let most = if source.is_some() { 4u64 } else { 5u64 }
+    if refs.len() > most {
+        let beside = if source.is_some() { " beside the still" } else { "" }
+        fail reject(422,
+            "the prompt names ${refs.len()} characters, and the image model takes the pictures of $most$beside: name fewer")
+    }
+    let input = obj([("kind", json(kind)), ("prompt", json(prompt)), ("references", json(refs))])
+    if title { input = patch(input, obj([("title", json(yarpod.core.SHOW_TITLE))])) }
+    if source.is_some() { input = patch(input, obj([("alters", json(source))])) }
+    let sent = if a.options.rpc.is_some() { dep(a.options, "generate.sent", [input])? } else {
+        let r = decode<yarpod.generate.StillPrompt>(input)?
+        try { json(yarpod.generate.scaffold(r)?) } catch {
+            e => fail problem(e.message)
+        }
+    }
+    let dir = in_log(a.store.dir, scratch(a.options, "stills")?)
+    let event = obj([("type", .Str("stills-requested")), ("job", json(job)), ("prompt", json(prompt)), ("sent", sent),
+        ("references", json(refs))])
+    if source is .Some(path) { event = patch(event, obj([("from", json(in_log(a.store.dir, path)))])) }
+    if title { event = patch(event, obj([("title", json(yarpod.core.SHOW_TITLE))])) }
+    let ways: Vec<str> = if source.is_some() { [] } else { directions(a, target, count.to_u64(), variety)? }
+    let details = obj([("count", json(count)), ("dir", json(dir)), ("name", json(name)), ("directions", json(ways)),
+        ("for", json(target))])
+    a.store.record([patch(event, details)])?
+    run_stills(mut a, job)?
+    job_id(job)
+}
+priv fn agents(count: u64) -> str { if count == 1 { "1 agent" } else { "$count agents" } }
+priv fn run_stills(mut a: App, job: str) fails { Failure } {
+    let set = stills_set(a, job)?
+    let .Some(files) = set.files else { fail problem("$job has no folder") }
+    let count = set.candidates.len()
+    let only: Vec<u64> = []
+    for i in 0..count { if set.candidates[i].is_none() { only.push(i) } }
+    let kind = still_kind(a, target_now(a, set))
+    let input = obj([("kind", json(kind)), ("prompt", json(set.prompt)), ("count", json(count)), ("only", json(only)),
+        ("directions", json(set.directions)), ("references", json(set.references))])
+    if set.title.is_some() { input = patch(input, obj([("title", json(set.title))])) }
+    if set.source is .Some(s) { input = patch(input, obj([("alters", json(from_log(a.store.dir, s)))])) }
+    input = patch(input, obj([("outDir", json(from_log(a.store.dir, files.dir))), ("name", json(files.name))]))
+    running_job(mut a, .Stills, job, set.target.slot)
+    progress(mut a, job, (count - only.len()).to_f64() / count.to_f64(), .Some("${agents(count)} waiting for a turn"))
+    schedule(mut a, job, "generate.stills", [input, json(job)], .Null)
+}
+priv fn keep_pictures(mut a: App, job: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure,
+    std.sys.IoError } {
+    let s = stills_set(a, job)?
+    let .Some(files) = s.files else { return }
+    let names = entries(from_log(a.store.dir, files.dir))?
+    for i in 0..s.candidates.len() {
+        if s.candidates[i].is_some() { continue }
+        for entry in names {
+            if picture(entry.name) && file_stem(entry.name) == "${files.name}_${i+1}" {
+                let file = std.path.join(files.dir, entry.name)
+                a.store.record([obj([("type", .Str("still-made")), ("job", json(job)), ("index", json(i)), ("file",
+                            json(file)), ("reply", .Str("Found in the set's folder."))])])?
+                break
+            }
+        }
+    }
+}
+priv fn still_event(a: App, job: str, index: u64, v: std.json.Value) -> std.json.Value {
+    let kind = match text(v, "kind") {
+        "image" => "made",
+        "refused" => "refused",
+        _ => "failed"
+    }
+    let base = obj([("type", .Str("still-$kind")), ("job", json(job)), ("index", json(index))])
+    let fields = match kind {
+        "made" => {
+            let f = obj([("file", json(in_log(a.store.dir, text(v, "file")))), ("reply", field(v, "reply"))])
+            if has(v, "threadId") { patch(f, obj([("thread", field(v, "threadId"))])) } else { f }
+        },
+        "refused" => obj([("words", field(v, "words"))]),
+        _ => obj([("error", field(v, "error"))]),
+    }
+    patch(base, fields)
+}
+priv fn still_callback(mut a: App, job: str, event: str, args: Vec<std.json.Value>) needs { std.sys.Fs, std.sys.Clock,
+    std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let s = stills_set(a, job)?
+    if yarpod.core.stills_ended(s) { return }
+    let count = s.candidates.len()
+    if event == "started" {
+        a.store.record([obj([("type", .Str("stills-started")), ("job", json(job))])])?
+        progress(mut a, job, 0.0, .Some("${agents(count)} working"));
+        return
+    }
+    if args.len() != 2 { fail problem("a still outcome needs an index and an alternate") }
+    let line = still_event(a, job, args[0].as_u64() ?? 0, args[1])
+    a.store.record([line])?
+    let n = 1 + s.candidates.count({ c => c.is_some() })
+    progress(mut a, job, n.to_f64() / count.to_f64(), .Some("$n of ${agents(count)} finished"))
+}
+priv fn stills_done(mut a: App, job: str, result: Result<std.json.Value, Failure>) -> std.json.Value needs { std.sys.Fs,
+    std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    if (try a.unwritten.get(job)) is .Ok(message) {
+        keep_pictures(mut a, job)?
+        a.store.record([obj([("type", .Str("stills-interrupted")), ("job", json(job))])])?
+        fail problem("not every still could be written to the event log: $message")
+    }
+    let end = obj([("type", .Str("stills-ended")), ("job", json(job))])
+    if result is .Err(e) { end = patch(end, obj([("error", json(e.message))])) }
+    a.store.record([end])?
+    if result is .Err(e) { fail e.clone() }
+    let s = stills_set(a, job)?
+    obj([("candidates", json(candidates(a, s)?))])
+}

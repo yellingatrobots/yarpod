@@ -1,0 +1,80 @@
+namespace yarpod
+
+// A sequence of independent core calls can share one process. Preserve
+// partial lines across reads, including a split inside a UTF-8 scalar.
+priv fn core_lines() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let first = buf.len()
+        let n = std.sys.Stdio.read_in(mut buf)?
+        let start = 0u64
+        for i in first..buf.len() {
+            if buf.byte(i) != 10 { continue }
+            let reply = yarpod.core.respond(buf.view_range(start, i))
+            std.sys.Stdio.write_out("$reply\n")?
+            start = i + 1
+        }
+        if start > 0 { buf.consume(start) }
+        if n == 0 { break }
+    }
+    if !buf.is_empty() { std.sys.Stdio.write_out(yarpod.core.respond(buf.view_of()))? }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random,
+    std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Signals } fails { std.sys.IoError } {
+    if std.sys.Env.arg(0) == .Some("--serve") {
+        provide { std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(.{ allow_http: true,
+                allow_private_ips: true }) } {
+            return yarpod.server.serve()
+        }
+    }
+    if std.sys.Env.arg(0) == .Some("ingest") { provide { std.tasks.PoolTasks } { return yarpod.ingest.cli() } }
+    if std.sys.Env.arg(0) == .Some("assist") {
+        provide { std.tasks.PoolTasks } { return yarpod.assist.cli() }
+    }
+    if std.sys.Env.arg(0) == .Some("--core-jsonl") {
+        core_lines()?;
+        return 0
+    }
+    // A nonempty pipe with no arguments is the JSON adapter. Plain
+    // `yarpod` must show usage, not wait for a request from the keyboard.
+    let input = if std.sys.Env.arg(0).is_none() && !std.sys.Stdio.is_tty(0) {
+        std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    } else { std.bytes.Bytes.new() }
+    if input.len() == 0 {
+        provide { std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(.{}) } {
+            return yarpod.server.cli()
+        }
+    }
+    let q = try { std.json.Value.parse_bytes(input.view_of())? } catch {
+        std.json.Bad { .. } => {
+            std.sys.Stdio.write_out(yarpod.core.respond(input.view_of()))?;
+            return 0
+        },
+    }
+    if q.get_view("op") is .Some(.Str(op)) && op.starts_with("render") {
+        provide { std.tasks.PoolTasks } { std.sys.Stdio.write_out(yarpod.render.respond(q, op)?)? }
+    } else if q.get_view("op") is .Some(.Str(name)) && name.starts_with("ingest") {
+        provide { std.tasks.PoolTasks } { std.sys.Stdio.write_out(yarpod.ingest.respond(q, name))? }
+    } else if q.get_view("op") is .Some(.Str(operation)) && operation.starts_with("assist") {
+        provide { std.tasks.PoolTasks } { std.sys.Stdio.write_out(yarpod.assist.respond(q, operation))? }
+    } else if q.get_view("op") is .Some(.Str("generateComfy")) {
+        provide { http.DnsLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+            std.sys.Stdio.write_out(yarpod.generate.comfy_query(q))?
+        }
+    } else if q.get_view("op") is .Some(.Str(name)) && name.starts_with("generate") {
+        provide { std.tasks.PoolTasks } { std.sys.Stdio.write_out(yarpod.generate.respond(q, name))? }
+    } else { std.sys.Stdio.write_out(yarpod.core.respond_value(q))? }
+    0
+}
+
+// The caller owns both buffers. A short buffer returns the required size
+// without writing anything; a retry is safe because core is pure.
+@export("yarpod_core")
+pub fn core_json(input: [u8], mut dst: [u8]) -> u32 {
+    let output = yarpod.core.respond(input)
+    if dst.len >= output.len() {
+        let _ = std.slice.copy_bytes(mut dst, output)
+    }
+    output.len().to_u32()
+}

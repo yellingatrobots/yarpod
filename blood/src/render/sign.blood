@@ -1,0 +1,87 @@
+namespace yarpod.render
+
+// Orbitron Medium advances, in thousandths of the font size, starting at
+// space. Missing characters use the widest non-capital advance.
+priv const WIDTHS: [i64; 95] = [
+    290, 220, 372, 797, 788, 966, 938, 224, 277, 278, 491, 433, 193, 517, 214, 521, 834, 391, 830,
+    826, 730, 830, 820, 660, 834, 828, 214, 193, 473, 638, 475, 678, 831, 836, 832, 822, 834, 766,
+    723, 830, 851, 220, 780, 797, 779, 928, 832, 828, 791, 884, 825, 822, 759, 828, 1003, 1179, 812,
+    806, 821, 275, 520, 276, 500, 828, 213, 694, 667, 695, 667, 692, 407, 683, 668, 208, 239, 646,
+    302, 978, 696, 692, 664, 664, 512, 686, 410, 695, 790, 1060, 692, 685, 698, 289, 214, 289, 404,
+]
+priv fn width_of(line: str) -> f64 {
+    let units = 0i64
+    for c in line.chars() { units += if c >= 32 && c <= 126 { WIDTHS[(c - 32).to_u64()] } else { 1060i64 } }
+    units.to_f64() / 1000.0
+}
+@derive(std.Json) pub struct SignLines { pub lines: Vec<str>, pub size: i64 }
+priv fn words_of(title: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word = ""
+    for c in title.chars() {
+        if c == 0xfeff || (c != 0x85 && std.text.is_whitespace(c)) {
+            if !word.is_empty() { words.push(std.mem.replace(mut word, "")) }
+        } else { std.text.push_scalar(mut word, c) }
+    }
+    if !word.is_empty() { words.push(move word) }
+    words
+}
+pub fn sign_lines(title: str) -> SignLines fails { yarpod.core.AssertionError } {
+    let words = words_of(title)
+    if words.is_empty() { fail yarpod.core.AssertionError { message: "Reduce of empty array with no initial value" } }
+    let best = SignLines { lines: [], size: -1 }
+    for split in 0..words.len() {
+        let lines: Vec<str> = [yarpod.core.SIGN_LEAD]
+        let line = ""
+        for i in 0..words.len() {
+            if i == split && i > 0 { lines.push(std.mem.replace(mut line, "")) }
+            if !line.is_empty() { line.push(" ") }
+            line.push(words[i])
+        }
+        lines.push(move line)
+        let width: f64 = 0.0
+        for text in lines { width = width.max(width_of(text)) }
+        let font = std.num.min(50i64, (698.0 / width).floor().to_i64())
+        // Ties preserve one line, then the earliest word boundary.
+        if font > best.size { best = SignLines { lines, size: font } }
+    }
+    best
+}
+// ffmpeg unescapes twice, once in the graph and again in a filter option.
+pub fn escaped(value: str) -> str {
+    let text = ""
+    for c in value.chars() {
+        if c == 92 || c == 39 || c == 58 { text.push("\\\\") }
+        if c == 92 || c == 39 || c == 91 || c == 93 || c == 44 || c == 59 { text.push("\\") }
+        std.text.push_scalar(mut text, c)
+    }
+    text
+}
+priv fn draw_sign(mut g: Graph, picture: str, sign: yarpod.core.SignText, start: i64, frames: i64, font: str) -> str
+    fails { yarpod.core.AssertionError } {
+    if !yarpod.core.range(start, start + frames).overlaps(sign.range) { return picture.clone() }
+    let layout = sign_lines(sign.text)?
+    let pitch = 1.36
+    let cap_height = 0.72
+    let top = 146.0 - (((layout.lines.len() - 1).to_f64() * pitch + cap_height) * layout.size.to_f64()) / 2.0
+    let at = "(n+$start)"
+    let alpha = escaped(
+        "gte($at,${sign.range.start})*max(0,min(1,(${sign.range.end}-$at)/${yarpod.core.SIGN_FADE_FRAMES}))")
+    let text: Vec<str> = []
+    for i in 0..layout.lines.len() {
+        let y = (top + (i.to_f64() * pitch + cap_height) * layout.size.to_f64()).round().to_i64()
+        text
+            .push(
+            "drawtext=fontfile=${escaped(font)}:expansion=none:text=${escaped(layout.lines[i])}:fontsize=${layout.size}:fontcolor=0xA8ECF2:alpha=$alpha:x=(w-text_w)/2:y_align=baseline:y=$y")
+    }
+    // Keep the light's colour under transparent pixels so the blurred
+    // edges never acquire a dark outline.
+    let drawing = std.text.join(text, ",")
+    let split = filter(mut g,
+        "color=0x18B4C8@0:s=778x292:r=${yarpod.core.FRAME_RATE},format=rgba,trim=end_frame=$frames,$drawing,split=3[sharp][near]")
+    let wide = filter(mut g, "${split}gblur=sigma=24:steps=2,colorchannelmixer=rr=0:rb=0.1:gg=0:gb=0.7:bb=0.8:aa=1.5")
+    let near = filter(mut g, "[near]gblur=sigma=5:steps=2,colorchannelmixer=rr=0:rb=0.06:gg=0:gb=0.75:bb=0.85:aa=1.6")
+    let glow = filter(mut g, "$wide${near}overlay=format=auto")
+    let light = filter(mut g, "${glow}[sharp]overlay=format=auto")
+    filter(mut g, "$picture${light}overlay=264:234:shortest=1")
+}

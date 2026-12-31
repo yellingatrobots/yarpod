@@ -1,0 +1,30 @@
+namespace yarpod.ingest
+
+pub fn active_ranges(log: str, frames: i64) -> Vec<yarpod.core.Range> fails { Failure } {
+    let black: Vec<yarpod.core.Range> = []
+    let re = pattern(r#"black_start:([\d.]+)\s+black_end:([\d.]+)"#)?
+    for m in re.captures_all(log) {
+        let .Some(a) = numeric(m.text(log, 1) ?? "") else { fail problem("assertion failed: not a time: NaN") }
+        let .Some(b) = numeric(m.text(log, 2) ?? "") else { fail problem("assertion failed: not a time: NaN") }
+        let start = std.num.min(frames, yarpod.core.seconds_to_frame(a))
+        let reported = yarpod.core.seconds_to_frame(b)
+        // Black through EOF is reported at the last frame, not after it.
+        let end = if reported >= frames - 1 { frames } else { reported }
+        if end > start { black.push(yarpod.core.range(start, end)) }
+    }
+    black.sort_by_key { r => r.start }
+    let active: Vec<yarpod.core.Range> = []
+    let at = 0i64
+    for r in black {
+        if r.start > at { active.push(yarpod.core.range(at, r.start)) }
+        at = std.num.max(at, r.end)
+    }
+    if frames > at { active.push(yarpod.core.range(at, frames)) }
+    active
+}
+pub fn active_ranges_of_share(media: yarpod.core.Media, stop: Option<Stop> = .None) -> Vec<yarpod.core.Range>
+    needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let args: Vec<str> = ["-hide_banner", "-nostats", "-nostdin", "-reinit_filter", "0", "-i", media.path.clone(),
+        "-map", "0:v:0", "-vf", "blackdetect=d=0.1:pix_th=0.03", "-an", "-f", "null", "-"]
+    active_ranges(run("ffmpeg", args, deadline_ms: 900000, stop: stop)?.stderr, media.frames)?
+}
